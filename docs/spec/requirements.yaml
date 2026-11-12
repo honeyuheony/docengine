@@ -1,0 +1,1699 @@
+# 요구사항 정의서 rev135에서 옮겼다. 마일스톤 배정 근거: 정의서 18.2절과 specs/001-m0-m1-foundation/plan.md Part 1 범위, deferred는 그 plan.md의 Out-of-Scope가 미룬 항목
+requirements:
+- id: REQ-MOD-001
+  section: '4.1'
+  summary: 정본은 문서 모델, 쪽 모델(또는 격자 모델), 메타데이터, 경고 목록, 엔진 기록으로 구성한다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-MOD-002
+  section: '4.1'
+  summary: md, 청크, 쪽 보기, 뷰 패키지는 정본만 입력으로 받는다. 연결 조회는 정본 또는 뷰 패키지를 받는다(REQ-LINK-006). 다른 출력을 다시 읽어 만들지 않는다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-MOD-003
+  section: '4.1'
+  summary: 문서 모델과 쪽 모델은 형식 엔진의 한 번 호출에서 함께 만든다. 예외는 조판 백엔드를 쓰는 형식(REQ-ENG-041)뿐이다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-MOD-004
+  section: '4.1'
+  summary: '요소 종류는 다음 닫힌 집합이다: 구역, 제목, 문단, 목록, 목록 항목, 표, 표 칸, 그림, 캡션, 글상자, 각주, 미주, 메모, 수식, 필드, 링크, 슬라이드, 노트, 시트, 쪽 나눔, 머리말, 꼬리말, 쪽 번호, 바탕쪽, 차트, 도형, 포함 개체, 코드 블록, 인용.'
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-MOD-005
+  section: '4.1'
+  summary: 문서 모델은 본문 트리와 부수 트리를 따로 둔다. 머리말·꼬리말·쪽 번호·바탕쪽 요소는 부수 트리에 둔다. 각주·미주 본문은 별도 목록에 두고 본문의 참조 자리에서 가리킨다.
+  acceptance: [TH]
+  th: [TH-21]
+  milestone: m1
+- id: REQ-MOD-006
+  section: '4.1'
+  summary: 본문 트리를 깊이 우선으로 순회한 순서가 읽는 차례다.
+  acceptance: [TH]
+  th: [TH-22]
+  milestone: m1
+- id: REQ-MOD-007
+  section: '4.1'
+  summary: 표 칸, 글상자, 메모, 각주는 자식 요소 트리를 가진다. 칸 안의 표는 부모 칸의 요소 id를 가진다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-MOD-008
+  section: '4.1'
+  summary: 표는 행 수, 열 수, 칸별 시작 행·열, 행 병합 수, 열 병합 수, 칸별 머리글 여부를 가진다. 격자의 모든 자리는 칸 하나에만 덮인다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-MOD-009
+  section: '4.1'
+  summary: 제목은 등급(1~9)과 등급 출처를 가진다. 출처는 원본 개요 수준, 문단 스타일, 책갈피, 인쇄된 목차, 글자 크기·굵기, 번호 표지, 학습 모델 가운데 하나다.
+  acceptance: [AT, TH]
+  th: [TH-23]
+  milestone: m0
+- id: REQ-MOD-010
+  section: '4.1'
+  summary: 목록 항목은 표지 문자열, 깊이, 표지 종류(글머리·번호·부연)를 가진다. 부연 표지(※, *)는 앞 항목의 자식으로 둔다.
+  acceptance: [TH]
+  th: [TH-24]
+  milestone: m1
+- id: REQ-MOD-011
+  section: '4.1'
+  summary: 문단 안 글자 구간마다 굵기, 기울임, 밑줄, 취소선, 위·아래 첨자, 색, 글꼴 이름, 크기를 가진다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-MOD-012
+  section: '4.1'
+  summary: 표 칸은 네 변의 테두리(종류·굵기·색)와 배경색을 가진다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-MOD-013
+  section: '4.1'
+  summary: 메타데이터는 제목, 작성자, 만든 날, 고친 날, 형식 코드, 형식 판, 쪽 수, 암호·배포용 여부, 원본 SHA-256을 가진다. 원본에 없는 값은 키를 뺀다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-MOD-014
+  section: '4.1'
+  summary: 표의 데이터 칸은 자기에게 적용되는 행 머리글 칸과 열 머리글 칸의 요소 id 목록을 가진다. 여러 층으로 된 머리글은 위에서 아래, 바깥에서 안 순서로 모두 담는다.
+  acceptance: [TH]
+  th: [TH-35]
+  milestone: m1
+- id: REQ-MOD-015
+  section: '4.1'
+  summary: '양식형 표에서 「제목칸-값칸」 짝(예: 「성명」 옆의 이름 칸)을 찾아 키-값 목록으로 기록한다. 짝마다 두 칸의 요소 id, 찾은 방법, 신뢰도를 둔다.'
+  acceptance: [TH]
+  th: [TH-36]
+  milestone: m1
+- id: REQ-MOD-016
+  section: '4.1'
+  summary: 번호 체계가 있는 문단(제1조·①·1.·가.·1)·가) 같은 조·항·호·목 표지)은 표지 문자열, 표지 체계, 계층 깊이를 가진다. 원본이 목록이 아닌 보통 문단으로 쓴 경우에도 찾는다.
+  acceptance: [TH]
+  th: [TH-37]
+  milestone: m1
+- id: REQ-MOD-020
+  section: '4.2'
+  summary: 모든 요소는 문서 안에서 유일한 요소 id를 가진다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-MOD-021
+  section: '4.2'
+  summary: 요소 id는 4.3의 원본 주소 규칙으로만 만든다. 시각, 난수, 처리 순서에 기대지 않는다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-MOD-022
+  section: '4.2'
+  summary: 정본은 요소 id의 안정성을 id_stability 값으로 표시한다. 원본 주소가 없는 형식(pdf, image)은 layout, 조판 백엔드로 변환한 뒤 읽는 형식(doc, ppt, xls, hwp3)은 converted, 그 밖은 source다. layout과 converted는 엔진 판이나 변환기 판이 바뀌면 요소 id가 달라질 수 있다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-MOD-023
+  section: '4.2'
+  summary: 모든 요소는 위치 근거(원본 주소, 쪽 번호, 쪽별 상자 목록)를 가진다. 여러 쪽에 걸치면 쪽마다 상자를 둔다. 상자 단위는 pt, 원점은 쪽 왼쪽 위다. 쪽 모델이 없는 보기에서는 격자 보기는 (시트, 셀 범위)를, 흐름 보기는 (블록 id, 글자 범위)를 위치 근거로 쓴다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-MOD-024
+  section: '4.2'
+  summary: 표 칸은 선 유무와 관계없이 쪽별 상자를 가진다.
+  acceptance: [TH]
+  th: [TH-41]
+  milestone: m1
+- id: REQ-MOD-025
+  section: '4.2'
+  summary: 글을 가진 요소는 자기 글의 글자 번호가 쪽 모델의 어느 글자 조각·몇 번째 글자에 그려지는지 대응표를 가진다.
+  acceptance: [TH]
+  th: [TH-42]
+  milestone: m1
+- id: REQ-MOD-026
+  section: '4.2'
+  summary: 모든 요소는 생성 방법(source_structure, rule, model, ocr, vlm)을 가지고, model·ocr·vlm이면 0~1 신뢰도를 가진다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-MOD-040
+  section: '4.4'
+  summary: 쪽 모델은 쪽마다 크기(pt)와 그릴 대상 목록을 그리는 순서로 가진다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-MOD-041
+  section: '4.4'
+  summary: 그릴 대상 종류는 글자 조각, 선, 면(단색·그레이디언트), 그림, 벡터 경로, 잘라내기 영역이다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-MOD-042
+  section: '4.4'
+  summary: 글자 조각은 글자마다 가로 위치(pt)를 가지고, 기준선 y, 글꼴 이름, 글꼴 분류(serif·sans-serif·monospace), 크기, 굵기, 기울임, 색, 장평, 자간을 가진다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-MOD-043
+  section: '4.4'
+  summary: 모든 그릴 대상은 만든 요소의 id를 가진다. 요소에 속하지 않는 대상은 decoration으로 표시한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-MOD-044
+  section: '4.4'
+  summary: 시트 형식(xlsx, xls, ods, csv)은 시트마다 격자 모델(셀 값, 표시 문자열, 병합, 열 너비, 행 높이, 고정 행·열, 서식)을 가진다. 인쇄 영역이 있는 시트는 쪽 모델도 가진다.
+  acceptance: [TH]
+  th: [TH-07]
+  milestone: m1
+- id: REQ-MOD-060
+  section: '4.5'
+  summary: 엔진이 읽지 못한 것(지원하지 않는 컨트롤, 자리를 잡지 못한 글, 처리 중 잡은 예외)은 경고 코드, 원본 주소, 설명과 함께 경고 목록에 남긴다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-MOD-061
+  section: '4.5'
+  summary: 엔진이 원본에서 읽은 글 전체와 문서 모델의 글을 대조해 글 손실률을 정본에 기록한다.
+  acceptance: [TH]
+  th: [TH-25]
+  milestone: m1
+- id: REQ-MOD-062
+  section: '4.5'
+  summary: 엔진 기록은 사용한 엔진·조판 백엔드·OCR의 이름과 판, 대조 엔진 사용 여부와 사유, 단계별 처리 시간을 가진다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-MOD-080
+  section: '4.6'
+  summary: 정본은 저장소의 공개 JSON 스키마(Draft 2020-12)를 따른다. 저장한 뒤 다시 읽으면 같은 정본이 된다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-MOD-081
+  section: '4.6'
+  summary: 정본은 스키마 판과 결과 판을 가진다(14절).
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-MOD-082
+  section: '4.6'
+  summary: 문서 모델과 쪽 모델을 따로 나눠 저장하고 따로 읽을 수 있다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-MOD-083
+  section: '4.6'
+  summary: 정본을 DoclingDocument JSON으로 내보낼 수 있다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-ENG-001
+  section: '5.1'
+  summary: 모든 형식 엔진은 파일 바이트와 옵션을 받아 정본을 돌려주는 같은 인터페이스를 구현하고, 지원 형식 코드를 선언한다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-ENG-002
+  section: '5.1'
+  summary: 형식은 2절의 파일 서명으로 판별한다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-ENG-003
+  section: '5.1'
+  summary: 텍스트 형식(html, md, txt, csv)의 문자 부호화를 UTF-8, UTF-16(BOM), CP949 가운데에서 판별한다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-ENG-004
+  section: '5.1'
+  summary: 형식마다 풀린 크기, 기록 수, 쪽 수, 처리 시간 상한을 건다. 넘으면 LIMIT_EXCEEDED로 멈춘다.
+  acceptance: [AT, TH]
+  th: [TH-52]
+  milestone: m0
+- id: REQ-ENG-005
+  section: '5.1'
+  summary: 암호 문서(HWP, PDF, OOXML, ODF)는 암호가 주어지면 풀고, 없거나 틀리면 ENCRYPTED로 거부한다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-ENG-006
+  section: '5.1'
+  summary: 네이티브 코드나 외부 프로그램을 쓰는 엔진은 별도 프로세스에서 돌린다. 그 프로세스가 죽으면 호출한 프로세스는 ENGINE_CRASH를 받고 계속 동작한다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-ENG-007
+  section: '5.1'
+  summary: 형식 엔진은 쪽 모델을 쪽 순서대로 내보낼 수 있다. 호출자는 문서 전체가 끝나기 전에 첫 쪽을 받는다. 조판 백엔드 형식은 백엔드가 문서 전체를 조판한 뒤부터 쪽 순서대로 내보낸다.
+  acceptance: [AT, TH]
+  th: [TH-52]
+  milestone: m0
+- id: REQ-ENG-008
+  section: '5.1'
+  summary: 문서 안에 넣은 그림(hwp·docx·pptx의 그림 개체, 스캔 이미지를 붙인 쪽)의 글은 ocr_images 옵션(기본 켜짐)에서 OCR로 읽어 그림 요소의 자식 글로 둔다.
+  acceptance: [AT, TH]
+  th: [TH-27]
+  milestone: m2
+- id: REQ-ENG-010
+  section: '5.2'
+  summary: hwp5 주 엔진은 rea-hwp를 확장해 정본을 만든다.
+  acceptance: [TH]
+  th: [TH-01, TH-10, TH-11, TH-13]
+  milestone: m1
+- id: REQ-ENG-011
+  section: '5.2'
+  summary: 배포용 문서(본문을 AES-128로 잠근 hwp5)를 풀어 읽는다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-ENG-012
+  section: '5.2'
+  summary: 원본에 저장된 줄 배치 정보(조판 캐시)가 있으면 그것을 쓰고, 없거나 내용과 맞지 않으면 다시 조판한다.
+  acceptance: [AT, TH]
+  th: [TH-01]
+  milestone: m1
+- id: REQ-ENG-013
+  section: '5.2'
+  summary: hwpx는 hwp5와 같은 문서 모델과 조판 모델을 만든다.
+  acceptance: [AT, TH]
+  th: [TH-02]
+  milestone: m1
+- id: REQ-ENG-014
+  section: '5.2'
+  summary: hwp3은 LibreOffice 내장 HWP 3.0 필터로 변환한 뒤 조판 백엔드 경로로 그린다. 변환 사실을 엔진 기록과 CONVERTED 경고로 남긴다.
+  acceptance: [TH]
+  th: [TH-03]
+  milestone: m3
+- id: REQ-ENG-015
+  section: '5.2'
+  summary: hwp5·hwpx 대조 엔진으로 rhwp를 등록한다. 브라우저 없이 서버에서 실행한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-ENG-016
+  section: '5.2'
+  summary: 한컴 사용자 정의 영역(PUA) 글자를 변환표로 표준 유니코드에 바꾼다. 표에 없는 글자는 원래 값을 두고 PUA_UNMAPPED 경고를 남긴다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-ENG-017
+  section: '5.2'
+  summary: 한글 수식 스크립트를 LaTeX로 바꾼다. 쪽 보기의 수식은 한컴 수식 글꼴 없이 공개 라이선스 수식 글꼴로 그린다.
+  acceptance: [AT, TH]
+  th: [TH-28]
+  milestone: m1
+- id: REQ-ENG-020
+  section: '5.3'
+  summary: 글자·선·그림은 PDFium(pypdfium2)으로 읽는다. PyMuPDF를 포함해 GPL·AGPL 라이브러리를 쓰지 않는다.
+  acceptance: [AT]
+  th: []
+  milestone: m2
+- id: REQ-ENG-021
+  section: '5.3'
+  summary: 글자층이 없는 쪽과 글자층이 깨진 쪽(유니코드 대응표 없음, 사용 불가 글자 비율 초과)을 감지해 OCR 경로로 보낸다.
+  acceptance: [AT]
+  th: []
+  milestone: m2
+- id: REQ-ENG-022
+  section: '5.3'
+  summary: 쪽 배치를 판별해 제목, 문단, 목록, 표, 그림, 캡션, 머리말, 꼬리말, 각주, 수식을 나눈다. 배치 판별 모델은 가중치까지 허용 라이선스이고 CPU에서 돈다.
+  acceptance: [TH]
+  th: [TH-21, TH-22, TH-31]
+  milestone: m2
+- id: REQ-ENG-023
+  section: '5.3'
+  summary: 제목 등급은 책갈피, 인쇄된 목차, 글자 크기·굵기 순서로 근거를 적용한다.
+  acceptance: [TH]
+  th: [TH-23]
+  milestone: m2
+- id: REQ-ENG-024
+  section: '5.3'
+  summary: 표를 선 기반 규칙과 표 구조 모델로 복원하고 병합 칸과 칸 상자를 만든다.
+  acceptance: [TH]
+  th: [TH-26, TH-41]
+  milestone: m2
+- id: REQ-ENG-025
+  section: '5.3'
+  summary: 쪽 모델은 PDF 그리기 명령에서 만든다.
+  acceptance: [TH]
+  th: [TH-04]
+  milestone: m2
+- id: REQ-ENG-026
+  section: '5.3'
+  summary: OCR 경로는 원본 쪽 그림을 쪽 모델의 그림으로, OCR 글자를 투명 글자 조각으로 둔다.
+  acceptance: [TH]
+  th: [TH-27]
+  milestone: m2
+- id: REQ-ENG-027
+  section: '5.3'
+  summary: 쪽 경계에서 끊긴 표와 문단을 이어 붙인다. 이어 붙인 요소는 쪽마다 상자를 따로 가진다.
+  acceptance: [AT, TH]
+  th: [TH-22, TH-26]
+  milestone: m2
+- id: REQ-ENG-028
+  section: '5.3'
+  summary: pdf·image의 수식 영역을 LaTeX로 인식한다.
+  acceptance: [AT, TH]
+  th: [TH-31]
+  milestone: m2
+- id: REQ-ENG-030
+  section: '5.4'
+  summary: 'OCR은 교체할 수 있는 인터페이스로 둔다. CPU 기본 구현은 가중치까지 허용 라이선스이고 한국어를 지원하는 모델로 한다(후보: PP-OCRv5 한국어 모델, Apache-2.0).'
+  acceptance: [TH]
+  th: [TH-27]
+  milestone: m2
+- id: REQ-ENG-031
+  section: '5.4'
+  summary: VLM 연결 주소가 설정되면 스캔 쪽과 복잡한 쪽(배치 판별 신뢰도가 낮거나 표가 많은 쪽)만 쪽 이미지로 보내고, 응답을 문서 모델로 바꾼다. 쪽 이미지 밖의 정보는 보내지 않는다.
+  acceptance: [TH]
+  th: [TH-32]
+  milestone: m2
+- id: REQ-ENG-032
+  section: '5.4'
+  summary: VLM 연결이 없거나 시간 안에 응답하지 않으면 CPU 경로로 처리하고 VLM_UNAVAILABLE 경고를 남긴다.
+  acceptance: [AT]
+  th: []
+  milestone: m2
+- id: REQ-ENG-033
+  section: '5.4'
+  summary: 'VLM 후보는 가중치가 허용 라이선스인 모델만 둔다(후보: PaddleOCR-VL-1.6 Apache-2.0, MinerU2.5-Pro-2605 Apache-2.0, GLM-OCR MIT). 어느 모델을 쓸지는 점수판 결과로 정한다.'
+  acceptance: [AT]
+  th: []
+  milestone: m2
+- id: REQ-ENG-034
+  section: '5.4'
+  summary: VLM이 만든 요소도 위치 근거를 가진다. 응답에 상자가 없으면 OCR 글자 조각과 대조해 붙이고, 붙이지 못한 요소는 LINK_UNRESOLVED로 남긴다.
+  acceptance: [TH]
+  th: [TH-42]
+  milestone: m2
+- id: REQ-ENG-040
+  section: '5.5'
+  summary: docx·pptx·xlsx·odt·odp·ods의 문서 모델은 원본 XML을 직접 읽어 만든다. 스타일 상속, 번호 매기기, 병합 칸, 메모, 각주·미주, 머리말·꼬리말, 슬라이드 노트를 풀고, OMML 수식은 LaTeX로 바꾼다.
+  acceptance: [TH]
+  th: [TH-21, TH-22, TH-23, TH-24, TH-25, TH-26]
+  milestone: m3
+- id: REQ-ENG-041
+  section: '5.5'
+  summary: '조판 백엔드는 교체할 수 있는 인터페이스로 둔다. 입력은 파일과 글꼴 설정, 출력은 고정 배치 PDF와 백엔드 이름·판이다. 구현은 셋이다: LibreOffice(필수, 기본), Office 변환 노드(선택, Windows의 Word·PowerPoint·Excel을 문서마다 새 프로세스로 띄워 PDF를 만든다), 상용 엔진(선택, 별도 프로세스).'
+  acceptance: [AT, TH]
+  th: [TH-05, TH-06]
+  milestone: m3
+- id: REQ-ENG-042
+  section: '5.5'
+  summary: 형식별 백엔드 시도 순서는 점수판의 무결 문서 비율과 쪽 나눔 일치율이 높은 순으로 설정한다. 출하 기본값은 LibreOffice다. 선택한 백엔드가 실패하면 다음 백엔드로 다시 시도하고, LibreOffice는 항상 마지막 대체 경로로 남긴다.
+  acceptance: [AT]
+  th: []
+  milestone: m3
+- id: REQ-ENG-043
+  section: '5.5'
+  summary: 조판 백엔드가 만든 쪽 모델의 그릴 대상에는 문서 모델 글과 대조해 요소 id를 붙인다.
+  acceptance: [TH]
+  th: [TH-43]
+  milestone: m3
+- id: REQ-ENG-044
+  section: '5.5'
+  summary: xlsx·xls·ods·csv는 격자 모델을 만든다. 셀 값은 파일에 저장된 계산값을 쓰고 다시 계산하지 않는다. 표시 문자열은 ECMA-376 숫자 서식 규칙을 구현해 만든다. 인쇄 영역이 있으면 조판 백엔드로 인쇄 보기도 만든다.
+  acceptance: [TH]
+  th: [TH-07]
+  milestone: m3
+- id: REQ-ENG-045
+  section: '5.5'
+  summary: doc·ppt·xls는 조판 백엔드로 OOXML에 변환한 뒤 REQ-ENG-040~044를 적용한다. 변환 사실과 변환기 판을 엔진 기록과 CONVERTED 경고로 남긴다.
+  acceptance: [AT, TH]
+  th: [TH-05, TH-06, TH-07]
+  milestone: m3
+- id: REQ-ENG-046
+  section: '5.5'
+  summary: LibreOffice는 매크로를 끄고, 네트워크 없이, 문서마다 새 임시 프로필로, 시간 상한 안에서 실행한다. Office 변환 노드도 매크로를 끄고 대화 상자가 뜨면 시간 상한에서 프로세스를 끝낸다.
+  acceptance: [AT]
+  th: []
+  milestone: m3
+- id: REQ-ENG-047
+  section: '5.5'
+  summary: 모든 조판 백엔드가 실패하면 문서 모델로 만든 흐름 보기(쪽을 나누지 않은 HTML)를 내고 RENDER_DEGRADED 경고를 남긴다. 파싱 본문은 조판 실패와 관계없이 만든다.
+  acceptance: [AT]
+  th: []
+  milestone: m3
+- id: REQ-ENG-060
+  section: '5.6'
+  summary: image는 OCR과 쪽 배치 판별로 문서 모델을 만든다.
+  acceptance: [TH]
+  th: [TH-27]
+  milestone: m2
+- id: REQ-ENG-061
+  section: '5.6'
+  summary: 여러 장 TIFF는 장마다 한 쪽으로 만든다. EXIF 회전 정보를 적용한다.
+  acceptance: [AT]
+  th: []
+  milestone: m2
+- id: REQ-ENG-062
+  section: '5.6'
+  summary: html은 제목(h1~h6), 문단, 목록, 표(rowspan·colspan), 그림(alt), 링크를 문서 모델로 만든다. 스크립트와 외부 자원은 읽거나 부르지 않는다.
+  acceptance: [AT, TH]
+  th: [TH-21, TH-22, TH-23, TH-24, TH-25, TH-26]
+  milestone: m3
+- id: REQ-ENG-063
+  section: '5.6'
+  summary: md는 CommonMark와 GFM 표로 읽는다. txt는 빈 줄을 문단 경계로 읽는다.
+  acceptance: [AT]
+  th: []
+  milestone: m3
+- id: REQ-ENG-064
+  section: '5.6'
+  summary: csv는 구분자(쉼표, 세미콜론, 탭)를 판별하고 RFC 4180 따옴표 규칙으로 읽는다.
+  acceptance: [AT]
+  th: []
+  milestone: m3
+- id: REQ-FONT-001
+  section: '6.1'
+  summary: 글꼴 대체표 fonts/substitution.json을 둔다. 글꼴 이름마다 분류(serif·sans-serif·monospace), 글자 폭이 같은 대체 글꼴(있을 때), 일반 대체 글꼴을 정한다. 표에 없는 이름은 이름 규칙(「명조」·「바탕」·「Batang」·「Serif」은 serif 등)으로 분류하고 FONT_UNMAPPED 경고를 남긴다.
+  acceptance: [AT]
+  th: []
+  milestone: m3
+- id: REQ-FONT-002
+  section: '6.1'
+  summary: 배포물에 넣는 글꼴은 재배포가 허용된 것만 둔다. 기본 묶음은 바탕·굴림·돋움·궁서의 OFL 판(googlefonts/batang, gulim), Carlito, Caladea, Liberation, Noto Sans·Serif CJK KR, 나눔 글꼴, 공개 수식 글꼴이다.
+  acceptance: [AT]
+  th: []
+  milestone: m3
+- id: REQ-FONT-003
+  section: '6.1'
+  summary: '사용권을 확보한 원본 글꼴(예: 맑은 고딕 서버 사용권, 함초롬체)은 설정한 글꼴 폴더에서 읽어 대체 글꼴보다 우선 쓴다. 이런 글꼴은 엔진 저장소와 배포물에 넣지 않는다.'
+  acceptance: [AT]
+  th: []
+  milestone: m3
+- id: REQ-FONT-004
+  section: '6.1'
+  summary: '정본은 문서마다 글꼴 사용 기록(원본 글꼴 이름, 실제로 쓴 글꼴, 대체 종류: 원본·폭 동일 대체·일반 대체)을 가진다. 조판에 일반 대체 글꼴을 썼으면 FONT_SUBSTITUTED 경고를 남긴다.'
+  acceptance: [AT]
+  th: []
+  milestone: m3
+- id: REQ-FONT-005
+  section: '6.1'
+  summary: 점수판은 일반 대체 글꼴이 쓰인 문서를 따로 집계해, 화질 차이 가운데 조판 백엔드 탓과 글꼴 탓을 나눠 보여 준다.
+  acceptance: [AT]
+  th: []
+  milestone: m3
+- id: REQ-FONT-006
+  section: '6.1'
+  summary: 쪽 SVG·HTML은 글자 위치를 고정하고, 글꼴 사용권 목록 fonts/licenses.json에 재배포·임베딩 허용으로 적힌 글꼴(기본 묶음과, PDF에 들어 있는 원본 내장 글꼴 가운데 임베딩이 허용된 것)을 문서에 쓰인 글자만 담은 WOFF2로 기본으로 넣는다. 허용되지 않은 글꼴은 이름만 지정하거나, outline_text=true 옵션으로 글자 외곽선을 경로로 그린다. 쪽 PNG는 글꼴 파일을 내보내지 않는다.
+  acceptance: [AT, TH]
+  th: [TH-13]
+  milestone: m3
+- id: REQ-FONT-007
+  section: '6.1'
+  summary: 한글 문서(hwp5·hwpx)는 글꼴 대체가 글자 위치를 바꾸지 않는다.
+  acceptance: [AT]
+  th: []
+  milestone: m3
+- id: REQ-FONT-008
+  section: '6.1'
+  summary: 한컴오피스에 딸린 글꼴(HY 계열, 한컴바탕, 수식 글꼴)과 Windows 글꼴을 복사해 쓰지 않는다. 이 글꼴을 쓴 문서는 분류 기반 대체로 그린다.
+  acceptance: [AT]
+  th: []
+  milestone: m3
+- id: REQ-PAR-001
+  section: '7.1'
+  summary: md 규격을 저장소 docs/spec/markdown.md로 공개한다. REQ-MOD-004의 모든 요소 종류에 대해 표기법을 하나씩 정한다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-PAR-002
+  section: '7.1'
+  summary: '제목은 등급에 따라 #~######로 쓴다. 문서에 없는 중간 등급은 건너뛰어 압축한다. 7등급 이상은 굵은 문단으로 쓴다.'
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-PAR-003
+  section: '7.1'
+  summary: 목록 항목은 -  뒤에 원본 표지 문자열과 글을 쓴다. 깊이마다 두 칸 들여 쓴다. 번호 체계 문단(REQ-MOD-016)도 같은 규칙으로 계층을 드러낸다.
+  acceptance: [AT, TH]
+  th: [TH-24, TH-37]
+  milestone: m4
+- id: REQ-PAR-004
+  section: '7.1'
+  summary: 병합 칸과 칸 안 블록 구조가 없는 표는 GFM 표로, 있는 표는 rowspan·colspan을 쓴 HTML 표로 쓴다. table_style=flatten 옵션은 병합을 펼친 GFM 표를 낸다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-PAR-005
+  section: '7.1'
+  summary: '배치용 표(열이 하나인 표, 칸이 긴 본문을 담은 표, 글만 담은 1×1 표)는 표가 아닌 본문으로 출력하고, 표 요소에 layout_table: true를 남긴다.'
+  acceptance: [TH]
+  th: [TH-29]
+  milestone: m4
+- id: REQ-PAR-006
+  section: '7.1'
+  summary: 그림은 ![캡션](파일 경로)로 쓴다. 캡션이 없으면 대체 글을 쓴다. 그림 위에 놓인 글상자 글은 그림 바로 아래 문단으로 쓴다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-PAR-007
+  section: '7.1'
+  summary: 각주·미주는 [^번호]와 정의 문단으로, 수식은 $$ 블록 LaTeX로, 링크는 [글](주소)로 쓴다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-PAR-008
+  section: '7.1'
+  summary: 머리말·꼬리말·쪽 번호는 기본으로 빼고 furniture=true 옵션으로 넣는다. 메타데이터는 맨 앞 YAML 머리말로 쓴다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-PAR-009
+  section: '7.1'
+  summary: anchors=true 옵션은 블록마다 <!-- id:<요소 id> -->를 단다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-PAR-010
+  section: '7.1'
+  summary: '메모와 숨은 글은 기본으로 빼고, comments=true 옵션은 메모를 문서 끝 ## Comments 절에 쓴다.'
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-PAR-011
+  section: '7.1'
+  summary: '양식형 표의 키-값 짝(REQ-MOD-015)은 forms=kv 옵션에서 표 대신 「키: 값」 목록으로 쓴다.'
+  acceptance: [AT, TH]
+  th: [TH-36]
+  milestone: m4
+- id: REQ-PAR-012
+  section: '7.1'
+  summary: '호출자가 그림 설명 함수(예: 외부 VLM)를 넘기면 그 결과를 그림의 대체 글로 넣고 생성 방법을 vlm으로 기록한다. 함수가 없으면 원본의 대체 글만 쓴다.'
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-PAR-013
+  section: '7.1'
+  summary: 'pdf에서 뽑은 한국어 글의 띄어쓰기를 복원하고, 균등 배분 때문에 생긴 글자 사이 공백(예: 「신 청 서」)을 정규화한다. 원래 글자 위치는 쪽 모델에 그대로 둔다.'
+  acceptance: [AT, TH]
+  th: [TH-33]
+  milestone: m4
+- id: REQ-PAR-014
+  section: '7.1'
+  summary: 차트는 파일에 저장된 차트 데이터가 있으면 데이터 표로, 없으면 제목과 대체 글로 쓴다. 도형·포함 개체 안의 글은 읽는 차례에 맞춰 본문에 넣는다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-PAR-030
+  section: '7.2'
+  summary: 청크는 절 경계에서 나누고, 글자 상한 ceiling(기본 1200) 안에서 작은 인접 절을 합친다. 한 요소가 상한을 넘으면 문장 경계에서 나눈다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-PAR-031
+  section: '7.2'
+  summary: 상한을 넘는 표는 행 단위로 나누고, 나눈 청크마다 머리글 행을 다시 넣는다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-PAR-032
+  section: '7.2'
+  summary: 청크 글 앞에 문서 제목과 절 경로를 넣는다. context_header=false 옵션으로 뺀다.
+  acceptance: [TH]
+  th: [TH-34]
+  milestone: m4
+- id: REQ-PAR-033
+  section: '7.2'
+  summary: 본문 글은 정확히 한 청크에 들어간다. 청크끼리 글이 겹치지 않는다. 표 머리글 반복과 맥락 머리는 이 조건에서 뺀다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-PAR-034
+  section: '7.2'
+  summary: '청크는 다음 필드를 가진다: chunk_id, text, source_name, source_kind, doc_id, role, heading_text, section_path, page_start, page_end, reading_order_start, reading_order_end, char_count, element_ids. chunk_id는 문서 id와 첫 요소 id로 만든다.'
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-PAR-035
+  section: '7.2'
+  summary: '표 직렬화는 md(기본)와 key_value 가운데 고른다. key_value는 데이터 칸마다 「머리글 경로: 값」으로 쓰며, 머리글 경로는 REQ-MOD-014의 행·열 머리글을 이어 만든다.'
+  acceptance: [AT, TH]
+  th: [TH-35]
+  milestone: m4
+- id: REQ-PAR-036
+  section: '7.2'
+  summary: 병합 표를 펼칠 때 같은 값이 여러 행에 복사되어 생기는 중복을 제한한다.
+  acceptance: [TH]
+  th: [TH-30]
+  milestone: m4
+- id: REQ-PAR-037
+  section: '7.2'
+  summary: 청크 스키마를 저장소 docs/spec/chunk.md와 JSON 스키마로 공개하고 판 번호를 둔다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-PAR-050
+  section: '7.3'
+  summary: 형식마다 정답 md와 대조해 글 재현율, 읽는 차례, 제목 구조, 목록 깊이, 표 구조, 표 머리글 연결, 양식 키-값, 번호 체계를 잰다.
+  acceptance: [TH]
+  th: [TH-21, TH-22, TH-23, TH-24, TH-25, TH-26, TH-35, TH-36, TH-37]
+  milestone: m4
+- id: REQ-PAR-051
+  section: '7.3'
+  summary: 공개 벤치마크(OmniDocBench, olmOCR-bench, opendataloader-bench)에서 프로필마다 기준값을 넘는다.
+  acceptance: [TH]
+  th: [TH-31, TH-32]
+  milestone: m4
+- id: REQ-PAR-052
+  section: '7.3'
+  summary: 한국어 평가 묶음에서 같은 프로필의 허용 라이선스 최상위 도구보다 높다.
+  acceptance: [TH]
+  th: [TH-33]
+  milestone: m4
+- id: REQ-PAR-053
+  section: '7.3'
+  summary: docparse 0.4.0이 지원하는 형식(hwp5, pdf, pptx, xlsx, image)에서는 docparse 0.4.0 점수를 넘는다.
+  acceptance: [TH]
+  th: [TH-81]
+  milestone: m4
+- id: REQ-VIEW-001
+  section: '8.1'
+  summary: 쪽 모델에서 쪽 SVG, 절대 위치 쪽 HTML, 쪽 PNG(기본 144dpi, 옵션으로 변경)를 만든다. 글자는 벡터로 그려 확대해도 가장자리가 깨지지 않는다.
+  acceptance: [TH]
+  th: [TH-14]
+  milestone: m1
+- id: REQ-VIEW-002
+  section: '8.1'
+  summary: 쪽 보기는 쪽 번호를 지정해 한 쪽씩 만들 수 있다.
+  acceptance: [AT, TH]
+  th: [TH-53]
+  milestone: m1
+- id: REQ-VIEW-003
+  section: '8.1'
+  summary: 그림은 데이터 URI로 넣거나, 호출자가 준 함수가 돌려주는 상대 URL로 넣는다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-VIEW-004
+  section: '8.1'
+  summary: 쪽마다 썸네일 PNG를 만든다. 폭은 옵션으로 정하고 기본은 160px과 320px 두 가지다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-VIEW-005
+  section: '8.1'
+  summary: 시트 형식은 격자 보기 HTML을 만든다. 병합, 표시 문자열, 열 너비, 행 높이, 고정 행·열, 셀 서식(테두리·채우기·글꼴)을 지키고, 시트마다 구획을 나눈다. 큰 시트는 행 단위 구간으로 나눠 만들 수 있다.
+  acceptance: [TH]
+  th: [TH-07]
+  milestone: m1
+- id: REQ-VIEW-006
+  section: '8.1'
+  summary: html은 스크립트·이벤트 속성·외부 자원을 제거한 정적 HTML로, md는 HTML로 그려서, txt는 고정폭 글로, csv는 격자 보기로 보여 준다.
+  acceptance: [AT, TH]
+  th: [TH-09]
+  milestone: m1
+- id: REQ-VIEW-007
+  section: '8.1'
+  summary: 문서 목차를 만든다. 목차는 제목 트리(없으면 PDF 책갈피)이고, 항목마다 요소 id와 쪽 번호를 가진다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-VIEW-010
+  section: '8.2'
+  summary: 모든 쪽 보기에 투명 글 층을 얹는다. 글 층의 줄과 글자 묶음은 data-eid(요소 id)와 data-off(요소 글 안의 시작 글자 번호) 속성을 가진다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-VIEW-011
+  section: '8.2'
+  summary: 쪽 전체를 끌어 고르고 복사하면 읽는 차례대로 복사된다. 고른 범위는 끌어서 지정한 영역 밖으로 번지지 않는다.
+  acceptance: [AT, TH]
+  th: [TH-15]
+  milestone: m1
+- id: REQ-VIEW-012
+  section: '8.2'
+  summary: 글 층의 글자 상자는 쪽 모델의 글자 상자와 가로·세로 모두 1pt 안에 있다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-VIEW-030
+  section: '8.3'
+  summary: 정답 자료 없이 쪽마다 깨짐 신호를 계산해 정본에 기록한다. 신호는 글 손실률(문서 모델의 해당 쪽 글 대비 그린 글자), 글자 상자 겹침률(서로 다른 줄에 속한 글자 상자의 교차 면적 비율), 쪽 밖 넘침 수(쪽 경계를 1pt 넘는 대상), 그림 누락 수, 실패·시간 초과 여부다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-VIEW-031
+  section: '8.3'
+  summary: 문서가 깨진 것으로 판정하는 문턱값을 두고, 판정이 정답 PDF 기반 실제 깨짐과 맞는지 잰다.
+  acceptance: [TH]
+  th: [TH-16, TH-17]
+  milestone: m1
+- id: REQ-VIEW-032
+  section: '8.3'
+  summary: 주 엔진 결과가 깨짐으로 판정되고 대조 엔진이 있으면 대조 엔진을 실행하고, 깨짐 신호가 적은 쪽의 쪽 모델을 쓴다. 한글 문서는 글 보기로 대체하지 않는다.
+  acceptance: [AT, TH]
+  th: [TH-16]
+  milestone: m1
+- id: REQ-VIEW-033
+  section: '8.3'
+  summary: 두 엔진이 모두 깨지면 주 엔진 결과를 쓰고 RENDER_DEGRADED 경고를 남긴다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-VIEW-034
+  section: '8.3'
+  summary: 깨짐 집계 명령을 둔다. 폴더의 정본들에서 형식·엔진·신호·글꼴 이름·컨트롤 종류별 빈도를 내고, 문서 글은 내보내지 않는다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-VIEW-040
+  section: '8.4'
+  summary: viewer-js는 쪽 HTML·SVG를 띄운 문서에서 요소 id·글자 범위 강조, 표 칸 칠하기, 선택 영역의 요소 id 조회를 제공한다. 쪽 HTML 안에는 스크립트가 필요 없다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-VIEW-041
+  section: '8.4'
+  summary: viewer-js는 런타임 의존이 없다.
+  acceptance: [AT, TH]
+  th: [TH-18]
+  milestone: m1
+- id: REQ-VIEW-042
+  section: '8.4'
+  summary: 쪽 보기, viewer-js, 기본 뷰어 화면은 Chromium 최신 두 판(Chrome·Edge)과 Firefox ESR에서 동작한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-LINK-001
+  section: '9'
+  summary: 요소 id와 선택적 글자 범위를 받아 (쪽 번호, 상자) 목록을 돌려주는 locate를 제공한다. 쪽 모델이 없는 보기에서는 REQ-MOD-023의 위치 근거를 돌려준다.
+  acceptance: [AT, TH]
+  th: [TH-42]
+  milestone: m1
+- id: REQ-LINK-002
+  section: '9'
+  summary: 쪽 번호와 점 또는 사각 영역을 받아 그 자리에 그려진 (요소 id, 글자 범위) 목록을 돌려주는 hit_test를 제공한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-LINK-003
+  section: '9'
+  summary: 글 구절을 받아 문서 모델에서 찾고 (요소 id, 글자 범위) 목록을 돌려주는 find_text를 제공한다. 공백·줄바꿈·전각 반각 차이는 무시하고, 요소 경계를 넘는 구절도 찾는다.
+  acceptance: [TH]
+  th: [TH-44]
+  milestone: m1
+- id: REQ-LINK-004
+  section: '9'
+  summary: 표 id와 행·열을 받아 칸 상자를 돌려주는 locate_cell을 제공한다. 병합으로 가려진 자리는 가린 칸의 상자를 돌려준다.
+  acceptance: [TH]
+  th: [TH-41]
+  milestone: m1
+- id: REQ-LINK-005
+  section: '9'
+  summary: 청크의 element_ids를 locate에 넘기면 청크 글이 그려진 모든 상자를 얻는다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-LINK-006
+  section: '9'
+  summary: 연결 조회는 정본 JSON 또는 뷰 패키지만 입력으로 받는다. locate·hit_test는 패키지만으로 동작하고, find_text·locate_cell은 패키지에 든 정본 JSON(REQ-SRV-001)을 쓴다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-LINK-007
+  section: '9'
+  summary: viewer-js는 요소 id와 글자 범위만으로 강조한다. 화면 글을 비교해 위치를 추정하는 코드를 두지 않는다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-LINK-008
+  section: '9'
+  summary: 대조 엔진 결과로 대체한 문서에서도 REQ-LINK-001~005가 같은 기준을 만족한다.
+  acceptance: [TH]
+  th: [TH-41, TH-42, TH-44]
+  milestone: m1
+- id: REQ-LINK-009
+  section: '9'
+  summary: 조판 백엔드를 쓰는 형식(REQ-ENG-041)은 문서 모델 글과 고정 배치 글을 대조해 요소 id를 붙이고, 잇지 못한 요소는 LINK_UNRESOLVED 경고로 남긴다.
+  acceptance: [TH]
+  th: [TH-43]
+  milestone: m3
+- id: REQ-SRV-001
+  section: '10.1'
+  summary: 뷰 패키지는 머리 목록(패키지 판, 원본 SHA-256, 메타데이터, 이미 알려진 쪽 크기)과 완결 목록(쪽 수, 목차, 파일별 해시), 쪽 SVG, 썸네일, 쪽별 글 층(요소 id, 글자 범위, 상자), 문서 안 검색 색인, 그림, 정본 JSON(기본으로 넣고 옵션으로 뺄 수 있다)을 담는다. 시트 형식은 쪽 SVG 대신 시트별 격자 보기를, 흐름 보기(html·md·txt와 REQ-ENG-047)는 블록 HTML을 담는다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-002
+  section: '10.1'
+  summary: 패키지는 쪽 단위로 따로 꺼낼 수 있는 형태다. 뷰어는 머리 목록과 첫 쪽만 받으면 그리기 시작한다.
+  acceptance: [AT, TH]
+  th: [TH-51]
+  milestone: m1
+- id: REQ-SRV-003
+  section: '10.1'
+  summary: 패키지만으로 기본 뷰어 화면의 모든 기능(쪽 표시, 썸네일, 검색, 목차, 근거 강조, 복사)이 동작한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-004
+  section: '10.1'
+  summary: 문서 안 검색 색인은 공백·줄바꿈·전각 반각 차이를 정규화하고, 결과를 쪽 번호와 상자로 돌려준다.
+  acceptance: [TH]
+  th: [TH-58]
+  milestone: m1
+- id: REQ-SRV-005
+  section: '10.1'
+  summary: 뷰어와 서버는 패키지를 읽을 때 쪽 파일마다 붙은 해시와 완결 목록의 해시로 파일을 검증하고, 일치하지 않으면 PACKAGE_CORRUPT로 거부한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-006
+  section: '10.1'
+  summary: 호출자가 요청에 암호화 키를 주면 서버는 패키지를 AES-256-GCM으로 암호화해 돌려주고, 키는 저장하지 않는다. 파일별로 암호화해 쪽 단위 꺼내기를 유지한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-007
+  section: '10.1'
+  summary: 패키지 목록에 스키마 판과 결과 판을 넣는다. 기본 뷰어 화면은 직전 주 판의 패키지까지 읽는다. 다시 만들어야 하는지는 needs_reprocess(REQ-VER-009)로 판정한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-008
+  section: '10.1'
+  summary: 패키지 크기를 제한한다. 글자 조각을 합치고 좌표 자릿수를 줄이며, 같은 그림은 한 번만 담는다.
+  acceptance: [TH]
+  th: [TH-56]
+  milestone: m1
+- id: REQ-SRV-009
+  section: '10.1'
+  summary: 복사를 막아야 하는 문서를 위해 쪽 SVG와 글 층 대신 쪽 PNG만 담는 패키지(raster 방식)를 만들 수 있다. 이 방식에서는 검색 색인과 근거 강조는 상자 정보로만 동작한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-010
+  section: '10.1'
+  summary: 패키지는 워터마크 없이 만들고, 열람자별 워터마크는 기본 뷰어 화면이 겹쳐 그린다(REQ-UI-006). 워터마크가 박힌 이미지가 필요하면 렌더 API(REQ-SRV-030)를 쓴다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-020
+  section: '10.2'
+  summary: 변환 서버는 원본·중간 파일·결과를 저장하지 않는다. 요청 처리가 끝나면 성공·실패·시간 초과와 관계없이 디스크와 메모리에서 지운다. 디스크에 써야 하는 임시 파일은 메모리 파일 시스템에 둔다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-021
+  section: '10.2'
+  summary: 원본 바이트는 응답이나 패키지에 담지 않는다. 브라우저에는 변환 결과만 간다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-022
+  section: '10.2'
+  summary: POST /v1/convert는 multipart로 파일, 암호, 요청 출력 목록(package, canonical, markdown, chunks)과 옵션을 받아 한 번의 변환으로 요청한 출력을 모두 돌려준다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-023
+  section: '10.2'
+  summary: 변환 응답은 스트리밍으로 보낸다. 머리 목록과 첫 쪽을 먼저 보내고, 나머지 쪽을 쪽 순서대로 이어 보낸 뒤 완결 목록을 마지막에 보낸다.
+  acceptance: [AT, TH]
+  th: [TH-52]
+  milestone: m1
+- id: REQ-SRV-024
+  section: '10.2'
+  summary: 작업 대기열과 워커 프로세스로 여러 문서를 동시에 처리한다. 동시 처리 수와 대기열 상한을 설정으로 두고, 상한을 넘으면 503과 Retry-After를 돌려준다.
+  acceptance: [AT, TH]
+  th: [TH-55]
+  milestone: m1
+- id: REQ-SRV-025
+  section: '10.2'
+  summary: 같은 원본 해시와 같은 옵션의 요청이 처리 중이면 한 번만 변환하고 결과를 나눠 준다. 처리가 끝나면 결과를 버린다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-026
+  section: '10.2'
+  summary: 보관 정책 B를 위해 결과를 메모리에만 설정한 시간 동안 두는 기능을 둔다. 기본은 꺼져 있고, 디스크에 쓰지 않으며, 시간이 지나면 지운다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-027
+  section: '10.2'
+  summary: GET /v1/health는 엔진 판, 스키마 판, 설치된 형식 코드, 조판 백엔드와 VLM 연결 상태를 돌려준다. GET /metrics는 대기열 길이, 대기 시간, 처리 시간, 실패율, 형식별 건수를 Prometheus 형식으로 낸다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-028
+  section: '10.2'
+  summary: 변환 서버는 상태를 두지 않아 여러 대를 부하 분산기 뒤에 둘 수 있다.
+  acceptance: [TH]
+  th: [TH-57]
+  milestone: m1
+- id: REQ-SRV-029
+  section: '10.2'
+  summary: 요청 크기 상한을 설정으로 두고, 넘으면 413을 돌려준다. 사용자 인증은 두지 않는다. 대신 서비스와 공유한 키로 서명한 요청만 받는 설정(HMAC)을 둔다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-030
+  section: '10.2'
+  summary: POST /v1/render는 패키지 또는 정본과 쪽 번호·출력 형식·워터마크 문구를 받아 쪽 이미지를 돌려준다. POST /v1/locate는 정본 또는 패키지와 조회 조건을 받아 연결 결과를 돌려준다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-UI-001
+  section: '11'
+  summary: 기본 뷰어 화면은 서버 코드가 없는 정적 파일 묶음(HTML·JS·CSS)이다. 서비스가 자기 웹 서버에서 제공하거나 변환 서버의 /viewer/ 경로로 제공한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-UI-002
+  section: '11'
+  summary: 패키지 위치는 URL 인자로 받고, 패키지 파일 요청에 서비스가 정한 요청 머리글(토큰)을 붙일 수 있다. 토큰은 postMessage로도 받는다. 암호화 패키지(REQ-SRV-006)는 서비스가 넘긴 키로 브라우저 안에서 푼다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-UI-003
+  section: '11'
+  summary: 쪽 넘기기와 쪽 번호 이동, 썸네일 목록, 확대·축소(25~400%, 쪽 맞춤·폭 맞춤), 문서 안 검색(결과 목록과 강조), 목차, 글 선택·복사, 시트 탭 전환과 틀 고정을 제공한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-UI-004
+  section: '11'
+  summary: URL 인자나 postMessage로 (요소 id, 글자 범위) 목록을 받으면 해당 쪽으로 이동해 강조한다. 사용자가 고른 영역의 요소 id는 postMessage로 서비스에 알린다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-UI-005
+  section: '11'
+  summary: 화면에 보이는 쪽과 그 앞뒤 몇 쪽만 받아 그린다.
+  acceptance: [TH]
+  th: [TH-51, TH-53]
+  milestone: m1
+- id: REQ-UI-006
+  section: '11'
+  summary: 서비스가 넘긴 워터마크 문구(사용자 id, 시각 등)를 모든 쪽 위에 겹쳐 그리고, 인쇄에도 넣는다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-UI-007
+  section: '11'
+  summary: 복사·인쇄·내려받기 기능을 설정으로 끌 수 있다. 이것은 화면 기능 제한이지 보안 경계가 아니며, 복사를 막아야 하면 raster 패키지(REQ-SRV-009)를 쓴다고 API 문서에 적는다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-UI-008
+  section: '11'
+  summary: 패키지 주소 밖으로 네트워크 요청을 보내지 않고, 인라인 스크립트 없이 동작해 엄격한 콘텐츠 보안 정책(CSP) 아래에서 돌아간다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-UI-009
+  section: '11'
+  summary: 모든 기능을 키보드로 쓸 수 있고, 화면 읽기 프로그램이 글 층을 읽는다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-UI-010
+  section: '11'
+  summary: 모바일 브라우저 화면 폭(360px)에서 동작한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-UI-011
+  section: '11'
+  summary: 기본 뷰어 화면 묶음의 크기를 제한한다.
+  acceptance: [TH]
+  th: [TH-18]
+  milestone: m1
+- id: REQ-API-001
+  section: '12.1'
+  summary: '다음 함수를 공개한다: detect, parse, load, to_json, to_markdown, chunk, render_page, render_sheet, render_thumbnail, build_package, open_package, locate, hit_test, find_text, locate_cell, export_docling, needs_reprocess.'
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-API-002
+  section: '12.1'
+  summary: parse는 파일 경로 또는 바이트와 파일 이름, 암호, 옵션을 받아 정본을 돌려준다. 실패하면 12.4의 코드를 가진 ParseError를 올린다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-API-003
+  section: '12.1'
+  summary: 모든 공개 함수는 타입 힌트를 갖고 패키지는 py.typed를 포함한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-API-004
+  section: '12.1'
+  summary: 공개 API 문서를 저장소 docs/api/에 둔다. 문서의 예제 코드는 시험으로 실행된다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-API-020
+  section: '12.2'
+  summary: 하위 명령 parse, md, chunks, render, package, locate, find, breakage-report, bench, serve를 제공한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-API-021
+  section: '12.2'
+  summary: '성공은 종료 코드 0, 사용법 오류는 2, 처리 실패는 3을 낸다. 실패 시 표준 오류에 {"code": ..., "message": ...} JSON 한 줄을 쓴다.'
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-API-040
+  section: '12.3'
+  summary: 변환 서버는 10.2의 엔드포인트(/v1/convert, /v1/render, /v1/locate, /v1/health, /metrics)를 제공한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-API-043
+  section: '12.3'
+  summary: OpenAPI 3.1 문서를 저장소에 두고, 서버 응답이 그 문서와 일치한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-CMP-001
+  section: '13'
+  summary: 호환 계층은 부록 B의 모든 모듈·이름을 같은 import 경로로 제공한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-CMP-002
+  section: '13'
+  summary: 부록 B의 함수·클래스는 docparse 0.4.0과 같은 시그니처와 반환 형을 갖는다. 데이터 클래스는 같은 필드 이름과 형을 갖는다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-CMP-003
+  section: '13'
+  summary: '출력은 docparse 0.4.0 계약을 따른다: OKF 문서 JSON(docs/data-format.md), 청크 12칸(docs/chunk-schema.md), TableGrid, rea 서식 JSON 형식 2(REA_LAYOUT_FORMAT), OUTPUT_VERSION의 text·view 키.'
+  acceptance: [AT]
+  th: []
+  milestone: m1
+  deferred: 호환 계층 구현은 docparse 0.4.0·agent-w 소스를 확보한 뒤 별도 계획으로 한다
+- id: REQ-CMP-004
+  section: '13'
+  summary: hwp의 source_paragraph 값과 쪽 HTML의 data-source-paragraph 속성은 docparse 0.4.0과 같은 형식·값을 갖는다. agent-w에 이미 저장된 청크·표 격자와 새 쪽 보기가 이 값으로 이어지기 때문이다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+  deferred: 호환 계층 구현은 docparse 0.4.0·agent-w 소스를 확보한 뒤 별도 계획으로 한다
+- id: REQ-CMP-005
+  section: '13'
+  summary: agent-w develop(bb014da4) backend 시험을 docparse 대신 호환 계층을 설치해 돌리면 실패가 0건이다. 품질이 나아져 기대값이 바뀐 시험은 목록으로 남기고 agent-w 쪽 기대값 갱신으로 해소한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+  deferred: 호환 계층 구현은 docparse 0.4.0·agent-w 소스를 확보한 뒤 별도 계획으로 한다
+- id: REQ-CMP-006
+  section: '13'
+  summary: docparse 0.4.0이 지원하는 형식에서 품질이 낮아지지 않는다.
+  acceptance: [TH]
+  th: [TH-81, TH-82, TH-83]
+  milestone: m1
+  deferred: 호환 계층 구현은 docparse 0.4.0·agent-w 소스를 확보한 뒤 별도 계획으로 한다
+- id: REQ-CMP-007
+  section: '13'
+  summary: hwp만 읽는 설치 묶음 [hwp]을 둔다. 이 묶음은 네이티브 확장 없이 설치된다. 대조 엔진(rhwp)은 별도 묶음 [hwp-fallback]에 둔다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+  deferred: 호환 계층 구현은 docparse 0.4.0·agent-w 소스를 확보한 뒤 별도 계획으로 한다
+- id: REQ-CMP-008
+  section: '13'
+  summary: 호환 계층에는 엔진 기능을 새로 넣지 않는다. 새 기능은 docengine API로만 제공한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+  deferred: 호환 계층 구현은 docparse 0.4.0·agent-w 소스를 확보한 뒤 별도 계획으로 한다
+- id: REQ-VER-001
+  section: '14'
+  summary: 정본과 뷰 패키지는 schema_version(주.부)과 출력별 결과 판(document_model, page_model)을 가지고, 뷰 패키지는 뷰 출력 판(view_output)을 더 가진다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-VER-002
+  section: '14'
+  summary: md·HTML·SVG·PNG와 청크는 저장된 정본에서 호출 시점에 만들 수 있다. 출력 코드만 바뀐 판은 결과 판을 올리지 않는다. 뷰 패키지를 만드는 코드가 바뀌면 뷰 출력 판을 올린다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-VER-003
+  section: '14'
+  summary: 스키마 부 판 변경은 필드·열거 값 추가만 허용한다. 주 판을 올리면 새 코드는 직전 주 판의 정본과 뷰 패키지도 읽는다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-VER-004
+  section: '14'
+  summary: 기준 출력(저장소에 둔 표본의 정본 해시)이 바뀌면 해당 결과 판을 올려야 한다. 기준 출력에는 판 번호·시각을 넣지 않는다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-VER-005
+  section: '14'
+  summary: 변경 기록(CHANGELOG.md)은 판마다 바뀐 판 종류, 영향받는 형식·요소 종류, 점수판 차이를 적는다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-VER-006
+  section: '14'
+  summary: 배포 스크립트는 직전 배포에서 TH-64가 지나지 않았으면 배포를 거부한다. 보안 결함·데이터 손실 수정은 --hotfix와 사유를 적어 예외로 한다.
+  acceptance: [AT]
+  th: [TH-64]
+  milestone: m4
+- id: REQ-VER-007
+  section: '14'
+  summary: 형식 엔진 패키지(rea-hwp 등)는 범위로 의존한다. 엔진·조판 백엔드 판과 결과 판을 정본의 엔진 기록에 함께 남긴다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-VER-008
+  section: '14'
+  summary: '원본 주소가 같은 요소는 결과 판이 바뀌어도 같은 요소 id를 갖는다(id_stability: source인 형식). 저장된 청크와 새 패키지가 이 id로 이어진다.'
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-VER-009
+  section: '14'
+  summary: 저장된 정본·패키지의 판 정보를 받아 스키마·문서 모델·쪽 모델·뷰 출력 각각 다시 만들어야 하는지 돌려주는 needs_reprocess를 제공한다. 스키마 주 판이 두 판 이상 뒤처진 경우만 필수로, 결과 판 차이는 권고로 표시한다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-NFR-001
+  section: '15.1'
+  summary: 코어 하나의 처리량(이해+뷰 패키지 생성)이 기준값 이상이다.
+  acceptance: [TH]
+  th: [TH-54]
+  milestone: m4
+- id: REQ-NFR-002
+  section: '15.1'
+  summary: 문서 하나의 최초 변환에서 첫 쪽이 준비되는 시간과 전체 처리 시간이 기준값 이하다.
+  acceptance: [TH]
+  th: [TH-52]
+  milestone: m4
+- id: REQ-NFR-003
+  section: '15.1'
+  summary: 문서 하나를 처리하는 프로세스의 최대 메모리가 기준값 이하다.
+  acceptance: [TH]
+  th: [TH-61]
+  milestone: m4
+- id: REQ-NFR-004
+  section: '15.1'
+  summary: 문서는 서로 독립적으로 처리한다. 프로세스 간 공유 상태가 없다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-NFR-005
+  section: '15.1'
+  summary: 뷰 패키지에서 기본 뷰어 화면이 첫 쪽을 표시하는 시간과 쪽 이동 시간이 기준값 이하다.
+  acceptance: [TH]
+  th: [TH-51, TH-53]
+  milestone: m4
+- id: REQ-NFR-010
+  section: '15.2'
+  summary: 실행 중 설정한 VLM·Office 변환 노드·상용 엔진 주소 밖으로 네트워크 연결을 시도하지 않는다. 모델 가중치·글꼴·대체표는 설치본에 들어 있거나 경로 설정으로 받는다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-NFR-011
+  section: '15.2'
+  summary: 모든 형식에 퍼징(무작위로 망가뜨린 입력 시험)을 돌린다. 모든 입력은 정본 또는 ENGINE_CRASH를 뺀 12.4의 오류 코드로, TH-52의 상한 안에서 끝난다.
+  acceptance: [TH]
+  th: [TH-62, TH-52]
+  milestone: m4
+- id: REQ-NFR-012
+  section: '15.2'
+  summary: 출력 HTML·SVG에는 <script>, 이벤트 속성, 외부 URL 참조가 없다. 문서 글은 모두 이스케이프한다. 문서 안의 매크로·스크립트·OLE 개체·외부 링크는 실행하거나 출력에 싣지 않는다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-NFR-013
+  section: '15.2'
+  summary: 로그와 지표에는 문서 글을 남기지 않는다. 파일 해시, 크기, 형식, 코드, 처리 시간만 남긴다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-NFR-014
+  section: '15.2'
+  summary: VLM에는 쪽 이미지만 보내고, 문서나 형식별로 VLM 사용을 끌 수 있다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-NFR-020
+  section: '15.3'
+  summary: 같은 입력, 같은 판, 같은 옵션이면 바이트 단위로 같은 정본 JSON, 출력, 뷰 패키지를 낸다. 학습 모델 추론은 스레드 수와 수치 정밀도를 고정한다. VLM 프로필은 이 요구에서 뺀다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-NFR-030
+  section: '15.4'
+  summary: Python 3.12 이상, Linux x86_64(manylinux2014)을 지원한다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-NFR-031
+  section: '15.4'
+  summary: 설치 묶음은 [hwp], [hwp-fallback], [pdf], [office], [ocr], [server], [all]로 나눈다. 묶음이 없는 형식을 열면 MISSING_COMPONENT를 낸다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-NFR-032
+  section: '15.4'
+  summary: 인터넷 없이 설치할 수 있는 반입 묶음(해시 고정 휠 모음, 모델 가중치, 기본 글꼴, 기본 뷰어 화면)을 만드는 스크립트를 제공한다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-NFR-033
+  section: '15.4'
+  summary: 외부 프로그램(LibreOffice)의 지원 판 범위를 정하고, 실행 시 판을 확인해 범위 밖이면 MISSING_COMPONENT를 낸다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-NFR-034
+  section: '15.4'
+  summary: LibreOffice와 기본 글꼴을 포함한 변환 서버 컨테이너 이미지 정의를 제공한다. 사용권을 확보한 글꼴은 이미지에 넣지 않고 설정한 폴더로 연결한다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-NFR-035
+  section: '15.4'
+  summary: Office 변환 노드는 Windows에서 도는 별도 배포물로 둔다. 엔진과는 HTTP로 통신하고, 문서마다 새 프로세스를 띄우며 시간 상한에서 끝낸다. 쓸지는 선택이다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-NFR-040
+  section: '15.5'
+  summary: 저장소 라이선스는 MIT 또는 Apache-2.0이다(M0에서 확정).
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-NFR-041
+  section: '15.5'
+  summary: 배포물에 들어가는 파이썬·자바스크립트 의존과 모델 가중치의 라이선스는 MIT, BSD, Apache-2.0, ISC, PSF, Zlib, Unicode, OFL(글꼴) 가운데 하나다. GPL·LGPL·AGPL, 사용 규모나 매출에 한도를 두는 라이선스(수정 OpenRAIL-M, MinerU 자체 라이선스 등), 비상업 라이선스는 없다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-NFR-042
+  section: '15.5'
+  summary: MPL-2.0인 LibreOffice는 별도 설치 프로그램으로만 부른다. 휠에 포함하거나 링크하지 않는다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-NFR-043
+  section: '15.5'
+  summary: 포함하는 모델 가중치·글꼴·데이터는 THIRD_PARTY.md에 출처와 라이선스를 적는다. 재배포가 허용된 것만 포함한다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-NFR-044
+  section: '15.5'
+  summary: NOTICE에 가져온 코드의 출처·라이선스와 한글과컴퓨터가 요구하는 형식 공개 문서 참고 문구를 넣는다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-NFR-045
+  section: '15.5'
+  summary: 라이선스상 엔진에 쓸 수 없는 비교 도구(MinerU, Marker, ONLYOFFICE, PyMuPDF 등)는 bench 묶음에만 설치하고 배포물과 변환 서버 이미지에는 넣지 않는다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-NFR-060
+  section: '15.6'
+  summary: 구성 요소 사이 의존은 3.1의 방향만 허용한다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-NFR-061
+  section: '15.6'
+  summary: 파이썬 코드는 ruff 검사·ruff format·mypy strict를 통과한다. 기본 뷰어 화면과 viewer-js는 TypeScript strict 검사를 통과한다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-NFR-062
+  section: '15.6'
+  summary: 줄 단위 시험 커버리지가 기준값 이상이다.
+  acceptance: [TH]
+  th: [TH-63]
+  milestone: m4
+- id: REQ-NFR-063
+  section: '15.6'
+  summary: 저장소의 모든 문서 표본은 평가 묶음 목록 파일에 출처와 라이선스가 있다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-QA-001
+  section: '16.1'
+  summary: 이 문서의 요구사항 목록을 저장소 docs/spec/requirements.yaml(ID, 합격 조건 종류, 참조 TH)로 둔다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-QA-002
+  section: '16.1'
+  summary: AT가 붙은 요구사항마다 tests/acceptance/에 test_req_<영역>_<번호>_* 이름의 시험이 하나 이상 있다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-QA-003
+  section: '16.1'
+  summary: TH가 붙은 요구사항은 점수판 결과의 해당 지표로 판정한다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-QA-004
+  section: '16.1'
+  summary: 시험 결과는 통과·실패·검사불가로 나눠 센다. 검사 자체가 실패한 항목을 결과에서 빼지 않는다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-QA-005
+  section: '16.1'
+  summary: 정답은 엔진 출력으로 만들지 않는다. 재현 정답은 원본 프로그램 인쇄 PDF이고, 이해 정답은 사람이 검수한 md다. 다른 도구의 출력을 초안으로 쓸 수는 있지만 그 사실과 검수자를 기록한다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-QA-020
+  section: '16.2'
+  summary: 아래 구성의 평가 묶음 v2를 만들고, 모든 문서의 출처·라이선스·정답 종류를 목록 파일에 적는다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-QA-021
+  section: '16.2'
+  summary: 재배포가 허용된 문서만 저장소에 넣는다. 재배포할 수 없는 문서와 공개 벤치마크는 고정한 판을 내려받는 스크립트와 해시만 둔다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-QA-022
+  section: '16.2'
+  summary: 공개할 수 없는 문서(사내 문서 등)는 저장소 밖 폴더를 지정해 같은 점수판으로 채점할 수 있다. 그 결과는 공개 결과 파일과 따로 저장한다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-QA-040
+  section: '16.4'
+  summary: docengine bench 명령 하나로 평가 묶음 전체를 채점해 JSON과 HTML 보고서를 낸다. 문서별 값도 함께 남긴다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-QA-041
+  section: '16.4'
+  summary: 같은 입력과 같은 장비에서 비교 도구를 직접 돌려 같은 지표로 나란히 낸다. 비교 도구의 판과 옵션을 보고서에 적는다. 도구 목록은 아래 표를 따른다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-QA-042
+  section: '16.4'
+  summary: 두 엔진 이상을 비교할 때 문서별 「모두 무결 / 한쪽만 무결 / 모두 깨짐」 표를 낸다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-QA-043
+  section: '16.4'
+  summary: 배포 전 직전 배포와 문서별로 대조해 퇴행 문서를 센다. 퇴행은 ① 무결에서 깨짐으로 바뀜, ② 글자 재현율 0.5%p 초과 하락, ③ 이해 지표 가운데 하나가 1%p 초과 하락이다. 퇴행 문서가 있으면 배포 스크립트가 거부한다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-QA-044
+  section: '16.4'
+  summary: 선별 묶음 채점은 변경마다 CI에서, 전체 채점은 하루 한 번과 배포 전에 돌린다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-QA-045
+  section: '16.4'
+  summary: 엔진 코드를 재작성하면 이전 구현의 경계 회귀 시험을 새 구현의 시험으로 옮긴다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+- id: REQ-QA-046
+  section: '16.4'
+  summary: 퍼징을 형식마다 CI 야간 작업으로 돌린다.
+  acceptance: [TH]
+  th: [TH-62]
+  milestone: m0
+- id: REQ-QA-047
+  section: '16.4'
+  summary: 사이냅 문서뷰어를 입수하면 같은 묶음(H1, O, 뷰어 성능 표본)으로 무결 문서 비율과 첫 쪽 표시 시간을 재어 보고서에 나란히 싣는다.
+  acceptance: [AT]
+  th: []
+  milestone: m0
+  deferred: 사이냅 비교는 P-09(사이냅 입수)가 확인되면 한다
+thresholds:
+- id: TH-01
+  metric: 무결 문서 비율
+  applies_to: hwp5
+  target: ≥ 97.0%
+  basis: '정책. 참고 실측(부록 A의 느슨한 기준): rea-hwp 단독 94.0%, rea-hwp·rhwp 문서별 선택 상한 96.1%. M0에서 16.3 정의로 다시 재고 조정한다'
+- id: TH-02
+  metric: 무결 문서 비율
+  applies_to: hwpx
+  target: ≥ 97.0%
+  basis: 정책. M0에서 H2 묶음을 잰 뒤 정한다
+- id: TH-03
+  metric: 그리기 성공률 / 글자 재현율(차례 무관)
+  applies_to: hwp3
+  target: ≥ 95% / ≥ 0.95
+  basis: 정책(C등급)
+- id: TH-04
+  metric: 무결 문서 비율
+  applies_to: pdf
+  target: ≥ 99.5%
+  basis: 정책
+- id: TH-05
+  metric: 무결 문서 비율 / 쪽 수 일치율
+  applies_to: docx(A) / doc(B)
+  target: ≥ 95% / ≥ 95%, B등급은 ≥ 90% / ≥ 90%
+  basis: 정책. 오피스 화질의 공개 정량 비교가 없어 M0에서 반드시 조정한다
+- id: TH-06
+  metric: 무결 문서 비율
+  applies_to: pptx(A) / ppt(B)
+  target: ≥ 95% / ≥ 90%
+  basis: 정책
+- id: TH-07
+  metric: 격자 보기 표시 문자열 일치율 / 인쇄 보기 무결 비율
+  applies_to: xlsx, xls, ods
+  target: ≥ 99.9% / ≥ 95%
+  basis: 정책
+- id: TH-08
+  metric: 무결 문서 비율
+  applies_to: odt, odp
+  target: ≥ 90%
+  basis: 정책(C등급)
+- id: TH-09
+  metric: 신호 기반 깨짐 판정(TH-16) 문서 수
+  applies_to: image, html, md, txt, csv
+  target: 0건
+  basis: 정책
+- id: TH-10
+  metric: 글자 재현율(차례대로)
+  applies_to: hwp5
+  target: ≥ 98.75%
+  basis: '실측: rea-hwp 98.75%'
+- id: TH-11
+  metric: 글자 원점 일치
+  applies_to: hwp5, hwpx
+  target: ≥ 95.0%
+  basis: '정책(M0 조정, 2026-11-02). M0에서 16.3 정의로 잰 rea-hwp 0.2.16 단독 값은 H1 548건 71.1%이고, 300초 안에 그리지 못한 16,384쪽 문서 1건을 빼면 98.7%다. 그린 문서의 수준에 맞춰 80.0%에서 올렸다'
+- id: TH-12
+  metric: 글자 원점 일치 / 쪽 나눔 일치율
+  applies_to: docx, pptx
+  target: ≥ 70% / ≥ 90%
+  basis: 정책. M0에서 반드시 조정한다
+- id: TH-13
+  metric: 잉크 F1(부록 A.2의 선별 10건)
+  applies_to: hwp5
+  target: ≥ 97.0
+  basis: '실측: rea-hwp 97.1'
+- id: TH-14
+  metric: 쪽 SVG와 쪽 HTML의 잉크 F1 차
+  applies_to: 쪽 모델이 있는 모든 형식
+  target: ≤ 1.0(0~100 척도)
+  basis: '실측: docparse 최대 0.67(0~100 척도로 환산)'
+- id: TH-15
+  metric: 쪽 전체 선택 복사 글이 문서 모델 쪽 글과 같은 쪽 비율(공백 정규화 후)
+  applies_to: 쪽 모델이 있는 모든 형식
+  target: ≥ 99.0%
+  basis: 정책
+- id: TH-16
+  metric: 깨짐 판정 문턱
+  applies_to: 모든 형식
+  target: 글 손실률 > 2%, 겹침률 > 0.5%, 넘침 ≥ 1, 그림 누락 ≥ 1, 실패 가운데 하나
+  basis: 정책
+- id: TH-17
+  metric: TH-16 판정의 실제 깨짐 대비 재현율 / 정밀도
+  applies_to: hwp5
+  target: ≥ 90% / ≥ 90%
+  basis: 정책
+- id: TH-18
+  metric: gzip 크기
+  applies_to: viewer-js / 기본 뷰어 화면
+  target: ≤ 30KB / ≤ 300KB
+  basis: 정책
+- id: TH-21
+  metric: 부수 요소가 본문 트리에 들어간 비율 / 본문 요소가 부수 트리로 간 비율
+  applies_to: 모든 형식
+  target: ≤ 1.0% / ≤ 0.5%
+  basis: 정책
+- id: TH-22
+  metric: 읽는 차례
+  applies_to: pdf, image / 그 밖
+  target: ≥ 0.90 / ≥ 0.95
+  basis: 정책
+- id: TH-23
+  metric: 제목 F1
+  applies_to: pdf / hwp5, hwpx, docx, odt, html, md
+  target: ≥ 0.80 / ≥ 0.90
+  basis: 정책
+- id: TH-24
+  metric: 목록 깊이 일치
+  applies_to: hwp5, hwpx, docx
+  target: ≥ 0.95
+  basis: 정책
+- id: TH-25
+  metric: 글 손실률
+  applies_to: 문서마다
+  target: ≤ 0.5%
+  basis: 정책
+- id: TH-26
+  metric: 표 구조(TEDS)
+  applies_to: pdf / hwp5, hwpx, docx, xlsx
+  target: ≥ 0.85 / ≥ 0.90
+  basis: 정책
+- id: TH-27
+  metric: OCR 글자 정확도
+  applies_to: image, 스캔 pdf(300dpi 인쇄물), R 묶음
+  target: ≥ 0.95
+  basis: 정책
+- id: TH-28
+  metric: 수식 LaTeX 기호 일치율
+  applies_to: hwp5·hwpx 수식 30개
+  target: ≥ 0.95
+  basis: 정책
+- id: TH-29
+  metric: 배치용 표 판별 F1
+  applies_to: hwp5, hwpx, docx
+  target: ≥ 0.95
+  basis: 정책
+- id: TH-30
+  metric: 청크 중복 비율
+  applies_to: docparse 지원 형식
+  target: ≤ docparse 0.4.0 값
+  basis: 실측 대조
+- id: TH-31
+  metric: 공개 벤치마크 점수(CPU 기본 프로필)
+  applies_to: P 묶음
+  target: opendataloader-bench 종합 ≥ max(0.95, 같은 장비에서 잰 kordoc 값), 표 TEDS ≥ 0.93 / OmniDocBench v1.6_full 종합 ≥ 89 / olmOCR-bench ≥ 70. 두 값은 초안이며, M0에서 같은 장비로 잰 허용 라이선스 CPU 도구의 최고값보다 높게 확정한다. TH-54와 같은 설정에서 함께 만족해야 한다
+  basis: '공개: opendataloader-bench docling 0.882, opendataloader hybrid 0.907, kordoc 0.964(자체 보고). OmniDocBench MinerU 파이프라인 86.47. olmOCR-bench Marker CPU(OCR 없음) 43.6, docling 50.3'
+- id: TH-32
+  metric: 공개 벤치마크 점수(VLM 프로필)
+  applies_to: P 묶음
+  target: OmniDocBench v1.6_full 종합 ≥ 96.0, 표 TEDS ≥ 0.95 / olmOCR-bench ≥ 85
+  basis: '공개: PaddleOCR-VL-1.6 96.34, 1위 97.03. olmOCR-bench Chandra 2 85.8, 1위 87.84'
+- id: TH-33
+  metric: 한국어 묶음 비교
+  applies_to: K 묶음, 프로필별
+  target: 같은 프로필의 허용 라이선스 최상위 도구보다 표 TEDS가 0.05 이상 높고, 읽는 차례 편집 거리 30% 이상 작고, 텍스트 편집 거리는 같거나 작다. hwp5·hwpx는 kordoc보다 표 TEDS가 0.03 이상 높다
+  basis: 정책(조사 제안). 한국어 문서 파싱을 평가하는 공개 벤치마크가 없어 이 항목이 「오픈소스보다 높다」의 주 근거다
+- id: TH-34
+  metric: 청크 자기완결성
+  applies_to: hwp5 / pdf / 그 밖
+  target: ≥ 0.974 / ≥ 0.931 / ≥ 0.90
+  basis: '실측: docparse SPEC-016'
+- id: TH-35
+  metric: 표 머리글 연결 F1
+  applies_to: hwp5, hwpx, docx, xlsx, pdf
+  target: ≥ 0.90
+  basis: 정책
+- id: TH-36
+  metric: 키-값 F1
+  applies_to: 양식형 표가 있는 K 묶음 문서
+  target: ≥ 0.90
+  basis: 정책
+- id: TH-37
+  metric: 번호 체계 일치
+  applies_to: hwp5, hwpx, docx, pdf
+  target: ≥ 0.95
+  basis: 정책
+- id: TH-41
+  metric: 칸 상자 적중률
+  applies_to: hwp5, hwpx, pdf, 인쇄 보기가 있는 시트 / 조판 백엔드 형식
+  target: ≥ 0.99 / ≥ 0.97
+  basis: 정책
+- id: TH-42
+  metric: 화면에 그려지는 요소 글자 가운데 쪽 모델 대응이 있는 비율
+  applies_to: hwp5, hwpx, pdf / 쪽 모델이 있는 그 밖의 형식
+  target: 100% / ≥ 99.0%
+  basis: 정책
+- id: TH-43
+  metric: LINK_UNRESOLVED가 없는 요소 비율
+  applies_to: 조판 백엔드 형식
+  target: ≥ 0.98
+  basis: 정책
+- id: TH-44
+  metric: 구절 적중률
+  applies_to: 모든 형식
+  target: ≥ 0.99
+  basis: 정책
+- id: TH-51
+  metric: 뷰 패키지에서 첫 쪽 표시 시간 p95(뷰어 성능 표본 전체)
+  target: ≤ 1.0초
+  basis: '공개: Apryse WebViewer Server는 캐시 없는 세션 평균 PDF 1.0초, 그 밖 형식 2.0초(16코어). 사이냅은 수치 비공개'
+- id: TH-52
+  metric: '최초 변환 시간: 10쪽 이하 문서의 첫 쪽 준비 p95 / 문서 전체 p95 / 상한 / 500쪽 이상 문서의 첫 쪽 준비'
+  target: '자체 조판·PDF·이미지 형식: ≤ 3초 / ≤ 30초 / 300초(넘으면 TIMEOUT) / ≤ 5초. 조판 백엔드 형식: 10쪽 이하 첫 쪽 ≤ 10초, 전체 ≤ 60초, 상한 300초, 500쪽 이상은 첫 쪽 기준을 두지 않는다'
+  basis: 정책
+- id: TH-53
+  metric: 패키지에서 쪽 이동 p95 / 저장된 정본에서 쪽 보기 한 쪽 생성 p95
+  target: ≤ 0.3초 / ≤ 300ms
+  basis: 정책
+- id: TH-54
+  metric: 코어 하나의 처리량(이해+패키지)
+  target: hwp5 ≥ 360건/시간, 디지털 pdf ≥ 120건/시간, 오피스 ≥ 120건/시간
+  basis: '정책. agent-w 수집량 하루 400~500건(시간당 약 21건)에 여유를 둔 값. 공개: PrizmDoc 4코어 분당 5~10건'
+- id: TH-55
+  metric: 동시 작업 수를 min(논리 코어 수 × 2, (메모리 − 4GiB) ÷ TH-61의 상한)으로 정한 상태(기준 장비에서 6개)로 30분 부하를 줄 때 오류율(문서 자체 문제로 난 오류 제외)
+  target: ≤ 0.1%
+  basis: 정책
+- id: TH-56
+  metric: '뷰 패키지 크기: 글만 있는 쪽의 평균(압축 후)'
+  target: ≤ 100KB/쪽
+  basis: 정책
+- id: TH-57
+  metric: 변환 서버 1대에서 3대로 늘렸을 때 대당 처리량 유지율
+  target: ≥ 80%
+  basis: 정책
+- id: TH-58
+  metric: 문서 안 검색 재현율(알려진 단어 50개, 원문 글 검색 대비)
+  target: ≥ 99%
+  basis: 정책
+- id: TH-61
+  metric: 문서 하나의 최대 RSS
+  target: ≤ 2GiB
+  basis: 정책. docparse 퍼징 상한과 같음
+- id: TH-62
+  metric: 퍼징 입력 수 / 비정상 종료·상한 초과 시간·메모리
+  target: 형식마다 누적 100,000(야간 작업을 이어서 센다) / 0건
+  basis: 정책
+- id: TH-63
+  metric: 줄 단위 시험 커버리지
+  target: ≥ 85%
+  basis: 정책
+- id: TH-64
+  metric: 배포 최소 간격
+  target: 14일
+  basis: 정책. docparse는 2주에 11회 배포
+- id: TH-81
+  metric: docparse 0.4.0 지원 형식의 TH-22~TH-26, TH-34 지표
+  target: 형식마다 모두 ≥ docparse 0.4.0
+  basis: 실측 대조
+- id: TH-82
+  metric: hwp5 무결 문서
+  target: docparse 0.4.0(rea-hwp 0.2.13)에서 무결이던 문서가 모두 무결
+  basis: 실측 대조. 부록 A의 옛 기준으로는 482/513
+- id: TH-83
+  metric: agent-w 물자 표 goldset 점수(tests/tools/test_goods_tables_goldset.py)
+  target: ≥ docparse 0.4.0 값
+  basis: 실측 대조

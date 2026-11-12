@@ -1,0 +1,37 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; font: 15px/1.5 system-ui, sans-serif; color: #1f2933; background: #eef1f5; }
+body { display: flex; flex-direction: column; }
+.bar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 6px 8px; background: #fff; border-bottom: 1px solid #cfd6de; }
+.bar button, .bar input { font: inherit; min-height: 32px; }
+.pager input { width: 4em; }
+#search { display: flex; gap: 4px; align-items: center; flex: 1 1 200px; }
+#query { flex: 1 1 120px; min-width: 0; }
+.body { flex: 1; display: flex; min-height: 0; }
+.side { width: 200px; overflow: auto; padding: 8px; background: #fff; border-right: 1px solid #cfd6de; }
+.side h2 { font-size: 14px; margin: 8px 0 4px; }
+.side ul { list-style: none; margin: 0; padding: 0; }
+.thumbs { display: grid; gap: 6px; }
+.thumbs img { width: 100%; display: block; border: 1px solid #cfd6de; }
+.pages { flex: 1; overflow: auto; padding: 12px; outline: none; }
+.page { margin: 0 auto 12px; position: relative; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .2); overflow: hidden; }
+.sheet { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.sheet .art { position: absolute; left: 0; top: 0; width: 100%; height: 100%; user-select: none; }
+.tl span { position: absolute; color: transparent; white-space: pre; line-height: 1; }
+.tl span::selection { background: rgba(6, 55, 123, .3); }
+.de-hl { background: rgba(255, 200, 0, .45); }
+.de-found { background: rgba(6, 55, 123, .25); }
+.de-cell { background: rgba(6, 55, 123, .15); outline: 1px solid #06377b; }
+.wm { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 48pt; color: rgba(0, 0, 0, .12); transform: rotate(-30deg); pointer-events: none; user-select: none; white-space: nowrap; }
+#status { position: fixed; bottom: 8px; left: 8px; right: 8px; margin: 0; padding: 8px; background: #fbebeb; border: 1px solid #c33; }
+body.nocopy .tl span { user-select: none; }
+body.noprint .print { display: none; }
+@media print {
+  .bar, .side { display: none; }
+  body.noprint .pages { display: none; }
+  .pages { overflow: visible; }
+}
+@media (max-width: 600px) {
+  .side { display: none; }
+  .pages { padding: 4px; }
+}
+.flow { display: block; width: 100%; height: 100%; min-height: 80vh; border: 0; background: #fff; }

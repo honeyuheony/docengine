@@ -1,0 +1,325 @@
+"""교체할 수 있는 조판 백엔드 인터페이스와 세 구현(REQ-ENG-041·042·046).
+
+입력은 파일과 글꼴 설정, 출력은 고정 배치 PDF와 백엔드 이름·판이다. 설정은 환경 변수로 받는다.
+- DOCENGINE_SOFFICE_COMMAND: LibreOffice 실행 명령 틀. 기본값 soffice. {workdir}·{timeout}·{uid}·{gid}를 채운다. 작업 폴더는 컨테이너에도 같은 경로로 마운트한다.
+  예: docker run --rm --network none --user {uid}:{gid} -e HOME={workdir} -v {workdir}:{workdir} docengine-lo:26.2.6 timeout -k 5 {timeout} soffice
+- DOCENGINE_OFFICE_NODE_URL: Office 변환 노드 주소(선택). 파일 바이트를 POST로 받아 PDF를 돌려준다.
+- DOCENGINE_COMMERCIAL_RENDER_COMMAND: 상용 엔진 명령 틀(선택). {input}·{output}을 채운다.
+- DOCENGINE_RENDER_ORDER, DOCENGINE_RENDER_ORDER_<형식>: 쉼표로 적은 시도 순서. LibreOffice는 적지 않아도 마지막에 붙는다.
+- DOCENGINE_RENDER_TIMEOUT: 백엔드 한 번의 시간 상한(초). DOCENGINE_FONT_DIR: 원본 글꼴 폴더.
+"""
+
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import tempfile
+import urllib.error
+import urllib.request
+from abc import ABC, abstractmethod
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+from docengine.errors import ErrorCode, ParseError
+from docengine.fonts import layout_replacements
+from docengine.model import FormatCode
+
+#: 엔진 상한 240초(limits.py) 안에서 문서 모델과 쪽 변환 시간을 남긴 값이다.
+DEFAULT_TIMEOUT_SECONDS = 180.0
+#: 실행 명령 틀의 timeout이 프로세스를 끝내고 결과를 정리할 틈. 이 시간이 지나도 끝나지 않으면 프로세스 묶음을 죽인다.
+PROCESS_GRACE_SECONDS = 10.0
+_MAX_OUTPUT_BYTES = 1 << 30
+_DEFAULT_ORDER = ("libreoffice",)
+#: 새 임시 프로필에 넣는 설정. 매크로를 끄고(보안 수준 3, 실행 금지) 신뢰하지 않는 문서의 외부 링크를 막는다.
+_PROFILE_SETTINGS = """<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="DisableMacrosExecution" oor:op="fuse"><value>true</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="BlockUntrustedRefererLinks" oor:op="fuse"><value>true</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="FirstRun" oor:op="fuse"><value>false</value></prop></item>
+<item oor:path="/org.openoffice.Office.Update/Service"><prop oor:name="LastCheck" oor:op="fuse"><value>0</value></prop></item>
+</oor:items>
+"""
+#: 글꼴 대체표(도구 > 옵션 > 글꼴의 바꾸기 표). Always가 거짓이면 fontconfig가 아무 글꼴이나 돌려주는 한 바꾸지 않는다(26.2.6에서 측정함).
+_REPLACEMENT_SWITCH = '<item oor:path="/org.openoffice.Office.Common/Font/Substitution"><prop oor:name="Replacement" oor:op="fuse"><value>true</value></prop></item>\n'
+_REPLACEMENT_PAIR = (
+    '<item oor:path="/org.openoffice.Office.Common/Font/Substitution/FontPairs"><node oor:name="_{index}" oor:op="replace">'
+    '<prop oor:name="Always" oor:op="fuse"><value>true</value></prop><prop oor:name="OnScreenOnly" oor:op="fuse"><value>false</value></prop>'
+    '<prop oor:name="ReplaceFont" oor:op="fuse"><value>{font}</value></prop><prop oor:name="SubstituteFont" oor:op="fuse"><value>{substitute}</value></prop>'
+    "</node></item>\n"
+)
+#: 문서가 준 글꼴 이름은 신뢰하지 않으므로 길이와 수를 묶는다. 추측함: 표본 문서의 글꼴 이름은 64자, 글꼴 표는 100개를 넘지 않았다.
+_MAX_FONT_NAME = 128
+_MAX_REPLACEMENTS = 512
+_LO_VERSION = re.compile(rb"LibreOffice[ /]([0-9][0-9.]*)")
+_FONTS_CONF = '<?xml version="1.0"?><fontconfig><dir>{font_dir}</dir><include ignore_missing="yes">/etc/fonts/fonts.conf</include></fontconfig>\n'
+
+
+#: 지원 판 범위(REQ-NFR-033). 측정에 쓴 26.2 계열과 그 앞 지원 계열을 받는다. 추측함: 정의서가 수치를 정하지 않았다.
+SUPPORTED_LIBREOFFICE = ((25, 8), (27, 0))
+
+
+def require_supported_libreoffice(version: str) -> None:
+    """판을 읽지 못한 경우(unknown)는 막지 않는다. 범위 밖이 확실할 때만 MISSING_COMPONENT로 끝낸다."""
+    parts = version.split(".")
+    if len(parts) < 2 or not (parts[0].isdecimal() and parts[1].isdecimal()):
+        return
+    low, high = SUPPORTED_LIBREOFFICE
+    if not low <= (int(parts[0]), int(parts[1])) < high:
+        raise ParseError(ErrorCode.MISSING_COMPONENT, f"LibreOffice {version}은 지원 판 범위 {low}~{high} 밖이다")
+
+
+def _replacement_settings(pairs: Mapping[str, str]) -> str:
+    kept = [
+        (font, substitute) for font, substitute in pairs.items() if max(len(font), len(substitute)) <= _MAX_FONT_NAME
+    ]
+    return _REPLACEMENT_SWITCH + "".join(
+        _REPLACEMENT_PAIR.format(index=index, font=escape(font), substitute=escape(substitute))
+        for index, (font, substitute) in enumerate(kept[:_MAX_REPLACEMENTS])
+    )
+
+
+class RenderFailed(Exception):
+    """백엔드 한 번의 실패. 다음 백엔드로 넘어간다."""
+
+
+@dataclass(frozen=True)
+class RenderOutput:
+    pdf: bytes
+    backend: str
+    version: str
+
+
+class RenderBackend(ABC):
+    name: str
+
+    @abstractmethod
+    def render(
+        self,
+        source: bytes,
+        extension: str,
+        font_dir: Path | None,
+        timeout: float,
+        font_aliases: Mapping[str, str] | None = None,
+    ) -> RenderOutput:
+        """고정 배치 PDF를 돌려준다. 실패하면 RenderFailed를 올린다. font_aliases는 문서가 적은 (글꼴 → 대체 이름)이다."""
+
+    @abstractmethod
+    def available(self) -> bool:
+        """설정이 있어 시도할 수 있으면 참이다. 참이어도 실행은 실패할 수 있다."""
+
+
+def _run(command: list[str], timeout: float, cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
+    """시간 상한을 넘기면 프로세스 묶음을 끝낸다. 대화 상자를 띄운 채 멈춘 경우도 여기서 끝난다."""
+    try:
+        process = subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=cwd, env=env, start_new_session=True
+        )
+    except OSError as error:
+        raise RenderFailed(f"{command[0]}을 실행하지 못했다: {error}") from error
+    try:
+        output, _ = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
+        raise RenderFailed(f"{command[0]}이 시간 상한 {timeout:.0f}초를 넘겼다") from error
+    if process.returncode != 0:
+        tail = output[-300:].decode("utf-8", "replace").strip()
+        raise RenderFailed(f"{command[0]}이 종료 코드 {process.returncode}로 끝났다: {tail}")
+
+
+def _read_output(path: Path) -> bytes:
+    if not path.is_file():
+        raise RenderFailed(f"결과 파일 {path.name}이 만들어지지 않았다")
+    if path.stat().st_size > _MAX_OUTPUT_BYTES:
+        raise RenderFailed(f"결과 파일이 상한 {_MAX_OUTPUT_BYTES}바이트를 넘었다")
+    return path.read_bytes()
+
+
+class LibreOfficeBackend(RenderBackend):
+    """문서마다 새 임시 프로필과 작업 폴더로 실행한다(REQ-ENG-046). 네트워크 차단은 실행 명령 틀(docker --network none)이 맡는다."""
+
+    name = "libreoffice"
+
+    def __init__(self, command: str | None = None) -> None:
+        self._command = command or os.environ.get("DOCENGINE_SOFFICE_COMMAND") or "soffice"
+
+    def available(self) -> bool:
+        first = shlex.split(self._command)[0] if self._command.strip() else ""
+        return bool(first) and shutil.which(first) is not None
+
+    def command_line(self, workdir: Path, timeout: float, target: str, source_name: str) -> list[str]:
+        filled = {
+            "workdir": str(workdir),
+            "timeout": str(round(timeout)),
+            "uid": str(os.getuid()),
+            "gid": str(os.getgid()),
+        }
+        prefix = [part.format(**filled) if "{" in part else part for part in shlex.split(self._command)]
+        return [
+            *prefix,
+            "--headless", "--norestore", "--nolockcheck", "--nologo", "--nodefault", "--nofirststartwizard",
+            f"-env:UserInstallation={(workdir / 'profile').as_uri()}",
+            "--convert-to", target, "--outdir", str(workdir / "out"), str(workdir / source_name),
+        ]  # fmt: skip
+
+    def _convert(
+        self, source: bytes, extension: str, target: str, font_dir: Path | None, timeout: float, settings: str = ""
+    ) -> tuple[bytes, str]:
+        with tempfile.TemporaryDirectory(prefix="docengine-render-") as name:
+            workdir = Path(name)
+            source_name = f"input{extension}"
+            (workdir / source_name).write_bytes(source)
+            user = workdir / "profile" / "user"
+            user.mkdir(parents=True)
+            (user / "registrymodifications.xcu").write_text(
+                _PROFILE_SETTINGS.replace("</oor:items>", settings + "</oor:items>"), "utf-8"
+            )
+            env = dict(os.environ)
+            if font_dir is not None:
+                config = workdir / "fonts.conf"
+                config.write_text(_FONTS_CONF.format(font_dir=font_dir), "utf-8")
+                env["FONTCONFIG_FILE"] = str(config)
+            command = self.command_line(workdir, timeout, target, source_name)
+            _run(command, timeout + PROCESS_GRACE_SECONDS, env=env)
+            content = _read_output(workdir / "out" / f"input.{target.partition(':')[0]}")
+        match = _LO_VERSION.search(content[-4096:] + content[:4096])
+        return content, match.group(1).decode("ascii") if match else "unknown"
+
+    def render(
+        self,
+        source: bytes,
+        extension: str,
+        font_dir: Path | None,
+        timeout: float,
+        font_aliases: Mapping[str, str] | None = None,
+    ) -> RenderOutput:
+        # 원본 글꼴 폴더가 있으면 그 글꼴을 써야 하므로 바꾸기 표를 넣지 않는다. 표는 Always로만 동작해 원본도 가린다.
+        settings = "" if font_dir is not None else _replacement_settings(layout_replacements(font_aliases or {}))
+        pdf, version = self._convert(source, extension, "pdf", font_dir, timeout, settings)
+        return RenderOutput(pdf, self.name, version)
+
+    def convert_binary(self, source: bytes, extension: str, target: str, timeout: float) -> bytes:
+        """doc·ppt·xls를 OOXML로 바꾼다(REQ-ENG-045). 글꼴과 무관한 단계이다."""
+        content, _ = self._convert(source, extension, target, None, timeout)
+        return content
+
+
+class OfficeNodeBackend(RenderBackend):
+    """Office 변환 노드(선택). 매크로 차단과 대화 상자 처리는 노드가 하고, 여기서는 시간 상한만 지킨다."""
+
+    name = "office_node"
+
+    def __init__(self, url: str | None = None) -> None:
+        self._url = url or os.environ.get("DOCENGINE_OFFICE_NODE_URL") or ""
+
+    def available(self) -> bool:
+        return bool(self._url)
+
+    def render(
+        self,
+        source: bytes,
+        extension: str,
+        font_dir: Path | None,
+        timeout: float,
+        font_aliases: Mapping[str, str] | None = None,
+    ) -> RenderOutput:
+        if not self._url:
+            raise RenderFailed("DOCENGINE_OFFICE_NODE_URL이 없다")
+        request = urllib.request.Request(
+            self._url,
+            data=source,
+            headers={"Content-Type": "application/octet-stream", "X-Docengine-Extension": extension},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:  # 운영자가 설정한 주소만 쓴다
+                pdf = response.read(_MAX_OUTPUT_BYTES + 1)
+                version = response.headers.get("X-Render-Version", "unknown")
+        except (urllib.error.URLError, OSError) as error:
+            raise RenderFailed(f"Office 변환 노드 호출이 실패했다: {error}") from error
+        if len(pdf) > _MAX_OUTPUT_BYTES:
+            raise RenderFailed(f"결과가 상한 {_MAX_OUTPUT_BYTES}바이트를 넘었다")
+        return RenderOutput(pdf, self.name, version)
+
+
+class CommercialBackend(RenderBackend):
+    """상용 엔진(선택). 별도 프로세스로 실행한다."""
+
+    name = "commercial"
+
+    def __init__(self, command: str | None = None) -> None:
+        self._command = command or os.environ.get("DOCENGINE_COMMERCIAL_RENDER_COMMAND") or ""
+
+    def available(self) -> bool:
+        return bool(self._command.strip())
+
+    def render(
+        self,
+        source: bytes,
+        extension: str,
+        font_dir: Path | None,
+        timeout: float,
+        font_aliases: Mapping[str, str] | None = None,
+    ) -> RenderOutput:
+        if not self.available():
+            raise RenderFailed("DOCENGINE_COMMERCIAL_RENDER_COMMAND가 없다")
+        with tempfile.TemporaryDirectory(prefix="docengine-render-") as name:
+            workdir = Path(name)
+            source_path, output_path = workdir / f"input{extension}", workdir / "output.pdf"
+            source_path.write_bytes(source)
+            filled = {"input": str(source_path), "output": str(output_path)}
+            _run([part.format(**filled) if "{" in part else part for part in shlex.split(self._command)], timeout)
+            return RenderOutput(
+                _read_output(output_path), self.name, os.environ.get("DOCENGINE_COMMERCIAL_RENDER_VERSION", "unknown")
+            )
+
+
+_BACKENDS: dict[str, type[RenderBackend]] = {
+    "libreoffice": LibreOfficeBackend,
+    "office_node": OfficeNodeBackend,
+    "commercial": CommercialBackend,
+}
+
+
+def backends_for(fmt: FormatCode) -> list[RenderBackend]:
+    """설정한 시도 순서대로 돌려준다. LibreOffice는 항상 마지막 대체 경로로 남긴다(REQ-ENG-042)."""
+    raw = (
+        os.environ.get(f"DOCENGINE_RENDER_ORDER_{fmt.value.upper()}") or os.environ.get("DOCENGINE_RENDER_ORDER") or ""
+    )
+    names = [name.strip() for name in raw.split(",") if name.strip() in _BACKENDS] or list(_DEFAULT_ORDER)
+    names = [name for name in names if name != "libreoffice"] + ["libreoffice"]
+    return [_BACKENDS[name]() for name in dict.fromkeys(names)]
+
+
+def any_backend_configured() -> bool:
+    return LibreOfficeBackend().available()
+
+
+def render_first_working(
+    backends: list[RenderBackend],
+    source: bytes,
+    extension: str,
+    timeout: float | None = None,
+    font_aliases: Mapping[str, str] | None = None,
+) -> tuple[RenderOutput | None, list[str]]:
+    """(결과, 실패 사유 목록)을 돌려준다. 모두 실패하면 결과가 None이다."""
+    limit = (
+        timeout if timeout is not None else float(os.environ.get("DOCENGINE_RENDER_TIMEOUT") or DEFAULT_TIMEOUT_SECONDS)
+    )
+    fonts = os.environ.get("DOCENGINE_FONT_DIR")
+    failures: list[str] = []
+    for backend in backends:
+        try:
+            output = backend.render(source, extension, Path(fonts) if fonts else None, limit, font_aliases)
+        except RenderFailed as error:
+            failures.append(f"{backend.name}: {error}")
+            continue
+        if not output.pdf.startswith(b"%PDF-"):
+            failures.append(f"{backend.name}: 결과가 PDF가 아니다")
+            continue
+        return output, failures
+    return None, failures

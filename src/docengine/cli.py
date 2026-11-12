@@ -1,0 +1,346 @@
+"""docengine 명령(REQ-API-020·021): 성공 0, 사용법 오류 2, 처리 실패 3. 실패하면 표준 오류에 {"code", "message"} JSON 한 줄."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from collections import Counter
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+
+def _bench(args: argparse.Namespace) -> int:
+    from docengine.bench import pipeline, report
+    from docengine.bench.corpus import manifest_path
+
+    manifest = manifest_path(args.corpus)
+    if not manifest.is_file():
+        print(f"평가 묶음 목록 {manifest}이 없다. --corpus에 corpus/manifest 아래 csv 이름을 준다.", file=sys.stderr)
+        return 2
+    root = os.environ.get("REA_HWP_CORPUS")
+    if not root:
+        print("REA_HWP_CORPUS에 평가 묶음 문서가 있는 폴더를 지정해야 한다.", file=sys.stderr)
+        return 2
+    check = [th.strip() for th in args.check_th.split(",") if th.strip()] if args.check_th else []
+    baseline = None
+    if args.baseline is not None:
+        try:
+            baseline = report.load_baseline(args.baseline)
+        except (OSError, ValueError) as error:
+            print(f"--baseline 보고서를 읽지 못했다: {error}", file=sys.stderr)
+            return 2
+    built = pipeline.run_bench(
+        manifest=manifest,
+        root=Path(root),
+        out=args.out,
+        corpus=args.corpus,
+        limit=args.limit,
+        jobs=args.jobs,
+        engine=args.engine,
+        baseline=baseline,
+    )
+    counts = built["counts"]
+    print(
+        f"documents: {counts['documents']}  pass: {counts['pass']}  fail: {counts['fail']}  unchecked: {counts['unchecked']}"
+    )
+    for th in ("TH-01", "TH-10", "TH-11", "TH-13"):
+        entry = built["thresholds"][th]
+        print(f"{th}: {entry['status']} value={entry.get('value')} target={entry.get('target')}")
+    print(f"report: {args.out / 'report.json'}, {args.out / 'report.html'}")
+    failing = report.failing_thresholds(built, check)
+    if failing:
+        print("check-th not passed: " + ", ".join(failing), file=sys.stderr)
+        return 1
+    return 0
+
+
+#: 하위 명령 10개(REQ-API-020).
+SUBCOMMANDS = ("parse", "md", "chunks", "render", "package", "locate", "find", "breakage-report", "bench", "serve")
+#: docengine bench의 비교 대상. docengine.bench.pipeline.ADAPTERS 키와 같아야 한다(점수판 묶음 없이 명령을 띄우려고 여기 둔다).
+BENCH_ENGINES = ("docengine", "rea-hwp")
+
+
+def _write(text: str, out: Path | None) -> None:
+    if out is None:
+        sys.stdout.write(text if text.endswith("\n") else text + "\n")
+    else:
+        out.write_text(text, encoding="utf-8")
+
+
+def _document(path: Path, password: str | None, images: dict[str, tuple[bytes, str]]) -> Any:
+    from docengine import api
+
+    return api.load(path) if path.suffix == ".json" else api.parse(path, password=password, images=images)
+
+
+def _parse(args: argparse.Namespace) -> int:
+    from docengine import api
+
+    _write(api.to_json(api.parse(args.file, password=args.password)), args.out)
+    return 0
+
+
+def _md(args: argparse.Namespace) -> int:
+    from docengine import api
+
+    canonical = api.parse(args.file, password=args.password)
+    if args.command == "md":
+        _write(
+            api.to_markdown(
+                canonical,
+                furniture=args.furniture,
+                anchors=args.anchors,
+                comments=args.comments,
+                table_style=args.table_style,
+                forms=args.forms,
+            ),
+            None,
+        )
+    else:
+        chunks = api.chunk(
+            canonical,
+            ceiling=args.ceiling,
+            context_header=not args.no_context_header,
+            table_format=args.table_format,
+            source_name=args.file.name,
+        )
+        _write(json.dumps(chunks, ensure_ascii=False), None)
+    return 0
+
+
+def _render(args: argparse.Namespace) -> int:
+    from docengine import api
+
+    images: dict[str, tuple[bytes, str]] = {}
+    canonical = _document(args.input, args.password, images)
+    _write(api.render_page(canonical, args.page, args.format, images), args.out)
+    return 0
+
+
+def _package(args: argparse.Namespace) -> int:
+    from docengine import api
+    from docengine.package import encrypt_package, write_tar
+
+    images: dict[str, tuple[bytes, str]] = {}
+    canonical = api.parse(args.file, password=args.password, images=images)
+    files = api.build_package(canonical, images, include_canonical=not args.no_canonical)
+    if args.key:
+        files = encrypt_package(files, bytes.fromhex(args.key))
+    with args.out.open("wb") as stream:
+        write_tar(files, stream)
+    return 0
+
+
+def _locate(args: argparse.Namespace) -> int:
+    from docengine import api
+
+    found = api.locate(api.load(args.canonical), args.element, args.start, args.end)
+    _write(json.dumps([[page, list(box)] for page, box in found]), None)
+    return 0
+
+
+def _find(args: argparse.Namespace) -> int:
+    from docengine import api
+
+    _write(
+        json.dumps([list(span) for span in api.find_text(api.load(args.canonical), args.phrase)], ensure_ascii=False),
+        None,
+    )
+    return 0
+
+
+def _breakage_report(args: argparse.Namespace) -> int:
+    """폴더의 정본들에서 형식·엔진·신호·글꼴 이름·컨트롤 종류·경고 코드별 빈도를 낸다. 문서 글은 내보내지 않는다(REQ-VIEW-034)."""
+    from docengine import api
+    from docengine.model import TEXT_BLOCK_KINDS, GlyphRun, iter_all_elements, iter_draw_items
+    from docengine.view.breakage import OVERLAP_MAX, TEXT_LOSS_MAX, document_broken
+
+    formats: Counter[str] = Counter()
+    engines: Counter[str] = Counter()
+    fonts: Counter[str] = Counter()
+    controls: Counter[str] = Counter()
+    warnings: Counter[str] = Counter()
+    signals: Counter[str] = Counter({"text_loss": 0, "overlap": 0, "overflow": 0, "missing_image": 0, "failed": 0})
+    documents = broken = 0
+    for path in sorted(args.folder.glob("*.json")):
+        canonical = api.load(path)
+        documents += 1
+        formats[canonical.metadata.format.value if canonical.metadata.format else "unknown"] += 1
+        engines.update(info.name for info in canonical.engine_log.engines)
+        warnings.update(record.code.value for record in canonical.warnings)
+        controls.update(e.kind.value for e in iter_all_elements(canonical.document) if e.kind not in TEXT_BLOCK_KINDS)
+        for page in canonical.pages or ():
+            fonts.update(item.font_name for item in iter_draw_items(page.items) if isinstance(item, GlyphRun))
+        for page_signals in canonical.breakage:
+            signals["text_loss"] += page_signals.text_loss_ratio > TEXT_LOSS_MAX
+            signals["overlap"] += page_signals.overlap_ratio > OVERLAP_MAX
+            signals["overflow"] += page_signals.overflow_count >= 1
+            signals["missing_image"] += page_signals.missing_image_count >= 1
+            signals["failed"] += page_signals.failed or page_signals.timed_out
+        broken += document_broken(canonical.breakage)
+    report = {
+        "documents": documents,
+        "broken_documents": broken,
+        "formats": dict(formats),
+        "engines": dict(engines),
+        "signals": dict(signals),
+        "fonts": dict(fonts.most_common()),
+        "controls": dict(controls),
+        "warnings": dict(warnings),
+    }
+    _write(json.dumps(report, ensure_ascii=False, sort_keys=True), None)
+    return 0
+
+
+def _serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from docengine.server import create_app
+
+    uvicorn.run(create_app(), host=args.host, port=args.port)
+    return 0
+
+
+def _perf(args: argparse.Namespace) -> int:
+    """성능·서버 지표(TH-51~58)를 측정한다. REQ-API-020의 하위 명령 10개 밖의 점수판 보조 명령이다."""
+    from docengine.bench import perf, report
+    from docengine.bench.corpus import manifest_path
+
+    manifest = manifest_path(args.corpus)
+    if not manifest.is_file():
+        print(f"평가 묶음 목록 {manifest}이 없다. --corpus에 corpus/manifest 아래 csv 이름을 준다.", file=sys.stderr)
+        return 2
+    root = os.environ.get("REA_HWP_CORPUS")
+    if not root:
+        print("REA_HWP_CORPUS에 평가 묶음 문서가 있는 폴더를 지정해야 한다.", file=sys.stderr)
+        return 2
+    options = perf.PerfOptions(
+        samples=args.samples,
+        repeats=args.repeats,
+        load_seconds=args.load_seconds,
+        concurrency=args.concurrency,
+        scale_seconds=args.scale_seconds,
+        scale_jobs=args.scale_jobs,
+        seed=args.seed,
+        only=args.only or frozenset(perf.PERF_THRESHOLDS),
+    )
+    thresholds = report.load_thresholds(report.REQUIREMENTS)
+    built = perf.run_perf(manifest, Path(root), args.out, args.corpus, options, thresholds)
+    for line in perf.iter_summary(built):
+        print(line)
+    print(f"perf: {args.out / 'perf.json'}")
+    for failure in built["failures"]:
+        print(f"측정 단계 {failure['stage']} 실패: {failure['reason']}", file=sys.stderr)
+    return 1 if built["failures"] else 0
+
+
+def _perf_only(text: str) -> frozenset[str]:
+    from docengine.bench import perf
+
+    try:
+        return perf.parse_only(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="docengine")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, help_text in (
+        ("parse", "문서를 정본 JSON으로"),
+        ("md", "공통 규격 md 출력"),
+        ("chunks", "검색용 청크 JSON 출력"),
+    ):
+        sub = commands.add_parser(name, help=help_text)
+        sub.add_argument("file", type=Path)
+        sub.add_argument("--password")
+        if name == "md":
+            sub.add_argument("--furniture", action="store_true", help="머리말·꼬리말·쪽 번호를 넣는다")
+            sub.add_argument("--anchors", action="store_true", help="블록마다 요소 id 주석을 단다")
+            sub.add_argument("--comments", action="store_true", help="메모를 문서 끝 절에 쓴다")
+            sub.add_argument("--table-style", choices=("auto", "flatten"), default="auto")
+            sub.add_argument("--forms", choices=("table", "kv"), default="table")
+        if name == "chunks":
+            sub.add_argument("--ceiling", type=int, default=1200, help="청크 글자 상한")
+            sub.add_argument("--no-context-header", action="store_true", help="문서 제목과 절 경로를 넣지 않는다")
+            sub.add_argument("--table-format", choices=("md", "key_value"), default="md")
+        if name == "parse":
+            sub.add_argument("-o", "--out", type=Path)
+    render = commands.add_parser("render", help="정본(.json)이나 문서의 한 쪽을 쪽 SVG·HTML로")
+    render.add_argument("input", type=Path)
+    render.add_argument("--page", type=int, required=True)
+    render.add_argument("--format", choices=["svg", "html", "png"], default="svg")
+    render.add_argument("--password")
+    render.add_argument("-o", "--out", type=Path)
+    package = commands.add_parser("package", help="문서를 뷰 패키지 tar로")
+    package.add_argument("file", type=Path)
+    package.add_argument("-o", "--out", type=Path, required=True)
+    package.add_argument("--password")
+    package.add_argument("--key", help="64자리 16진 AES-256 키. 주면 파일별로 암호화한다")
+    package.add_argument("--no-canonical", action="store_true")
+    locate = commands.add_parser("locate", help="요소 id·글자 범위의 쪽과 상자")
+    locate.add_argument("canonical", type=Path)
+    locate.add_argument("--element", required=True)
+    locate.add_argument("--start", type=int)
+    locate.add_argument("--end", type=int)
+    find = commands.add_parser("find", help="구절을 찾아 (요소 id, 시작, 끝)")
+    find.add_argument("canonical", type=Path)
+    find.add_argument("phrase")
+    report = commands.add_parser("breakage-report", help="정본 폴더의 깨짐 신호 집계(문서 글 없음)")
+    report.add_argument("folder", type=Path)
+    bench = commands.add_parser("bench", help="평가 묶음을 채점해 JSON·HTML 보고서를 낸다")
+    bench.add_argument("--corpus", required=True, help="corpus/manifest/<이름>.csv의 이름(예: h1)")
+    bench.add_argument("--engine", required=True, choices=BENCH_ENGINES)
+    bench.add_argument("--out", required=True, type=Path)
+    bench.add_argument("--limit", type=int, default=0, help="목록 앞에서부터 이 수만큼만 채점한다(0이면 전부)")
+    bench.add_argument("--jobs", type=int, default=1)
+    bench.add_argument("--check-th", default="", help="쉼표로 나눈 TH 목록. 하나라도 통과가 아니면 종료 코드 1")
+    bench.add_argument("--baseline", type=Path, help="TH-82를 측정할 기준 report.json(같은 묶음의 rea-hwp 0.2.13 채점)")
+    serve = commands.add_parser("serve", help="저장하지 않는 변환 서버를 띄운다")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8000)
+    perf = commands.add_parser("perf", help="성능·서버 지표(TH-51~58)를 측정해 perf.json을 낸다")
+    perf.add_argument("--corpus", default="h1", help="corpus/manifest/<이름>.csv의 이름")
+    perf.add_argument("--out", required=True, type=Path)
+    perf.add_argument("--samples", type=int, default=30, help="목록에서 무작위로 고를 문서 수(0이면 전부)")
+    perf.add_argument("--repeats", type=int, default=5, help="문서마다 첫 쪽 표시·쪽 이동·쪽 보기 생성을 반복할 수")
+    perf.add_argument("--load-seconds", type=float, default=1800.0, help="TH-55 부하 시간(초)")
+    perf.add_argument("--concurrency", type=int, default=0, help="TH-55 동시 작업 수(0이면 코어 수·메모리로 정한다)")
+    perf.add_argument("--scale-seconds", type=float, default=120.0, help="TH-57 서버 1개·3개 부하 시간(초, 각각)")
+    perf.add_argument("--scale-jobs", type=int, default=1, help="TH-57 서버 프로세스 하나의 동시 처리 수")
+    perf.add_argument("--seed", type=int, default=0)
+    perf.add_argument("--only", type=_perf_only, help="측정할 지표만 쉼표로 고른다(예: TH-57,TH-55). 없으면 전부")
+    return parser
+
+
+_HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
+    "parse": _parse,
+    "md": _md,
+    "chunks": _md,
+    "render": _render,
+    "package": _package,
+    "locate": _locate,
+    "find": _find,
+    "breakage-report": _breakage_report,
+    "bench": _bench,
+    "serve": _serve,
+    "perf": _perf,
+}
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    from docengine.errors import ParseError
+
+    args = _parser().parse_args(argv)
+    try:
+        return _HANDLERS[args.command](args)
+    except ParseError as error:
+        print(json.dumps({"code": error.code.value, "message": error.message}, ensure_ascii=False), file=sys.stderr)
+        return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())

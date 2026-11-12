@@ -1,0 +1,42 @@
+# P 묶음(공개 벤치마크)의 고정 판. tools/fetch_corpus.py --bundle p 가 이 파일을 읽는다.
+# revision이 「확인하지 못함」인 항목은 내려받지 않고 건너뛴다.
+benchmarks:
+  - id: omnidocbench
+    name: OmniDocBench v1.6_full
+    kind: hf_dataset
+    repo: opendatalab/OmniDocBench
+    source_url: https://huggingface.co/datasets/opendatalab/OmniDocBench
+    revision: aa1ee96d106dbe53d0ae59474d75c6e6d9b53fec
+    size: 쪽 이미지 1651장(jpg 981, png 670), 정답 OmniDocBench.json 1651항목
+    license: 연구 목적 한정, 상업 이용 불가(OmniDocBench 저장소 README의 Copyright Statement). 데이터셋 카드에 라이선스 표기는 확인하지 못했다
+    checked_by: >-
+      2026-11-01에 data/omnidocbench-data/.cache/huggingface/download/*.metadata 10개의 첫 줄(commit hash)이 모두 같은 값임을
+      확인했다. 쪽 수는 images/ 파일 수와 OmniDocBench.json의 항목 수로 세었다
+  - id: olmocr-bench
+    name: olmOCR-bench
+    kind: hf_dataset
+    repo: allenai/olmOCR-bench
+    source_url: https://huggingface.co/datasets/allenai/olmOCR-bench
+    revision: 확인하지 못함
+    size: PDF 1,403개(요구사항 정의서 16.2절 표의 값이며 직접 세지 않았다)
+    license: 확인하지 못함
+    checked_by: >-
+      이 기계에 내려받은 사본이 없어 revision·문서 수·라이선스를 확인하지 못했다. 내려받은 뒤 .cache/huggingface의
+      commit hash로 이 항목을 채운다
+  - id: odl-bench
+    name: opendataloader-bench
+    kind: git
+    repo: https://github.com/opendataloader-project/opendataloader-bench.git
+    source_url: https://github.com/opendataloader-project/opendataloader-bench
+    revision: 7af1d8f4d0c09f51ea1a5c6ba5f66e993286d109
+    size: PDF 200개, 정답 md 200개(ground-truth/markdown)
+    license: Apache-2.0(저장소 LICENSE). THIRD_PARTY_NOTICES.md가 데이터 출처로 DP-Bench(MIT)를 적는다
+    checked_by: >-
+      2026-11-01에 data/odl-bench에서 git rev-parse HEAD(커밋 시각 2026-05-20 14:08:41 +0900)와 git remote get-url origin으로
+      확인했다. 문서 수는 pdfs/와 ground-truth/markdown/의 파일 수로 세었다
+evaluation_code:
+  - id: omnidocbench-eval
+    repo: https://github.com/opendatalab/OmniDocBench.git
+    revision: ea2d138c7d2e185feb71ef8014e97d7206820b34
+    license: Apache-2.0(저장소 LICENSE)
+    checked_by: 2026-11-01에 data/omnidocbench-repo에서 git rev-parse HEAD(커밋 시각 2026-10-29 20:27:39 +0800)로 확인했다

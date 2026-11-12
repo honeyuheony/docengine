@@ -1,0 +1,315 @@
+{
+  "schema_version": "1.0",
+  "result_version": {"document_model": 1, "page_model": 1},
+  "id_stability": "source",
+  "metadata": {
+    "title": "예제 보고서",
+    "author": "홍길동",
+    "created": "2026-10-01T09:00:00+09:00",
+    "modified": "2026-10-02T18:30:00+09:00",
+    "format": "hwp5",
+    "format_version": "5.1.0.1",
+    "page_count": 1,
+    "protection": {"encrypted": false, "distribution": false},
+    "sha256": "3f1c0f5ad1e9f1d2b0c4a7e6f5d4c3b2a1908f7e6d5c4b3a29180f7e6d5c4b3a"
+  },
+  "document": {
+    "text_loss_ratio": 0.0,
+    "body": [
+      {
+        "id": "s0",
+        "kind": "section",
+        "source_address": "s0",
+        "method": "source_structure",
+        "anchors": [{"page": 0, "boxes": [[72.0, 84.0, 272.0, 190.0]]}],
+        "children": [
+          {
+            "id": "s0.p0",
+            "kind": "heading",
+            "source_address": "s0.p0",
+            "method": "source_structure",
+            "anchors": [{"page": 0, "boxes": [[72.0, 84.0, 120.0, 104.0]]}],
+            "text": "보고서",
+            "heading": {"level": 1, "source": "outline_level"},
+            "runs": [
+              {"start": 0, "end": 3, "bold": true, "italic": false, "underline": false, "strike": false,
+               "color": "#000000", "font_name": "함초롬바탕", "size": 16.0}
+            ],
+            "glyph_map": [{"start": 0, "end": 3, "run": "pg0.g0", "offset": 0}]
+          },
+          {
+            "id": "s0.p1",
+            "kind": "paragraph",
+            "source_address": "s0.p1",
+            "method": "source_structure",
+            "anchors": [{"page": 0, "boxes": [[72.0, 120.0, 132.0, 132.0]]}],
+            "text": "본문입니다.",
+            "runs": [
+              {"start": 0, "end": 6, "bold": false, "italic": false, "underline": false, "strike": false,
+               "color": "#000000", "font_name": "함초롬바탕", "size": 10.0}
+            ],
+            "glyph_map": [{"start": 0, "end": 6, "run": "pg0.g1", "offset": 0}],
+            "note_refs": [{"offset": 6, "note": "s0.p1.c0"}]
+          },
+          {
+            "id": "s0.p2.c0",
+            "kind": "table",
+            "source_address": "s0.p2.c0",
+            "method": "source_structure",
+            "anchors": [{"page": 0, "boxes": [[72.0, 150.0, 272.0, 190.0]]}],
+            "table": {"rows": 2, "cols": 2},
+            "children": [
+              {
+                "id": "s0.p2.c0/r0c0",
+                "kind": "table_cell",
+                "source_address": "s0.p2.c0/r0c0",
+                "method": "source_structure",
+                "anchors": [{"page": 0, "boxes": [[72.0, 150.0, 172.0, 170.0]]}],
+                "cell": {
+                  "row": 0, "col": 0, "row_span": 1, "col_span": 1, "header": true,
+                  "background": "#eeeeee",
+                  "borders": {
+                    "top": {"style": "solid", "width": 0.12, "color": "#000000"},
+                    "right": {"style": "solid", "width": 0.12, "color": "#000000"},
+                    "bottom": {"style": "solid", "width": 0.12, "color": "#000000"},
+                    "left": {"style": "solid", "width": 0.12, "color": "#000000"}
+                  }
+                },
+                "children": [
+                  {
+                    "id": "s0.p2.c0/r0c0/p0",
+                    "kind": "paragraph",
+                    "source_address": "s0.p2.c0/r0c0/p0",
+                    "method": "source_structure",
+                    "anchors": [{"page": 0, "boxes": [[76.0, 156.0, 96.0, 166.0]]}],
+                    "text": "항목",
+                    "runs": [
+                      {"start": 0, "end": 2, "bold": true, "italic": false, "underline": false, "strike": false,
+                       "color": "#000000", "font_name": "함초롬돋움", "size": 10.0}
+                    ],
+                    "glyph_map": [{"start": 0, "end": 2, "run": "pg0.g2", "offset": 0}]
+                  }
+                ]
+              },
+              {
+                "id": "s0.p2.c0/r0c1",
+                "kind": "table_cell",
+                "source_address": "s0.p2.c0/r0c1",
+                "method": "source_structure",
+                "anchors": [{"page": 0, "boxes": [[172.0, 150.0, 272.0, 170.0]]}],
+                "cell": {
+                  "row": 0, "col": 1, "row_span": 1, "col_span": 1, "header": true,
+                  "background": "#eeeeee",
+                  "borders": {
+                    "top": {"style": "solid", "width": 0.12, "color": "#000000"},
+                    "right": {"style": "solid", "width": 0.12, "color": "#000000"},
+                    "bottom": {"style": "solid", "width": 0.12, "color": "#000000"},
+                    "left": {"style": "solid", "width": 0.12, "color": "#000000"}
+                  }
+                },
+                "children": [
+                  {
+                    "id": "s0.p2.c0/r0c1/p0",
+                    "kind": "paragraph",
+                    "source_address": "s0.p2.c0/r0c1/p0",
+                    "method": "source_structure",
+                    "anchors": [{"page": 0, "boxes": [[176.0, 156.0, 186.0, 166.0]]}],
+                    "text": "값",
+                    "runs": [
+                      {"start": 0, "end": 1, "bold": true, "italic": false, "underline": false, "strike": false,
+                       "color": "#000000", "font_name": "함초롬돋움", "size": 10.0}
+                    ],
+                    "glyph_map": [{"start": 0, "end": 1, "run": "pg0.g3", "offset": 0}]
+                  }
+                ]
+              },
+              {
+                "id": "s0.p2.c0/r1c0",
+                "kind": "table_cell",
+                "source_address": "s0.p2.c0/r1c0",
+                "method": "source_structure",
+                "anchors": [{"page": 0, "boxes": [[72.0, 170.0, 172.0, 190.0]]}],
+                "cell": {
+                  "row": 1, "col": 0, "row_span": 1, "col_span": 1, "header": false,
+                  "col_headers": ["s0.p2.c0/r0c0"],
+                  "borders": {
+                    "top": {"style": "solid", "width": 0.12, "color": "#000000"},
+                    "right": {"style": "solid", "width": 0.12, "color": "#000000"},
+                    "bottom": {"style": "solid", "width": 0.12, "color": "#000000"},
+                    "left": {"style": "solid", "width": 0.12, "color": "#000000"}
+                  }
+                },
+                "children": [
+                  {
+                    "id": "s0.p2.c0/r1c0/p0",
+                    "kind": "paragraph",
+                    "source_address": "s0.p2.c0/r1c0/p0",
+                    "method": "source_structure",
+                    "anchors": [{"page": 0, "boxes": [[76.0, 176.0, 96.0, 186.0]]}],
+                    "text": "이름",
+                    "runs": [
+                      {"start": 0, "end": 2, "bold": false, "italic": false, "underline": false, "strike": false,
+                       "color": "#000000", "font_name": "함초롬돋움", "size": 10.0}
+                    ],
+                    "glyph_map": [{"start": 0, "end": 2, "run": "pg0.g4", "offset": 0}]
+                  }
+                ]
+              },
+              {
+                "id": "s0.p2.c0/r1c1",
+                "kind": "table_cell",
+                "source_address": "s0.p2.c0/r1c1",
+                "method": "source_structure",
+                "anchors": [{"page": 0, "boxes": [[172.0, 170.0, 272.0, 190.0]]}],
+                "cell": {
+                  "row": 1, "col": 1, "row_span": 1, "col_span": 1, "header": false,
+                  "row_headers": ["s0.p2.c0/r1c0"],
+                  "col_headers": ["s0.p2.c0/r0c1"],
+                  "borders": {
+                    "top": {"style": "solid", "width": 0.12, "color": "#000000"},
+                    "right": {"style": "solid", "width": 0.12, "color": "#000000"},
+                    "bottom": {"style": "solid", "width": 0.12, "color": "#000000"},
+                    "left": {"style": "solid", "width": 0.12, "color": "#000000"}
+                  }
+                },
+                "children": [
+                  {
+                    "id": "s0.p2.c0/r1c1/p0",
+                    "kind": "paragraph",
+                    "source_address": "s0.p2.c0/r1c1/p0",
+                    "method": "source_structure",
+                    "anchors": [{"page": 0, "boxes": [[176.0, 176.0, 206.0, 186.0]]}],
+                    "text": "홍길동",
+                    "runs": [
+                      {"start": 0, "end": 3, "bold": false, "italic": false, "underline": false, "strike": false,
+                       "color": "#000000", "font_name": "함초롬돋움", "size": 10.0}
+                    ],
+                    "glyph_map": [{"start": 0, "end": 3, "run": "pg0.g5", "offset": 0}]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "furniture": [
+      {
+        "id": "s0.p0.c0",
+        "kind": "header",
+        "source_address": "s0.p0.c0",
+        "method": "source_structure",
+        "anchors": [{"page": 0, "boxes": [[72.0, 32.0, 99.0, 42.0]]}],
+        "children": [
+          {
+            "id": "s0.p0.c0/p0",
+            "kind": "paragraph",
+            "source_address": "s0.p0.c0/p0",
+            "method": "source_structure",
+            "anchors": [{"page": 0, "boxes": [[72.0, 32.0, 99.0, 42.0]]}],
+            "text": "머리말",
+            "runs": [
+              {"start": 0, "end": 3, "bold": false, "italic": false, "underline": false, "strike": false,
+               "color": "#333333", "font_name": "함초롬돋움", "size": 9.0}
+            ],
+            "glyph_map": [{"start": 0, "end": 3, "run": "pg0.g6", "offset": 0}]
+          }
+        ]
+      }
+    ],
+    "notes": [
+      {
+        "id": "s0.p1.c0",
+        "kind": "footnote",
+        "source_address": "s0.p1.c0",
+        "method": "source_structure",
+        "anchors": [{"page": 0, "boxes": [[72.0, 792.0, 90.0, 802.0]]}],
+        "children": [
+          {
+            "id": "s0.p1.c0/p0",
+            "kind": "paragraph",
+            "source_address": "s0.p1.c0/p0",
+            "method": "source_structure",
+            "anchors": [{"page": 0, "boxes": [[72.0, 792.0, 90.0, 802.0]]}],
+            "text": "각주",
+            "runs": [
+              {"start": 0, "end": 2, "bold": false, "italic": false, "underline": false, "strike": false,
+               "color": "#000000", "font_name": "함초롬바탕", "size": 9.0}
+            ],
+            "glyph_map": [{"start": 0, "end": 2, "run": "pg0.g7", "offset": 0}]
+          }
+        ]
+      }
+    ],
+    "key_values": [
+      {"key": "s0.p2.c0/r1c0", "value": "s0.p2.c0/r1c1", "method": "rule"}
+    ]
+  },
+  "pages": [
+    {
+      "page": 0,
+      "width": 595.28,
+      "height": 841.89,
+      "items": [
+        {"type": "glyph_run", "id": "pg0.g6", "element": "s0.p0.c0/p0", "text": "머리말", "x": [72.0, 81.0, 90.0],
+         "baseline_y": 40.0, "font_name": "함초롬돋움", "font_class": "sans-serif", "size": 9.0, "bold": false,
+         "italic": false, "color": "#333333", "width_ratio": 100.0, "letter_spacing": 0.0},
+        {"type": "glyph_run", "id": "pg0.g0", "element": "s0.p0", "text": "보고서", "x": [72.0, 88.0, 104.0],
+         "baseline_y": 100.0, "font_name": "함초롬바탕", "font_class": "serif", "size": 16.0, "bold": true,
+         "italic": false, "color": "#000000", "width_ratio": 100.0, "letter_spacing": 0.0},
+        {"type": "glyph_run", "id": "pg0.g1", "element": "s0.p1", "text": "본문입니다.",
+         "x": [72.0, 82.0, 92.0, 102.0, 112.0, 122.0], "baseline_y": 130.0, "font_name": "함초롬바탕",
+         "font_class": "serif", "size": 10.0, "bold": false, "italic": false, "color": "#000000",
+         "width_ratio": 100.0, "letter_spacing": 0.0},
+        {"type": "clip", "element": "s0.p2.c0", "d": "M72 150 H272 V190 H72 Z", "items": [
+          {"type": "fill", "element": "s0.p2.c0/r0c0", "box": [72.0, 150.0, 172.0, 170.0],
+           "paint": {"style": "solid", "color": "#eeeeee"}},
+          {"type": "fill", "element": "s0.p2.c0/r0c1", "box": [172.0, 150.0, 272.0, 170.0],
+           "paint": {"style": "solid", "color": "#eeeeee"}},
+          {"type": "line", "element": "s0.p2.c0/r0c0", "start": [72.0, 150.0], "end": [272.0, 150.0],
+           "width": 0.12, "color": "#000000"},
+          {"type": "line", "element": "s0.p2.c0/r1c0", "start": [72.0, 170.0], "end": [272.0, 170.0],
+           "width": 0.12, "color": "#000000"},
+          {"type": "line", "element": "s0.p2.c0/r1c0", "start": [72.0, 190.0], "end": [272.0, 190.0],
+           "width": 0.12, "color": "#000000"},
+          {"type": "line", "element": "s0.p2.c0/r0c0", "start": [72.0, 150.0], "end": [72.0, 190.0],
+           "width": 0.12, "color": "#000000"},
+          {"type": "line", "element": "s0.p2.c0/r0c1", "start": [172.0, 150.0], "end": [172.0, 190.0],
+           "width": 0.12, "color": "#000000"},
+          {"type": "line", "element": "s0.p2.c0/r0c1", "start": [272.0, 150.0], "end": [272.0, 190.0],
+           "width": 0.12, "color": "#000000"}
+        ]},
+        {"type": "glyph_run", "id": "pg0.g2", "element": "s0.p2.c0/r0c0/p0", "text": "항목", "x": [76.0, 86.0],
+         "baseline_y": 164.0, "font_name": "함초롬돋움", "font_class": "sans-serif", "size": 10.0, "bold": true,
+         "italic": false, "color": "#000000", "width_ratio": 100.0, "letter_spacing": 0.0},
+        {"type": "glyph_run", "id": "pg0.g3", "element": "s0.p2.c0/r0c1/p0", "text": "값", "x": [176.0],
+         "baseline_y": 164.0, "font_name": "함초롬돋움", "font_class": "sans-serif", "size": 10.0, "bold": true,
+         "italic": false, "color": "#000000", "width_ratio": 100.0, "letter_spacing": 0.0},
+        {"type": "glyph_run", "id": "pg0.g4", "element": "s0.p2.c0/r1c0/p0", "text": "이름", "x": [76.0, 86.0],
+         "baseline_y": 184.0, "font_name": "함초롬돋움", "font_class": "sans-serif", "size": 10.0, "bold": false,
+         "italic": false, "color": "#000000", "width_ratio": 100.0, "letter_spacing": 0.0},
+        {"type": "glyph_run", "id": "pg0.g5", "element": "s0.p2.c0/r1c1/p0", "text": "홍길동",
+         "x": [176.0, 186.0, 196.0], "baseline_y": 184.0, "font_name": "함초롬돋움", "font_class": "sans-serif",
+         "size": 10.0, "bold": false, "italic": false, "color": "#000000", "width_ratio": 100.0,
+         "letter_spacing": 0.0},
+        {"type": "path", "element": "decoration", "d": "M72 785 L172 785",
+         "stroke": {"width": 0.5, "color": "#000000"}},
+        {"type": "glyph_run", "id": "pg0.g7", "element": "s0.p1.c0/p0", "text": "각주", "x": [72.0, 81.0],
+         "baseline_y": 800.0, "font_name": "함초롬바탕", "font_class": "serif", "size": 9.0, "bold": false,
+         "italic": false, "color": "#000000", "width_ratio": 100.0, "letter_spacing": 0.0}
+      ]
+    }
+  ],
+  "warnings": [
+    {"code": "UNSUPPORTED_CONTROL", "message": "읽지 못한 컨트롤(gso 묶음)을 건너뛰었다", "source_address": "s0.p1.c1"}
+  ],
+  "engine_log": {
+    "engines": [{"role": "main", "name": "rea-hwp", "version": "0.2.16"}],
+    "fallback_used": false,
+    "timings": [{"stage": "parse", "ms": 12.5}, {"stage": "layout", "ms": 30.0}]
+  },
+  "breakage": [
+    {"page": 0, "text_loss_ratio": 0.0, "overlap_ratio": 0.0, "overflow_count": 0, "missing_image_count": 0,
+     "failed": false, "timed_out": false}
+  ]
+}

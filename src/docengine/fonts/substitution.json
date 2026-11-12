@@ -1,0 +1,488 @@
+{
+ "fonts": {
+  "Aptos": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "Aptos Display": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "Arial": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": "Liberation Sans",
+   "reference_pc": "same_width"
+  },
+  "Arial Black": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "Arial Unicode MS": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": "Liberation Sans",
+   "reference_pc": "missing"
+  },
+  "Batang": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "BatangChe": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "Bookman Old Style": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "Calibri": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": "Carlito",
+   "reference_pc": "same_width"
+  },
+  "Calibri Light": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": "Carlito"
+  },
+  "Cambria": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": "Caladea",
+   "reference_pc": "same_width"
+  },
+  "Cambria Math": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": "Caladea"
+  },
+  "Consolas": {
+   "class": "monospace",
+   "general": "Noto Sans Mono CJK KR",
+   "metric_compatible": null
+  },
+  "Courier": {
+   "class": "monospace",
+   "general": "Noto Sans Mono CJK KR",
+   "metric_compatible": "Liberation Mono",
+   "reference_pc": "same_width"
+  },
+  "Courier 10 Pitch": {
+   "class": "monospace",
+   "general": "Noto Sans Mono CJK KR",
+   "metric_compatible": "Liberation Mono",
+   "reference_pc": "missing"
+  },
+  "Courier New": {
+   "class": "monospace",
+   "general": "Noto Sans Mono CJK KR",
+   "metric_compatible": "Liberation Mono",
+   "reference_pc": "same_width"
+  },
+  "D2Coding": {
+   "class": "monospace",
+   "general": "Noto Sans Mono CJK KR",
+   "metric_compatible": null
+  },
+  "DFKai-SB": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "DejaVu Sans": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "DejaVu Sans Mono": {
+   "class": "monospace",
+   "general": "Noto Sans Mono CJK KR",
+   "metric_compatible": null
+  },
+  "DejaVu Serif": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "Dotum": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "DotumChe": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "FangSong": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "FrankRuehl": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "Franklin Gothic Book": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "Franklin Gothic Medium": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "Garamond": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "Georgia": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "Gulim": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "GulimChe": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "Gungsuh": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "GungsuhChe": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "HCR Batang": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "HCR Dotum": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "HY견고딕": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "HY견명조": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "HY그래픽": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "HY신명조": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "HY중고딕": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "HY헤드라인M": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "Helv": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": "Liberation Sans"
+  },
+  "Helvetica": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": "Liberation Sans"
+  },
+  "Humnst777 BT": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null,
+   "reference_pc": "missing"
+  },
+  "Humnst777 Lt BT": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null,
+   "reference_pc": "missing"
+  },
+  "Khmer UI": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "Liberation Mono": {
+   "class": "monospace",
+   "general": "Noto Sans Mono CJK KR",
+   "metric_compatible": "Liberation Mono"
+  },
+  "Liberation Sans": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": "Liberation Sans"
+  },
+  "Liberation Serif": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": "Liberation Serif"
+  },
+  "Lucida Console": {
+   "class": "monospace",
+   "general": "Noto Sans Mono CJK KR",
+   "metric_compatible": null
+  },
+  "Lucida Sans Unicode": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "MS Gothic": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "MS Mincho": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "MS PGothic": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "Malgun Gothic": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "MinionPro-It": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null,
+   "reference_pc": "missing"
+  },
+  "MinionPro-Regular": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null,
+   "reference_pc": "missing"
+  },
+  "MinionPro-bold": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null,
+   "reference_pc": "missing"
+  },
+  "NanumBarunGothic": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "NanumGothic": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "NanumGothicCoding": {
+   "class": "monospace",
+   "general": "Noto Sans Mono CJK KR",
+   "metric_compatible": null
+  },
+  "NanumMyeongjo": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "Noto Sans": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "Noto Sans CJK KR": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "Noto Serif": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "Noto Serif CJK KR": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "Open Sans": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "Palatino Linotype": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "Pretendard": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "Roboto": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "Roboto Light": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "Segoe UI": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "Segoe UI Light": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "Segoe UI Symbol": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "Tahoma": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "Times": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": "Liberation Serif",
+   "reference_pc": "same_width"
+  },
+  "Times New Roman": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": "Liberation Serif",
+   "reference_pc": "same_width"
+  },
+  "Verdana": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "굴림": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "굴림체": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "궁서": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "궁서체": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "나눔고딕": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "나눔명조": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "나눔바른고딕": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "돋움": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "돋움체": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "맑은 고딕": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "바탕": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "바탕체": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "한컴돋움": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "한컴바탕": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  },
+  "함초롬돋움": {
+   "class": "sans-serif",
+   "general": "Noto Sans CJK KR",
+   "metric_compatible": null
+  },
+  "함초롬바탕": {
+   "class": "serif",
+   "general": "Noto Serif CJK KR",
+   "metric_compatible": null
+  }
+ }
+}

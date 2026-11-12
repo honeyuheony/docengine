@@ -1,0 +1,378 @@
+"""REQ-ENG-022·023의 규칙 부분: 글자 위치와 크기로 읽는 차례·문단·제목을 정한다. 모델 부분은 다루지 않는다."""
+
+import pymupdf
+
+from docengine import api
+from docengine.engines.pdf import convert
+from docengine.engines.pdf.structure import LineLayout, group_paragraphs, reading_order
+from docengine.model import Canonical, GlyphRun, HeadingSource, Kind, Page, iter_draw_items
+
+
+def pdf_of(*pages: list[tuple[float, float, str, float, str]]) -> bytes:
+    document = pymupdf.open()
+    for lines in pages:
+        page = document.new_page(width=600, height=800)
+        for x, y, text, size, font in lines:
+            page.insert_text((x, y), text, fontsize=size, fontname=font)
+    return document.tobytes()
+
+
+def column(x: float, label: str, count: int = 8) -> list[tuple[float, float, str, float, str]]:
+    return [(x, 100 + 14 * row, f"{label} line {row}", 10, "helv") for row in range(count)]
+
+
+def report_pdf() -> bytes:
+    title = (50, 50, "Annual Report", 20, "hebo")
+    section = (50, 80, "Scope of Work", 14, "hebo")
+    run_in = (50, 230, "Bold Note", 10, "hebo")
+    number = (300, 400, "12", 20, "helv")
+    return pdf_of([title, section, *column(50, "first"), run_in, number])
+
+
+def body_of(canonical: Canonical) -> list[str]:
+    return [element.text or "" for element in canonical.document.body]
+
+
+def test_req_eng_022_two_columns_read_left_column_before_right() -> None:
+    texts = body_of(convert(pdf_of([*column(50, "left"), *column(320, "right")])).canonical)
+    assert texts == [
+        " ".join(f"left line {row}" for row in range(8)),
+        " ".join(f"right line {row}" for row in range(8)),
+    ]
+
+
+def test_req_eng_022_columns_with_a_gutter_narrower_than_the_text_size_read_one_after_the_other() -> None:
+    left_text = "left column words"
+    gutter = 9.0
+    right_x = 50 + pymupdf.get_text_length(left_text, fontname="helv", fontsize=10) + gutter
+    lines = [(50, 100 + 14 * row, left_text, 10, "helv") for row in range(8)]
+    lines += [(right_x, 100 + 14 * row, "right column words", 10, "helv") for row in range(8)]
+    texts = body_of(convert(pdf_of(lines)).canonical)
+    assert texts == [" ".join([left_text] * 8), " ".join(["right column words"] * 8)]
+
+
+def test_req_eng_022_block_above_columns_comes_first() -> None:
+    wide = (50, 60, "A heading line that spans both of the columns on the page", 10, "helv")
+    texts = body_of(convert(pdf_of([*column(320, "right"), *column(50, "left"), wide])).canonical)
+    assert texts[0].startswith("A heading line")
+    assert texts[1].startswith("left line 0")
+    assert texts[2].startswith("right line 0")
+
+
+def test_req_eng_022_lines_join_and_a_wide_gap_starts_a_new_paragraph() -> None:
+    lines = [(50, 100, "one", 10, "helv"), (50, 113, "two", 10, "helv"), (50, 160, "three", 10, "helv")]
+    assert body_of(convert(pdf_of(lines)).canonical) == ["one two", "three"]
+
+
+def test_req_eng_022_different_size_does_not_join() -> None:
+    lines = [(50, 100, "small", 10, "helv"), (50, 113, "large", 11, "helv")]
+    assert body_of(convert(pdf_of(lines)).canonical) == ["small", "large"]
+
+
+def test_req_eng_022_paragraph_keeps_glyph_map_and_a_box_per_line() -> None:
+    canonical = convert(
+        pdf_of([(50, 100, "first words end", 10, "helv"), (50, 113, "second words go", 10, "helv")])
+    ).canonical
+    element = canonical.document.body[0]
+    assert len(element.anchors[0].boxes) == 2
+    assert element.text is not None
+    uncovered = set(range(len(element.text)))
+    for entry in element.glyph_map:
+        uncovered -= set(range(entry.start, entry.end))
+    assert [element.text[index] for index in uncovered] == [" "]
+
+
+def test_req_eng_022_find_and_locate_return_one_element_and_a_box_per_line() -> None:
+    canonical = convert(
+        pdf_of([(50, 100, "first words end", 10, "helv"), (50, 113, "second words go", 10, "helv")])
+    ).canonical
+    spans = api.find_text(canonical, "words end second")
+    assert len(spans) == 1
+    assert len(api.locate(canonical, *spans[0])) == 2
+
+
+def test_req_eng_022_find_keeps_separate_occurrences_in_one_element() -> None:
+    canonical = convert(pdf_of([(50, 100, "red fox and red fox", 10, "helv")])).canonical
+    assert [(start, end) for _, start, end in api.find_text(canonical, "red fox")] == [(0, 7), (12, 19)]
+
+
+def test_req_eng_022_conversion_is_repeatable() -> None:
+    data = pdf_of([*column(50, "left"), *column(320, "right")])
+    first, second = convert(data).canonical, convert(data).canonical
+    assert first.document == second.document
+    assert first.pages == second.pages
+
+
+def test_req_eng_022_glyph_runs_keep_drawing_order_of_the_page() -> None:
+    data = pdf_of([*column(320, "right"), *column(50, "left")])
+    pages = convert(data).canonical.pages
+    assert pages is not None
+    runs = [item for item in iter_draw_items(pages[0].items) if isinstance(item, GlyphRun)]
+    assert runs[0].text == "right line 0"
+    assert [run.id for run in runs] == [f"pg1.d{index}" for index in range(len(runs))]
+
+
+def test_req_eng_022_emitted_page_ids_match_the_final_document() -> None:
+    data = pdf_of([*column(50, "body"), (50, 50, "Early Title", 20, "hebo")], column(50, "next"))
+    emitted: list[Page] = []
+    canonical = convert(data, emit_page=emitted.append).canonical
+    assert canonical.document.body[0].kind == Kind.HEADING
+    assert tuple(emitted) == canonical.pages
+    body_ids = {element.id for element in canonical.document.body}
+    assert {
+        item.element for page in emitted for item in iter_draw_items(page.items) if isinstance(item, GlyphRun)
+    } == body_ids
+
+
+def test_req_eng_022_rotated_line_stays_its_own_paragraph() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    for row in range(3):
+        page.insert_text((50, 100 + 13 * row), f"body {row}", fontsize=10)
+    page.insert_text((80, 200), "margin", fontsize=10, rotate=90)
+    texts = body_of(convert(document.tobytes()).canonical)
+    assert "margin" in texts
+    assert "body 0 body 1 body 2" in texts
+
+
+def test_req_eng_022_many_lines_on_a_page_order_quickly() -> None:
+    lines = [LineLayout((0.0, row * 12.0, 100.0, row * 12.0 + 10.0), 10.0, False) for row in range(20000)]
+    assert reading_order(lines) == list(range(20000))
+    assert group_paragraphs(lines) == [list(range(20000))]
+
+
+def test_req_eng_023_size_ranks_headings_over_the_whole_document() -> None:
+    body = {element.text: element for element in convert(report_pdf()).canonical.document.body}
+    assert body["Annual Report"].kind == Kind.HEADING
+    assert body["Annual Report"].heading is not None
+    assert body["Annual Report"].heading.level == 1
+    assert body["Annual Report"].heading.source == HeadingSource.FONT_EMPHASIS
+    assert body["Scope of Work"].heading is not None
+    assert body["Scope of Work"].heading.level == 2
+    assert body["Bold Note"].heading is not None
+    assert body["Bold Note"].heading.level == 3
+
+
+def test_req_eng_023_large_number_and_body_text_are_not_headings() -> None:
+    body = {element.text: element for element in convert(report_pdf()).canonical.document.body}
+    assert body["12"].kind == Kind.PARAGRAPH
+    assert body["12"].heading is None
+    plain = [text for text in body if text.startswith("first line")]
+    assert plain
+    assert body[plain[0]].heading is None
+
+
+def test_req_eng_023_level_stays_at_six_with_many_sizes() -> None:
+    sizes = [(50, 40 + 60 * order, f"Title {order}", 40 - 3 * order, "helv") for order in range(8)]
+    lines = [*sizes, *[(50, 560 + 14 * row, "plain body text of the document " * 2, 10, "helv") for row in range(10)]]
+    levels = [e.heading.level for e in convert(pdf_of(lines)).canonical.document.body if e.heading]
+    assert levels == [1, 2, 3, 4, 5, 6, 6, 6]
+
+
+def _headings_of(*lines: tuple[float, str, float, str]) -> list[str]:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    for row in range(12):
+        page.insert_text(
+            (50, 500 + row * 14),
+            "plain body text that sets the body size of this page here",
+            fontsize=10,
+            fontname="helv",
+        )
+    for y, text, size, font in lines:
+        page.insert_text((50, y), text, fontsize=size, fontname=font)
+    body = convert(document.tobytes()).canonical.document.body
+    return [element.text or "" for element in body if element.heading]
+
+
+def test_req_eng_022_figure_and_table_captions_are_not_headings() -> None:
+    assert (
+        _headings_of((100, "Figure 2.1: Surveyed firms", 10, "hebo"), (200, "Table: accredited observers", 12, "helv"))
+        == []
+    )
+
+
+def test_req_eng_022_diagram_caption_is_not_a_heading() -> None:
+    assert _headings_of((100, "Diagram 2", 10, "hebo"), (200, "Diagrams Explained", 12, "helv")) == [
+        "Diagrams Explained"
+    ]
+
+
+def test_req_eng_022_korean_captions_are_not_headings_but_words_starting_alike_are() -> None:
+    lines = [(100, "그림 3 조사 대상", 12, "korea"), (200, "표준 절차", 12, "korea")]
+    assert _headings_of(*lines) == ["표준 절차"]
+
+
+def test_req_eng_022_lowercase_fragment_is_not_a_heading() -> None:
+    assert _headings_of((100, "below the line graph", 12, "helv"), (200, "Real Heading", 12, "helv")) == [
+        "Real Heading"
+    ]
+
+
+def test_req_eng_022_block_of_bold_lines_is_not_headings() -> None:
+    block = [(100 + 40 * row, f"Quoted line number {row}", 10, "hebo") for row in range(3)]
+    assert _headings_of(*block) == []
+
+
+def test_req_eng_022_bold_line_right_above_plain_body_lines_is_a_heading_of_its_own() -> None:
+    lines = [
+        (100, "4.3.2 Alignment Tuning", 10, "hebo"),
+        (114, "As we utilize the method for practical tuning of the model", 10, "helv"),
+        (128, "we compare several datasets in the following experiments", 10, "helv"),
+    ]
+    assert _headings_of(*lines) == ["4.3.2 Alignment Tuning"]
+
+
+def test_req_eng_022_bold_words_at_the_start_of_a_line_do_not_split_the_paragraph() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((50, 100), "Run-in", fontsize=10, fontname="hebo")
+    page.insert_text((90, 100), "words then plain text on the line", fontsize=10, fontname="helv")
+    page.insert_text((50, 114), "and the paragraph goes on here", fontsize=10, fontname="helv")
+    assert body_of(convert(document.tobytes()).canonical) == [
+        "Run-in words then plain text on the line and the paragraph goes on here"
+    ]
+
+
+def test_req_eng_022_bold_sentence_filling_its_line_runs_on_into_the_plain_line_below() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((50, 100), "This notice applies only to tenants who signed", fontsize=10, fontname="hebo")
+    page.insert_text((50, 114), "Before the end of the month and it is", fontsize=10, fontname="helv")
+    assert body_of(convert(document.tobytes()).canonical) == [
+        "This notice applies only to tenants who signed Before the end of the month and it is"
+    ]
+
+
+def test_req_eng_022_short_bold_line_followed_by_a_lowercase_line_stays_one_paragraph() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((50, 100), "All numbers comply with", fontsize=10, fontname="hebo")
+    page.insert_text((50, 114), "the published guidance on customer service lines here", fontsize=10, fontname="helv")
+    assert body_of(convert(document.tobytes()).canonical) == [
+        "All numbers comply with the published guidance on customer service lines here"
+    ]
+
+
+def test_req_eng_022_bold_line_followed_by_a_partly_bold_line_stays_one_paragraph() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((50, 100), "Applicants must register", fontsize=10, fontname="hebo")
+    page.insert_text((50, 114), "Within ten days", fontsize=10, fontname="hebo")
+    page.insert_text((130, 114), "of the notice or lose the place", fontsize=10, fontname="helv")
+    assert body_of(convert(document.tobytes()).canonical) == [
+        "Applicants must register Within ten days of the notice or lose the place"
+    ]
+
+
+def test_req_eng_022_bold_label_ending_with_a_colon_splits_from_the_lowercase_line_below() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((50, 100), "This stage:", fontsize=10, fontname="hebo")
+    page.insert_text((50, 114), "https://example.org/spec/v2.1/os/spec-v2.1-os.html", fontsize=10, fontname="helv")
+    assert body_of(convert(document.tobytes()).canonical) == [
+        "This stage:",
+        "https://example.org/spec/v2.1/os/spec-v2.1-os.html",
+    ]
+
+
+def test_req_eng_022_two_separate_bold_lines_stay_headings() -> None:
+    assert _headings_of((100, "First Part", 10, "hebo"), (200, "Second Part", 10, "hebo")) == [
+        "First Part",
+        "Second Part",
+    ]
+
+
+def test_req_eng_022_dotted_table_of_contents_line_is_not_a_heading() -> None:
+    assert _headings_of((100, "Viewing prepared slides.......................32", 10, "hebo")) == []
+
+
+def test_req_eng_022_table_of_contents_entry_with_a_page_number_on_its_right_is_not_a_heading() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    for row in range(12):
+        page.insert_text(
+            (50, 500 + row * 14),
+            "plain body text that sets the body size of this page here",
+            fontsize=10,
+            fontname="helv",
+        )
+    page.insert_text((50, 60), "Contents Page Title", fontsize=16, fontname="hebo")
+    for row, (entry, number) in enumerate([("Executive Summary", "4"), ("Legal Framework", "12"), ("Annex", "iv")]):
+        page.insert_text((50, 100 + 14 * row), entry, fontsize=12, fontname="hebo")
+        page.insert_text((400, 100 + 14 * row), number, fontsize=10, fontname="helv")
+    body = convert(document.tobytes()).canonical.document.body
+    assert [element.text for element in body if element.heading] == ["Contents Page Title"]
+
+
+def test_req_eng_022_heading_with_one_number_on_its_right_stays_a_heading() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    for row in range(12):
+        page.insert_text(
+            (50, 500 + row * 14),
+            "plain body text that sets the body size of this page here",
+            fontsize=10,
+            fontname="helv",
+        )
+    page.insert_text((50, 100), "Annual Results", fontsize=16, fontname="hebo")
+    page.insert_text((400, 100), "2024", fontsize=10, fontname="helv")
+    body = convert(document.tobytes()).canonical.document.body
+    assert [element.text for element in body if element.heading] == ["Annual Results"]
+
+
+def test_req_eng_022_fragment_starting_with_punctuation_is_not_a_heading() -> None:
+    assert _headings_of((100, ", Chanjun Park", 12, "helv")) == []
+
+
+def test_req_eng_022_mostly_numeric_text_is_not_a_heading() -> None:
+    assert _headings_of((100, "0.23496 1.7", 12, "helv")) == []
+
+
+def test_req_eng_022_side_by_side_labels_are_not_headings() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    for row in range(12):
+        page.insert_text(
+            (50, 500 + row * 14),
+            "plain body text that sets the body size of this page here",
+            fontsize=10,
+            fontname="helv",
+        )
+    page.insert_text((50, 100), "Service Stage", fontsize=12, fontname="helv")
+    page.insert_text((300, 100), "Function Name", fontsize=12, fontname="helv")
+    page.insert_text((50, 200), "Alone On Its Line", fontsize=12, fontname="helv")
+    body = convert(document.tobytes()).canonical.document.body
+    assert [element.text for element in body if element.heading] == ["Alone On Its Line"]
+
+
+def test_req_eng_022_section_number_and_title_with_a_wide_gap_stay_one_line() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    for row in range(12):
+        page.insert_text(
+            (50, 500 + row * 14),
+            "plain body text that sets the body size of this page here",
+            fontsize=10,
+            fontname="helv",
+        )
+    page.insert_text((50, 100), "7", fontsize=12, fontname="helv")
+    page.insert_text((80, 100), "Variants of Models", fontsize=12, fontname="helv")
+    body = convert(document.tobytes()).canonical.document.body
+    assert [element.text for element in body if element.heading] == ["7 Variants of Models"]
+
+
+def test_req_eng_022_number_far_from_the_next_word_stays_apart() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((50, 100), "12", fontsize=10, fontname="helv")
+    page.insert_text((300, 100), "far away", fontsize=10, fontname="helv")
+    assert [element.text for element in convert(document.tobytes()).canonical.document.body] == ["12", "far away"]
+
+
+def test_req_eng_022_word_with_the_same_gap_is_not_treated_as_a_section_number() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((50, 100), "Total", fontsize=10, fontname="helv")
+    page.insert_text((105, 100), "Sum", fontsize=10, fontname="helv")
+    assert [element.text for element in convert(document.tobytes()).canonical.document.body] == ["Total", "Sum"]

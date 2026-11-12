@@ -1,0 +1,258 @@
+{
+"defs": {
+"anchor": [
+"boxes",
+"page"
+],
+"border": [
+"color",
+"style",
+"width"
+],
+"borders": [
+"bottom",
+"left",
+"right",
+"top"
+],
+"box": [],
+"cell_format": [],
+"cell_info": [
+"borders",
+"col",
+"col_span",
+"header",
+"row",
+"row_span"
+],
+"clip": [
+"d",
+"element",
+"items",
+"type"
+],
+"color": [],
+"column_width": [
+"col",
+"width"
+],
+"count": [],
+"dash": [],
+"document": [
+"body",
+"furniture",
+"key_values",
+"notes",
+"text_loss_ratio"
+],
+"document_part": [
+"document",
+"engine_log",
+"id_stability",
+"metadata",
+"result_version",
+"schema_version",
+"warnings"
+],
+"draw_item": [],
+"element": [
+"anchors",
+"id",
+"kind",
+"method",
+"source_address"
+],
+"engine_info": [
+"name",
+"role",
+"version"
+],
+"engine_log": [
+"engines",
+"fallback_used",
+"timings"
+],
+"fill": [
+"box",
+"element",
+"type"
+],
+"flow_anchor": [
+"block_id",
+"end",
+"start"
+],
+"furniture_element": [],
+"glyph_map_entry": [
+"end",
+"offset",
+"run",
+"start"
+],
+"glyph_run": [
+"baseline_y",
+"bold",
+"color",
+"element",
+"font_class",
+"font_name",
+"id",
+"italic",
+"letter_spacing",
+"size",
+"text",
+"type",
+"width_ratio",
+"x"
+],
+"gradient_stop": [
+"color",
+"offset"
+],
+"grid_anchor": [
+"cells",
+"sheet"
+],
+"grid_cell": [
+"display",
+"ref",
+"value"
+],
+"hatch": [
+"color",
+"kind",
+"origin",
+"spacing"
+],
+"heading_info": [
+"level",
+"source"
+],
+"id_list": [],
+"id_stability": [],
+"image": [
+"box",
+"element",
+"media_type",
+"ref",
+"type"
+],
+"key_value": [
+"key",
+"method",
+"value"
+],
+"kind": [],
+"line": [
+"color",
+"element",
+"end",
+"start",
+"type",
+"width"
+],
+"list_item_info": [
+"depth",
+"marker",
+"marker_type"
+],
+"metadata": [],
+"method": [],
+"note_element": [],
+"note_ref": [
+"note",
+"offset"
+],
+"numbering_info": [
+"depth",
+"marker",
+"scheme"
+],
+"owner": [],
+"page": [
+"height",
+"items",
+"page",
+"width"
+],
+"page_part": [
+"breakage",
+"result_version",
+"schema_version"
+],
+"page_signals": [
+"failed",
+"missing_image_count",
+"overflow_count",
+"overlap_ratio",
+"page",
+"text_loss_ratio",
+"timed_out"
+],
+"paint": [
+"style"
+],
+"path": [
+"d",
+"element",
+"type"
+],
+"point": [],
+"protection": [
+"distribution",
+"encrypted"
+],
+"ratio": [],
+"result_version": [
+"document_model",
+"page_model"
+],
+"row_height": [
+"height",
+"row"
+],
+"schema_version": [],
+"sha256": [],
+"sheet": [
+"cells",
+"name"
+],
+"stage_timing": [
+"ms",
+"stage"
+],
+"stroke": [
+"color",
+"width"
+],
+"table_info": [
+"cols",
+"rows"
+],
+"text_run": [
+"bold",
+"color",
+"end",
+"font_name",
+"italic",
+"size",
+"start",
+"strike",
+"underline"
+],
+"warning": [
+"code",
+"message"
+]
+},
+"top": [
+"breakage",
+"document",
+"engine_log",
+"id_stability",
+"metadata",
+"result_version",
+"schema_version",
+"warnings"
+]
+}

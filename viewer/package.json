@@ -1,0 +1,17 @@
+{
+  "name": "docengine-viewer",
+  "private": true,
+  "type": "module",
+  "description": "viewer-js(런타임 의존 없음)와 기본 뷰어 화면(정적 파일 묶음)",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test:acceptance": "npm run typecheck && npm run build && node --test --test-concurrency=1 tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "playwright-core": "1.64.1",
+    "typescript": "5.9.3"
+  }
+}

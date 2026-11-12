@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://docengine.local/spec/chunk-1.0.schema.json",
+  "title": "docengine chunk",
+  "description": "판 1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["chunk_id", "text", "source_name", "source_kind", "doc_id", "role", "heading_text", "section_path", "page_start", "page_end", "reading_order_start", "reading_order_end", "char_count", "element_ids"],
+  "properties": {
+    "chunk_id": {"type": "string", "minLength": 1},
+    "text": {"type": "string", "minLength": 1},
+    "source_name": {"type": "string"},
+    "source_kind": {"type": "string", "minLength": 1},
+    "doc_id": {"type": "string"},
+    "role": {"enum": ["body", "table", "note"]},
+    "heading_text": {"type": "string"},
+    "section_path": {"type": "array", "items": {"type": "string"}},
+    "page_start": {"type": ["integer", "null"]},
+    "page_end": {"type": ["integer", "null"]},
+    "reading_order_start": {"type": ["integer", "null"]},
+    "reading_order_end": {"type": ["integer", "null"]},
+    "char_count": {"type": "integer", "minimum": 1},
+    "element_ids": {"type": "array", "items": {"type": "string"}}
+  }
+}

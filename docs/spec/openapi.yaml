@@ -1,0 +1,125 @@
+openapi: 3.1.0
+info:
+  title: docengine 변환 서버
+  version: "1.0"
+  description: >-
+    원본·중간 결과를 저장하지 않는 변환 서버(REQ-SRV-020~030). 사용자 인증은 두지 않고, 설정하면 서비스와 공유한 키로
+    본문을 서명한 요청(HMAC-SHA256, x-docengine-signature 머리글, 16진 문자열)만 받는다.
+paths:
+  /v1/convert:
+    post:
+      summary: 문서 한 건을 변환해 요청한 출력을 돌려준다(REQ-SRV-022·023)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
+                password: {type: string}
+                outputs: {type: string, description: "쉼표로 나눈 package, canonical, markdown, chunks. 기본 package. 하나면 그 형식 그대로(markdown은 text/markdown, chunks는 JSON 배열), 여럿이면 출력 이름을 키로 둔 JSON이다. package와 markdown·chunks는 함께 요청할 수 없다(501)"}
+                key: {type: string, description: "64자리 16진 AES-256 키. 주면 패키지를 파일별로 암호화한다"}
+      responses:
+        "200":
+          description: >-
+            패키지 tar, 정본 JSON, 공통 규격 md(text/markdown), 청크 JSON 배열, 또는 여러 출력을 담은 JSON. tar는 문서 변환이 끝나기 전에 쪽을 받는 대로 보낸다(head.json, 쪽마다 pages/NNNN.svg와
+            새 그림, text/NNNN.json 전체, search.json, canonical.json, complete.json). 첫 쪽을 보낸 뒤의 오류와 처리 시간 상한
+            초과는 complete.json 대신 끝 항목 error.json({error, message})으로 알리고 tar를 닫는다.
+          content:
+            application/x-tar: {schema: {type: string, format: binary}}
+            application/json: {schema: {}}
+            text/markdown: {schema: {type: string}}
+        "401": {description: 서명이 없거나 맞지 않음, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "413": {description: TOO_LARGE, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "415": {description: UNSUPPORTED_FORMAT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: ENCRYPTED·CORRUPT·LIMIT_EXCEEDED, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "501": {description: MISSING_COMPONENT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "503":
+          description: BUSY(대기열 상한). Retry-After 머리글을 붙인다
+          headers: {Retry-After: {schema: {type: integer}}}
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "504": {description: TIMEOUT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+  /v1/render:
+    post:
+      summary: 패키지나 정본의 한 쪽을 그린다(REQ-SRV-030)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                package: {type: string, format: binary}
+                canonical: {type: string, format: binary}
+                page: {type: integer, minimum: 1}
+                format: {type: string, enum: [svg, html, png]}
+                watermark: {type: string}
+      responses:
+        "200":
+          description: 쪽 SVG 또는 쪽 HTML
+          content:
+            image/svg+xml: {schema: {type: string}}
+            text/html: {schema: {type: string}}
+        "422": {description: PACKAGE_CORRUPT·CORRUPT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "501": {description: png는 래스터 백엔드가 필요하다, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+  /v1/locate:
+    post:
+      summary: 정본이나 패키지로 연결 조회를 한다(REQ-SRV-030, REQ-LINK-001~004)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                package: {type: string, format: binary}
+                canonical: {type: string, format: binary}
+                query: {type: string, description: "JSON. op은 locate·hit_test·find_text·locate_cell"}
+      responses:
+        "200": {description: 조회 결과, content: {application/json: {schema: {$ref: "#/components/schemas/LocateResult"}}}}
+        "422": {description: CORRUPT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+  /v1/health:
+    get:
+      summary: 엔진 판, 스키마 판, 설치된 형식 코드, 조판 백엔드와 VLM 상태(REQ-SRV-027)
+      responses:
+        "200": {description: 상태, content: {application/json: {schema: {$ref: "#/components/schemas/Health"}}}}
+  /metrics:
+    get:
+      summary: Prometheus 형식 지표(대기열 길이, 처리 시간, 실패 수, 형식별 건수)
+      responses:
+        "200": {description: 지표, content: {text/plain: {schema: {type: string}}}}
+components:
+  schemas:
+    Error:
+      type: object
+      required: [error, message]
+      additionalProperties: false
+      properties:
+        error: {type: string, description: 오류 코드(12.4절)}
+        message: {type: string}
+    Health:
+      type: object
+      required: [engine_version, schema_version, formats, engines, layout_backend, vlm]
+      additionalProperties: false
+      properties:
+        engine_version: {type: string}
+        schema_version: {type: string}
+        formats: {type: array, items: {type: string}}
+        engines:
+          type: array
+          items:
+            type: object
+            required: [name, version]
+            additionalProperties: false
+            properties:
+              name: {type: string}
+              version: {type: string}
+        layout_backend: {type: string, enum: [available, unavailable]}
+        vlm: {type: string, enum: [connected, disconnected, disabled]}
+    LocateResult:
+      type: object
+      required: [results]
+      properties:
+        results: {type: array, items: {type: array}}

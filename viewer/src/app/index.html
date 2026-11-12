@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>문서 보기</title>
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <header class="bar" role="toolbar" aria-label="문서 보기 도구">
+      <button id="prev" type="button" aria-label="이전 쪽">◀</button>
+      <label class="pager"><input id="page" type="number" min="1" value="1" aria-label="쪽 번호" /><span id="total"></span></label>
+      <button id="next" type="button" aria-label="다음 쪽">▶</button>
+      <button id="zoom-out" type="button" aria-label="축소">−</button>
+      <span id="zoom" aria-live="polite">100%</span>
+      <button id="zoom-in" type="button" aria-label="확대">+</button>
+      <button id="fit-width" type="button">폭 맞춤</button>
+      <button id="fit-page" type="button">쪽 맞춤</button>
+      <button id="print" type="button" class="print">인쇄</button>
+      <form id="search" role="search">
+        <input id="query" type="search" placeholder="문서 안 검색" aria-label="문서 안 검색" />
+        <button type="submit">찾기</button>
+        <span id="count" aria-live="polite"></span>
+      </form>
+    </header>
+    <div class="body">
+      <nav class="side" aria-label="목차와 썸네일">
+        <h2>목차</h2>
+        <ul id="toc"></ul>
+        <h2>찾은 곳</h2>
+        <ul id="results"></ul>
+        <div id="thumbs" class="thumbs"></div>
+      </nav>
+      <main id="pages" class="pages" tabindex="0" aria-label="문서 쪽"></main>
+    </div>
+    <p id="status" role="alert" hidden></p>
+    <script src="app.js"></script>
+  </body>
+</html>

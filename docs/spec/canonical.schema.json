@@ -1,0 +1,650 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:docengine:schema:canonical",
+  "title": "docengine 정본 v1",
+  "description": "형식 엔진이 만드는 문서 표현 하나. 설명은 docs/spec/canonical.md에 있다.",
+  "type": "object",
+  "required": ["schema_version", "result_version", "metadata", "document", "warnings", "engine_log", "id_stability", "breakage"],
+  "anyOf": [{"required": ["pages"]}, {"required": ["grids"]}],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"$ref": "#/$defs/schema_version"},
+    "result_version": {"$ref": "#/$defs/result_version"},
+    "metadata": {"$ref": "#/$defs/metadata"},
+    "document": {"$ref": "#/$defs/document"},
+    "pages": {"type": "array", "items": {"$ref": "#/$defs/page"}},
+    "grids": {"type": "array", "items": {"$ref": "#/$defs/sheet"}},
+    "warnings": {"type": "array", "items": {"$ref": "#/$defs/warning"}},
+    "engine_log": {"$ref": "#/$defs/engine_log"},
+    "id_stability": {"$ref": "#/$defs/id_stability"},
+    "breakage": {"type": "array", "items": {"$ref": "#/$defs/page_signals"}},
+    "fonts": {"type": "array", "items": {"$ref": "#/$defs/font_usage"}, "description": "글꼴 사용 기록(REQ-FONT-004). 조판 백엔드를 쓴 문서에만 있다"}
+  },
+  "$defs": {
+    "font_usage": {
+      "type": "object",
+      "required": ["original", "used", "substitution"],
+      "additionalProperties": false,
+      "properties": {
+        "original": {"type": "string"},
+        "used": {"type": "string"},
+        "substitution": {"enum": ["original", "metric_compatible", "general"]}
+      }
+    },
+    "schema_version": {"type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$", "description": "주.부 (REQ-VER-001)"},
+    "count": {"type": "integer", "minimum": 0},
+    "ratio": {"type": "number", "minimum": 0, "maximum": 1},
+    "color": {"type": "string", "pattern": "^#[0-9a-f]{6}([0-9a-f]{2})?$", "description": "소문자 #rrggbb 또는 #rrggbbaa"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "box": {
+      "type": "array",
+      "description": "pt 단위 [x0, y0, x1, y1], 원점은 쪽 왼쪽 위 (REQ-MOD-023)",
+      "prefixItems": [{"type": "number"}, {"type": "number"}, {"type": "number"}, {"type": "number"}],
+      "items": false,
+      "minItems": 4
+    },
+    "point": {
+      "type": "array",
+      "prefixItems": [{"type": "number"}, {"type": "number"}],
+      "items": false,
+      "minItems": 2
+    },
+    "id_list": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "dash": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "description": "점선 패턴(pt). 실선이면 키를 뺀다"},
+    "kind": {
+      "description": "요소 종류, REQ-MOD-004의 닫힌 집합. x-labels는 같은 순서의 정의서 이름이다",
+      "enum": [
+        "section", "heading", "paragraph", "list", "list_item", "table", "table_cell", "picture", "caption",
+        "text_box", "footnote", "endnote", "comment", "formula", "field", "link", "slide", "notes", "sheet",
+        "page_break", "header", "footer", "page_number", "master_page", "chart", "shape", "embedded_object",
+        "code_block", "quote"
+      ],
+      "x-labels": [
+        "구역", "제목", "문단", "목록", "목록 항목", "표", "표 칸", "그림", "캡션",
+        "글상자", "각주", "미주", "메모", "수식", "필드", "링크", "슬라이드", "노트", "시트",
+        "쪽 나눔", "머리말", "꼬리말", "쪽 번호", "바탕쪽", "차트", "도형", "포함 개체",
+        "코드 블록", "인용"
+      ]
+    },
+    "method": {"enum": ["source_structure", "rule", "model", "ocr", "vlm"], "description": "REQ-MOD-026"},
+    "id_stability": {"enum": ["source", "layout", "converted"], "description": "REQ-MOD-022"},
+    "result_version": {
+      "type": "object",
+      "description": "출력별 결과 판 (REQ-VER-001). 값이 바뀌면 1씩 올린다",
+      "required": ["document_model", "page_model"],
+      "additionalProperties": false,
+      "properties": {
+        "document_model": {"type": "integer", "minimum": 1},
+        "page_model": {"type": "integer", "minimum": 1}
+      }
+    },
+    "protection": {
+      "type": "object",
+      "required": ["encrypted", "distribution"],
+      "additionalProperties": false,
+      "properties": {
+        "encrypted": {"type": "boolean"},
+        "distribution": {"type": "boolean", "description": "한글 배포용 문서 여부"}
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "description": "REQ-MOD-013. 원본에 없는 값은 키를 뺀다",
+      "additionalProperties": false,
+      "properties": {
+        "title": {"type": "string"},
+        "author": {"type": "string"},
+        "created": {"type": "string", "description": "ISO 8601"},
+        "modified": {"type": "string", "description": "ISO 8601"},
+        "format": {
+          "enum": ["hwp5", "hwpx", "pdf", "docx", "pptx", "xlsx", "image", "doc", "ppt", "xls", "hwp3", "odt", "odp", "ods", "html", "md", "txt", "csv"]
+        },
+        "format_version": {"type": "string"},
+        "page_count": {"$ref": "#/$defs/count"},
+        "protection": {"$ref": "#/$defs/protection"},
+        "sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "anchor": {
+      "type": "object",
+      "description": "한 쪽 안의 위치 근거 (REQ-MOD-023)",
+      "required": ["page", "boxes"],
+      "additionalProperties": false,
+      "properties": {
+        "page": {"$ref": "#/$defs/count"},
+        "boxes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/box"}}
+      }
+    },
+    "grid_anchor": {
+      "type": "object",
+      "description": "격자 보기의 위치 근거: 시트 이름과 셀 범위",
+      "required": ["sheet", "cells"],
+      "additionalProperties": false,
+      "properties": {
+        "sheet": {"type": "string"},
+        "cells": {"type": "string", "description": "A1 또는 A1:C4"}
+      }
+    },
+    "flow_anchor": {
+      "type": "object",
+      "description": "흐름 보기의 위치 근거: 블록 id와 글자 범위 [start, end)",
+      "required": ["block_id", "start", "end"],
+      "additionalProperties": false,
+      "properties": {
+        "block_id": {"type": "string"},
+        "start": {"$ref": "#/$defs/count"},
+        "end": {"$ref": "#/$defs/count"}
+      }
+    },
+    "text_run": {
+      "type": "object",
+      "description": "요소 글 [start, end) 구간의 서식 (REQ-MOD-011)",
+      "required": ["start", "end", "bold", "italic", "underline", "strike", "color", "font_name", "size"],
+      "additionalProperties": false,
+      "properties": {
+        "start": {"$ref": "#/$defs/count"},
+        "end": {"$ref": "#/$defs/count"},
+        "bold": {"type": "boolean"},
+        "italic": {"type": "boolean"},
+        "underline": {"type": "boolean"},
+        "strike": {"type": "boolean"},
+        "script": {"enum": ["superscript", "subscript"], "description": "위·아래 첨자. 보통 글자면 키를 뺀다"},
+        "color": {"$ref": "#/$defs/color"},
+        "font_name": {"type": "string"},
+        "size": {"type": "number", "exclusiveMinimum": 0, "description": "pt"}
+      }
+    },
+    "glyph_map_entry": {
+      "type": "object",
+      "description": "요소 글 [start, end)가 글자 조각 run의 offset번째 글자부터 그려진다 (REQ-MOD-025)",
+      "required": ["start", "end", "run", "offset"],
+      "additionalProperties": false,
+      "properties": {
+        "start": {"$ref": "#/$defs/count"},
+        "end": {"$ref": "#/$defs/count"},
+        "run": {"type": "string", "minLength": 1},
+        "offset": {"$ref": "#/$defs/count"}
+      }
+    },
+    "note_ref": {
+      "type": "object",
+      "description": "본문 글의 offset 자리에서 각주·미주를 가리킨다 (REQ-MOD-005)",
+      "required": ["offset", "note"],
+      "additionalProperties": false,
+      "properties": {
+        "offset": {"$ref": "#/$defs/count"},
+        "note": {"type": "string", "minLength": 1}
+      }
+    },
+    "heading_info": {
+      "type": "object",
+      "description": "REQ-MOD-009",
+      "required": ["level", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "level": {"type": "integer", "minimum": 1, "maximum": 9},
+        "source": {"enum": ["outline_level", "paragraph_style", "bookmark", "printed_toc", "font_emphasis", "number_marker", "model"]}
+      }
+    },
+    "list_item_info": {
+      "type": "object",
+      "description": "REQ-MOD-010. annotation 표지(※, *)는 앞 항목의 자식으로 둔다",
+      "required": ["marker", "depth", "marker_type"],
+      "additionalProperties": false,
+      "properties": {
+        "marker": {"type": "string"},
+        "depth": {"$ref": "#/$defs/count"},
+        "marker_type": {"enum": ["bullet", "number", "annotation"]}
+      }
+    },
+    "numbering_info": {
+      "type": "object",
+      "description": "번호 체계가 있는 문단의 표지 (REQ-MOD-016)",
+      "required": ["marker", "scheme", "depth"],
+      "additionalProperties": false,
+      "properties": {
+        "marker": {"type": "string", "minLength": 1},
+        "scheme": {"type": "string", "minLength": 1},
+        "depth": {"$ref": "#/$defs/count"}
+      }
+    },
+    "table_info": {
+      "type": "object",
+      "description": "REQ-MOD-008. layout_table은 배치용 표 판정(REQ-PAR-005)",
+      "required": ["rows", "cols"],
+      "additionalProperties": false,
+      "properties": {
+        "rows": {"type": "integer", "minimum": 1},
+        "cols": {"type": "integer", "minimum": 1},
+        "layout_table": {"type": "boolean"}
+      }
+    },
+    "border": {
+      "type": "object",
+      "description": "표 칸 한 변의 테두리 (REQ-MOD-012). 선이 없으면 style none",
+      "required": ["style", "width", "color"],
+      "additionalProperties": false,
+      "properties": {
+        "style": {"type": "string", "minLength": 1},
+        "width": {"type": "number", "minimum": 0, "description": "pt"},
+        "color": {"$ref": "#/$defs/color"}
+      }
+    },
+    "borders": {
+      "type": "object",
+      "required": ["top", "right", "bottom", "left"],
+      "additionalProperties": false,
+      "properties": {
+        "top": {"$ref": "#/$defs/border"},
+        "right": {"$ref": "#/$defs/border"},
+        "bottom": {"$ref": "#/$defs/border"},
+        "left": {"$ref": "#/$defs/border"}
+      }
+    },
+    "cell_info": {
+      "type": "object",
+      "description": "REQ-MOD-008·012·014",
+      "required": ["row", "col", "row_span", "col_span", "header", "borders"],
+      "additionalProperties": false,
+      "properties": {
+        "row": {"$ref": "#/$defs/count"},
+        "col": {"$ref": "#/$defs/count"},
+        "row_span": {"type": "integer", "minimum": 1},
+        "col_span": {"type": "integer", "minimum": 1},
+        "header": {"type": "boolean"},
+        "borders": {"$ref": "#/$defs/borders"},
+        "background": {"$ref": "#/$defs/color"},
+        "row_headers": {"$ref": "#/$defs/id_list", "description": "바깥에서 안 순서의 행 머리글 칸 id"},
+        "col_headers": {"$ref": "#/$defs/id_list", "description": "위에서 아래 순서의 열 머리글 칸 id"}
+      }
+    },
+    "element": {
+      "type": "object",
+      "description": "문서 모델의 요소. 본문 트리의 깊이 우선 순회 순서가 읽는 차례다 (REQ-MOD-006)",
+      "required": ["id", "kind", "source_address", "method", "anchors"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "description": "원본 주소 문자열 그대로 (REQ-MOD-020·021)"},
+        "kind": {"$ref": "#/$defs/kind"},
+        "source_address": {"type": "string", "minLength": 1},
+        "method": {"$ref": "#/$defs/method"},
+        "confidence": {"$ref": "#/$defs/ratio"},
+        "anchors": {"type": "array", "items": {"$ref": "#/$defs/anchor"}},
+        "hidden": {"type": "boolean", "description": "화면에 그리지 않는 요소"},
+        "children": {"type": "array", "items": {"$ref": "#/$defs/element"}},
+        "text": {"type": "string"},
+        "runs": {"type": "array", "items": {"$ref": "#/$defs/text_run"}},
+        "glyph_map": {"type": "array", "items": {"$ref": "#/$defs/glyph_map_entry"}},
+        "note_refs": {"type": "array", "items": {"$ref": "#/$defs/note_ref"}},
+        "heading": {"$ref": "#/$defs/heading_info"},
+        "list_item": {"$ref": "#/$defs/list_item_info"},
+        "numbering": {"$ref": "#/$defs/numbering_info"},
+        "table": {"$ref": "#/$defs/table_info"},
+        "cell": {"$ref": "#/$defs/cell_info"},
+        "parent_cell": {"type": "string", "minLength": 1, "description": "칸 안의 표가 가진 부모 칸 id (REQ-MOD-007)"},
+        "latex": {"type": "string", "description": "수식의 LaTeX"},
+        "href": {"type": "string", "description": "링크 대상"},
+        "grid_anchor": {"$ref": "#/$defs/grid_anchor"},
+        "flow_anchor": {"$ref": "#/$defs/flow_anchor"}
+      },
+      "allOf": [
+        {"if": {"properties": {"kind": {"const": "heading"}}}, "then": {"required": ["heading"]}},
+        {"if": {"properties": {"kind": {"const": "list_item"}}}, "then": {"required": ["list_item"]}},
+        {"if": {"properties": {"kind": {"const": "table"}}}, "then": {"required": ["table"]}},
+        {"if": {"properties": {"kind": {"const": "table_cell"}}}, "then": {"required": ["cell"]}},
+        {"if": {"properties": {"method": {"enum": ["model", "ocr", "vlm"]}}}, "then": {"required": ["confidence"]}}
+      ]
+    },
+    "furniture_element": {
+      "allOf": [
+        {"$ref": "#/$defs/element"},
+        {"properties": {"kind": {"enum": ["header", "footer", "page_number", "master_page"]}}}
+      ]
+    },
+    "note_element": {
+      "allOf": [
+        {"$ref": "#/$defs/element"},
+        {"properties": {"kind": {"enum": ["footnote", "endnote"]}}}
+      ]
+    },
+    "key_value": {
+      "type": "object",
+      "description": "양식형 표의 제목칸-값칸 쌍 (REQ-MOD-015)",
+      "required": ["key", "value", "method"],
+      "additionalProperties": false,
+      "properties": {
+        "key": {"type": "string", "minLength": 1},
+        "value": {"type": "string", "minLength": 1},
+        "method": {"$ref": "#/$defs/method"},
+        "confidence": {"$ref": "#/$defs/ratio"}
+      },
+      "if": {"properties": {"method": {"enum": ["model", "ocr", "vlm"]}}},
+      "then": {"required": ["confidence"]}
+    },
+    "document": {
+      "type": "object",
+      "description": "문서 모델 (REQ-MOD-005·015·061)",
+      "required": ["body", "furniture", "notes", "key_values", "text_loss_ratio"],
+      "additionalProperties": false,
+      "properties": {
+        "body": {"type": "array", "items": {"$ref": "#/$defs/element"}},
+        "furniture": {"type": "array", "items": {"$ref": "#/$defs/furniture_element"}},
+        "notes": {"type": "array", "items": {"$ref": "#/$defs/note_element"}},
+        "key_values": {"type": "array", "items": {"$ref": "#/$defs/key_value"}},
+        "text_loss_ratio": {"$ref": "#/$defs/ratio"}
+      }
+    },
+    "owner": {"type": "string", "minLength": 1, "description": "그릴 대상을 만든 요소 id, 요소에 속하지 않으면 decoration (REQ-MOD-043)"},
+    "gradient_stop": {
+      "type": "object",
+      "required": ["offset", "color"],
+      "additionalProperties": false,
+      "properties": {
+        "offset": {"$ref": "#/$defs/ratio"},
+        "color": {"$ref": "#/$defs/color"}
+      }
+    },
+    "paint": {
+      "type": "object",
+      "description": "면의 칠: 단색 또는 그레이디언트 (REQ-MOD-041)",
+      "required": ["style"],
+      "additionalProperties": false,
+      "properties": {
+        "style": {"enum": ["solid", "linear", "radial"]},
+        "color": {"$ref": "#/$defs/color"},
+        "stops": {"type": "array", "items": {"$ref": "#/$defs/gradient_stop"}},
+        "angle": {"type": "number", "description": "linear의 방향(도)"}
+      },
+      "if": {"properties": {"style": {"const": "solid"}}},
+      "then": {"required": ["color"]},
+      "else": {"required": ["stops"], "properties": {"stops": {"minItems": 2}}}
+    },
+    "hatch": {
+      "type": "object",
+      "description": "면에 긋는 무늬 선. 무늬 칸 격자는 origin에서 spacing 간격이고 칸 하나에 kind 방향 선을 하나씩 긋는다 (REQ-MOD-041)",
+      "required": ["kind", "color", "spacing", "origin"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["horizontal", "vertical", "backslash", "slash", "cross", "diagonal_cross"]},
+        "color": {"$ref": "#/$defs/color"},
+        "spacing": {"type": "number", "exclusiveMinimum": 0, "description": "무늬 칸 한 변(pt)"},
+        "origin": {"$ref": "#/$defs/point", "description": "무늬 칸 격자 원점(pt)"}
+      }
+    },
+    "stroke": {
+      "type": "object",
+      "required": ["width", "color"],
+      "additionalProperties": false,
+      "properties": {
+        "width": {"type": "number", "minimum": 0},
+        "color": {"$ref": "#/$defs/color"},
+        "dash": {"$ref": "#/$defs/dash"}
+      }
+    },
+    "glyph_run": {
+      "type": "object",
+      "description": "글자 조각 (REQ-MOD-042). x는 글자마다 하나인 가로 위치(pt)다",
+      "required": ["type", "id", "element", "text", "x", "baseline_y", "font_name", "font_class", "size", "bold", "italic", "color", "width_ratio", "letter_spacing"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"const": "glyph_run"},
+        "id": {"type": "string", "minLength": 1},
+        "element": {"$ref": "#/$defs/owner"},
+        "text": {"type": "string"},
+        "x": {"type": "array", "items": {"type": "number"}},
+        "baseline_y": {"type": "number"},
+        "font_name": {"type": "string"},
+        "font_class": {"enum": ["serif", "sans-serif", "monospace"]},
+        "size": {"type": "number", "exclusiveMinimum": 0},
+        "bold": {"type": "boolean"},
+        "italic": {"type": "boolean"},
+        "color": {"$ref": "#/$defs/color"},
+        "width_ratio": {"type": "number", "exclusiveMinimum": 0, "description": "장평(%), 100이 보통"},
+        "letter_spacing": {"type": "number", "description": "자간(pt)"},
+        "rotation": {"type": "number", "description": "글자마다 원점을 축으로 돌린 각도(도, 반시계). 0이면 키를 뺀다"},
+        "advances": {"type": "array", "items": {"type": "number", "minimum": 0}, "description": "글자마다 조판이 정한 전진폭(pt). 0은 모름이고, 모두 모르면 키를 뺀다. 있으면 text와 길이가 같다"},
+        "source_text": {"type": "string", "minLength": 1, "description": "원본에 저장된 글자가 그릴 글자(text)와 다를 때 원본 글자(수식·기호 글꼴 PUA 등). 있으면 이 조각은 글리프 하나이고 x는 모두 같다"},
+        "invisible": {"type": "boolean", "description": "참이면 쪽 보기에 그리지 않고 글 층·연결 조회에만 쓴다(그림 위 OCR 글자, REQ-ENG-026). 거짓이면 키를 뺀다"}
+      }
+    },
+    "line": {
+      "type": "object",
+      "required": ["type", "element", "start", "end", "width", "color"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"const": "line"},
+        "element": {"$ref": "#/$defs/owner"},
+        "start": {"$ref": "#/$defs/point"},
+        "end": {"$ref": "#/$defs/point"},
+        "width": {"type": "number", "minimum": 0},
+        "color": {"$ref": "#/$defs/color"},
+        "dash": {"$ref": "#/$defs/dash"}
+      }
+    },
+    "fill": {
+      "type": "object",
+      "description": "면. paint와 hatch 가운데 하나 이상이 있고, 둘 다 있으면 paint로 칠한 위에 무늬를 긋는다",
+      "required": ["type", "element", "box"],
+      "anyOf": [{"required": ["paint"]}, {"required": ["hatch"]}],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"const": "fill"},
+        "element": {"$ref": "#/$defs/owner"},
+        "box": {"$ref": "#/$defs/box"},
+        "paint": {"$ref": "#/$defs/paint"},
+        "hatch": {"$ref": "#/$defs/hatch"}
+      }
+    },
+    "image": {
+      "type": "object",
+      "required": ["type", "element", "box", "ref", "media_type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"const": "image"},
+        "element": {"$ref": "#/$defs/owner"},
+        "box": {"$ref": "#/$defs/box"},
+        "ref": {"$ref": "#/$defs/sha256", "description": "그림 바이트의 SHA-256"},
+        "media_type": {"type": "string", "minLength": 1}
+      }
+    },
+    "path": {
+      "type": "object",
+      "required": ["type", "element", "d"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"const": "path"},
+        "element": {"$ref": "#/$defs/owner"},
+        "d": {"type": "string", "minLength": 1, "description": "SVG 경로 문법, pt 단위"},
+        "stroke": {"$ref": "#/$defs/stroke"},
+        "fill": {"$ref": "#/$defs/color"}
+      }
+    },
+    "clip": {
+      "type": "object",
+      "description": "d 안쪽만 보이게 자른 채로 items를 그린다",
+      "required": ["type", "element", "d", "items"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"const": "clip"},
+        "element": {"$ref": "#/$defs/owner"},
+        "d": {"type": "string", "minLength": 1},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/draw_item"}}
+      }
+    },
+    "draw_item": {
+      "oneOf": [
+        {"$ref": "#/$defs/glyph_run"},
+        {"$ref": "#/$defs/line"},
+        {"$ref": "#/$defs/fill"},
+        {"$ref": "#/$defs/image"},
+        {"$ref": "#/$defs/path"},
+        {"$ref": "#/$defs/clip"}
+      ]
+    },
+    "page": {
+      "type": "object",
+      "description": "쪽 모델의 한 쪽 (REQ-MOD-040). items는 그리는 순서다",
+      "required": ["page", "width", "height", "items"],
+      "additionalProperties": false,
+      "properties": {
+        "page": {"$ref": "#/$defs/count"},
+        "width": {"type": "number", "exclusiveMinimum": 0},
+        "height": {"type": "number", "exclusiveMinimum": 0},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/draw_item"}}
+      }
+    },
+    "cell_format": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "number_format": {"type": "string"},
+        "bold": {"type": "boolean"},
+        "italic": {"type": "boolean"},
+        "color": {"$ref": "#/$defs/color"},
+        "background": {"$ref": "#/$defs/color"},
+        "font_name": {"type": "string"},
+        "size": {"type": "number", "exclusiveMinimum": 0}
+      }
+    },
+    "grid_cell": {
+      "type": "object",
+      "required": ["ref", "value", "display"],
+      "additionalProperties": false,
+      "properties": {
+        "ref": {"type": "string", "pattern": "^[A-Z]+[1-9][0-9]*$"},
+        "value": {"type": ["string", "number", "boolean", "null"]},
+        "display": {"type": "string"},
+        "format": {"$ref": "#/$defs/cell_format"}
+      }
+    },
+    "column_width": {
+      "type": "object",
+      "required": ["col", "width"],
+      "additionalProperties": false,
+      "properties": {
+        "col": {"$ref": "#/$defs/count"},
+        "width": {"type": "number", "minimum": 0}
+      }
+    },
+    "row_height": {
+      "type": "object",
+      "required": ["row", "height"],
+      "additionalProperties": false,
+      "properties": {
+        "row": {"$ref": "#/$defs/count"},
+        "height": {"type": "number", "minimum": 0}
+      }
+    },
+    "sheet": {
+      "type": "object",
+      "description": "시트 하나의 격자 모델 (REQ-MOD-044)",
+      "required": ["name", "cells"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "cells": {"type": "array", "items": {"$ref": "#/$defs/grid_cell"}},
+        "merges": {"type": "array", "items": {"type": "string", "pattern": "^[A-Z]+[1-9][0-9]*:[A-Z]+[1-9][0-9]*$"}},
+        "col_widths": {"type": "array", "items": {"$ref": "#/$defs/column_width"}},
+        "row_heights": {"type": "array", "items": {"$ref": "#/$defs/row_height"}},
+        "frozen_rows": {"$ref": "#/$defs/count"},
+        "frozen_cols": {"$ref": "#/$defs/count"}
+      }
+    },
+    "warning": {
+      "type": "object",
+      "description": "REQ-MOD-060. code는 요구사항 정의서 12.5절 경고 코드다",
+      "required": ["code", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "EXTENSION_MISMATCH", "UNSUPPORTED_CONTROL", "TEXT_LOSS", "PUA_UNMAPPED", "FONT_UNMAPPED",
+            "FONT_SUBSTITUTED", "OCR_USED", "VLM_UNAVAILABLE", "CONVERTED", "RENDER_FALLBACK",
+            "RENDER_DEGRADED", "LINK_UNRESOLVED"
+          ]
+        },
+        "message": {"type": "string", "minLength": 1},
+        "source_address": {"type": "string", "minLength": 1},
+        "page": {"$ref": "#/$defs/count"}
+      }
+    },
+    "engine_info": {
+      "type": "object",
+      "required": ["role", "name", "version"],
+      "additionalProperties": false,
+      "properties": {
+        "role": {"enum": ["main", "fallback", "layout_backend", "ocr", "converter"]},
+        "name": {"type": "string", "minLength": 1},
+        "version": {"type": "string", "minLength": 1}
+      }
+    },
+    "stage_timing": {
+      "type": "object",
+      "required": ["stage", "ms"],
+      "additionalProperties": false,
+      "properties": {
+        "stage": {"type": "string", "minLength": 1},
+        "ms": {"type": "number", "minimum": 0}
+      }
+    },
+    "engine_log": {
+      "type": "object",
+      "description": "엔진 기록 (REQ-MOD-062, REQ-VER-007)",
+      "required": ["engines", "fallback_used", "timings"],
+      "additionalProperties": false,
+      "properties": {
+        "engines": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/engine_info"}},
+        "fallback_used": {"type": "boolean"},
+        "fallback_reason": {"type": "string", "minLength": 1},
+        "timings": {"type": "array", "items": {"$ref": "#/$defs/stage_timing"}}
+      },
+      "if": {"properties": {"fallback_used": {"const": true}}},
+      "then": {"required": ["fallback_reason"]}
+    },
+    "page_signals": {
+      "type": "object",
+      "description": "쪽별 깨짐 신호 (REQ-VIEW-030)",
+      "required": ["page", "text_loss_ratio", "overlap_ratio", "overflow_count", "missing_image_count", "failed", "timed_out"],
+      "additionalProperties": false,
+      "properties": {
+        "page": {"$ref": "#/$defs/count"},
+        "text_loss_ratio": {"$ref": "#/$defs/ratio"},
+        "overlap_ratio": {"$ref": "#/$defs/ratio"},
+        "overflow_count": {"$ref": "#/$defs/count"},
+        "missing_image_count": {"$ref": "#/$defs/count"},
+        "failed": {"type": "boolean"},
+        "timed_out": {"type": "boolean"}
+      }
+    },
+    "document_part": {
+      "type": "object",
+      "description": "나눠 저장한 문서 모델 파일 (REQ-MOD-082)",
+      "required": ["schema_version", "result_version", "metadata", "document", "warnings", "engine_log", "id_stability"],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {"$ref": "#/$defs/schema_version"},
+        "result_version": {"$ref": "#/$defs/result_version"},
+        "metadata": {"$ref": "#/$defs/metadata"},
+        "document": {"$ref": "#/$defs/document"},
+        "warnings": {"type": "array", "items": {"$ref": "#/$defs/warning"}},
+        "engine_log": {"$ref": "#/$defs/engine_log"},
+        "id_stability": {"$ref": "#/$defs/id_stability"},
+        "fonts": {"type": "array", "items": {"$ref": "#/$defs/font_usage"}}
+      }
+    },
+    "page_part": {
+      "type": "object",
+      "description": "나눠 저장한 쪽 모델·격자 모델 파일 (REQ-MOD-082)",
+      "required": ["schema_version", "result_version", "breakage"],
+      "anyOf": [{"required": ["pages"]}, {"required": ["grids"]}],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {"$ref": "#/$defs/schema_version"},
+        "result_version": {"$ref": "#/$defs/result_version"},
+        "pages": {"type": "array", "items": {"$ref": "#/$defs/page"}},
+        "grids": {"type": "array", "items": {"$ref": "#/$defs/sheet"}},
+        "breakage": {"type": "array", "items": {"$ref": "#/$defs/page_signals"}}
+      }
+    }
+  }
+}

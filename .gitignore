@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.venv/
+/.cache/
+/data/
+
+# viewer 작업 공간: npm 설치물과 빌드 산출물
+/viewer/node_modules/
+/viewer/dist/
