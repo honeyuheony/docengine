@@ -20,6 +20,7 @@ import sys
 import tempfile
 import types
 import typing
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -62,10 +63,12 @@ OMITTED_KEY = "<키 생략>"
 _SAFE_TEXT = re.compile(r"^[A-Za-z0-9_.\-]{1,32}$")
 #: 형 이름과 모듈 이름: 같은 문자만 쓰되 모듈 경로가 길어 120자까지 둔다.
 _SAFE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.\-]{0,119}$")
-#: 값의 모양(숫자→9, 글자→a)을 적는 키. REQ-CMP-004의 source_paragraph 형식을 맞추는 데 쓴다.
-_PATTERN_KEYS = re.compile(r"source[_-]?paragraph", re.IGNORECASE)
+#: 값의 모양(숫자→9, 글자→a)을 적는 키. REQ-CMP-004의 source_paragraph 형식과 rea 서식 글줄의 paragraph를 맞추는 데 쓴다.
+_PATTERN_KEYS = re.compile(r"source[_-]?paragraph|^paragraph$", re.IGNORECASE)
 #: 모양(글자→a, 숫자→9)에 남겨 두는 구분 부호. "a9:a9" 같은 형식을 보려는 것이라 경로 구분자는 넣지 않는다.
 _SAFE_PATTERN = re.compile(r"[a9:#_.\-]{1,32}")
+#: 글 모양(줄의 구조)에 남기는 표지 문자. 글자·숫자·그 밖의 문자는 모두 버린다.
+_LAYOUT_MARKS = frozenset("|#*->$\t")
 #: 리스트는 앞의 이 수만큼 항목의 모양을 합친다.
 MAX_LIST_ITEMS = 20
 MAX_DEPTH = 12
@@ -124,6 +127,16 @@ def annotation_shape(annotation: object) -> Any:
     if isinstance(annotation, typing.TypeVar):
         return {"TypeVar": safe_name(annotation.__name__)}
     return OMITTED
+
+
+def class_attribute(cls: type, name: str) -> dict[str, Any]:
+    """클래스 속성 값을 허용 모양으로 적는다. 없으면 absent다."""
+    if not hasattr(cls, name):
+        return {"absent": True}
+    try:
+        return scalar_or_type(getattr(cls, name))
+    except Exception as error:  # noqa: BLE001 — 속성을 읽다 난 예외도 형 이름만 적는다.
+        return {"error": error_label(error)}
 
 
 def resolved_signature(target: Any) -> inspect.Signature:
@@ -200,6 +213,7 @@ def describe(target: object) -> dict[str, Any]:
             "kind": "exception",
             "bases": [type_label(base) for base in target.__mro__[1:]],
             "signature": signature_shape(target),
+            "code": class_attribute(target, "code"),
         }
     if isinstance(target, type):
         description: dict[str, Any] = {
@@ -210,6 +224,7 @@ def describe(target: object) -> dict[str, Any]:
         }
         if dataclasses.is_dataclass(target):
             description["fields"] = field_shapes(target)
+            description["frozen"] = bool(getattr(getattr(target, "__dataclass_params__", None), "frozen", False))
         else:
             hints = resolved_hints(target)
             if hints:
@@ -388,6 +403,54 @@ def html_shape(html: str) -> dict[str, Any]:
     }
 
 
+def pages_html_shape(pages: list[Any]) -> dict[str, Any]:
+    """쪽마다의 HTML 모양을 합친다. 쪽 수와 태그·속성 이름, data-source-paragraph 값 모양만 남는다."""
+    shapes = [html_shape(page) for page in pages if isinstance(page, str)]
+    merged: dict[str, Any] = {"type": "list[str(html)]", "pages": len(pages), "html_pages": len(shapes)}
+    for key in ("tags", "attributes", "data_source_paragraph_patterns"):
+        merged[key] = sorted({value for shape in shapes for value in shape[key]})[: MAX_LIST_ITEMS * 4]
+    return merged
+
+
+def line_marks(line: str) -> str:
+    """줄에서 표지 문자(| # * - > $ 탭)만 남긴다. 글 내용은 남지 않는다."""
+    return "".join(character for character in line if character in _LAYOUT_MARKS)[:32]
+
+
+def text_layout(texts: list[str]) -> dict[str, Any]:
+    """글 여러 개의 줄 구조: 줄 수, 빈 줄 수, 줄마다 남긴 표지 문자열의 빈도(많은 차례)."""
+    lines = [line for text in texts for line in text.split("\n")]
+    marks = Counter(line_marks(line) for line in lines if line.strip())
+    return {
+        "texts": len(texts),
+        "lines": len(lines),
+        "blank_lines": sum(not line.strip() for line in lines),
+        "line_marks": [{"marks": mark, "count": count} for mark, count in marks.most_common(MAX_LIST_ITEMS)],
+    }
+
+
+def okf_files_shape(folder: Path) -> dict[str, Any]:
+    """write_okf가 쓴 파일: 수, 확장자, 머리말(--- 사이) 키 이름, 본문 줄 구조. 파일 이름과 글은 적지 않는다."""
+    files = sorted(path for path in folder.rglob("*") if path.is_file())
+    keys: set[str] = set()
+    bodies: list[str] = []
+    for path in files:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if text.startswith("---\n") and (end := text.find("\n---", 4)) != -1:
+            keys.update(re.findall(r"^([A-Za-z_][A-Za-z0-9_]*):", text[4:end], re.MULTILINE))
+            text = text[end + 4 :]
+        bodies.append(text)
+    return {
+        "files": len(files),
+        "suffixes": sorted({safe_text(path.suffix) for path in files}),
+        "front_matter_keys": sorted({safe_text(key) for key in keys}),
+        "body": text_layout(bodies),
+    }
+
+
 def attempt(label: str, calls: list[tuple[str, Callable[[], Any]]], record: dict[str, Any]) -> Any:
     """후보 호출을 차례로 해 보고 처음 성공한 것을 적는다. 실패는 예외 형만 적는다."""
     failures: list[dict[str, str]] = []
@@ -425,8 +488,12 @@ def import_sample_modules() -> tuple[dict[str, ModuleType], dict[str, str]]:
     return modules, missing
 
 
+def _image_url(*args: Any, **kwargs: Any) -> str:
+    return "image"
+
+
 def collect_sample(sample: Path) -> dict[str, Any]:
-    """반환값은 모두 shape_of·html_shape로만 적는다."""
+    """반환값은 모두 shape_of·html_shape·text_layout으로만 적는다. 후보 호출은 계약 시그니처를 먼저, 옛 후보를 뒤에 둔다."""
     modules, missing_modules = import_sample_modules()
     calls: dict[str, Any] = {}
     shapes: dict[str, Any] = {}
@@ -443,49 +510,88 @@ def collect_sample(sample: Path) -> dict[str, Any]:
             return None
         return found  # type: ignore[return-value]
 
-    if (source_kind_of := function("docparse.extractors.select", "source_kind_of")) is not None:
-        kind = attempt("source_kind_of", [("source_kind_of(path)", lambda: source_kind_of(path))], calls)
-        shapes["source_kind_of"] = shape_of(kind)
-    document = None
-    if (build_document := function("docparse", "build_document")) is not None:
-        document = attempt(
-            "build_document",
-            [
-                ("build_document(path)", lambda: build_document(path)),
-                ("build_document(Path(path))", lambda: build_document(sample)),
-                ("build_document(bytes)", lambda: build_document(sample.read_bytes())),
-            ],
-            calls,
-        )
-        shapes["build_document"] = shape_of(document)
-    if document is not None:
-        if (write_okf := function("docparse", "write_okf")) is not None:
-            with tempfile.TemporaryDirectory() as folder:
-                okf_path = Path(folder) / "document.okf.json"
+    with tempfile.TemporaryDirectory() as scratch:
+        image_dir = Path(scratch) / "images"
+        image_dir.mkdir()
+        if (source_kind_of := function("docparse.extractors.select", "source_kind_of")) is not None:
+            kind = attempt("source_kind_of", [("source_kind_of(path)", lambda: source_kind_of(path))], calls)
+            shapes["source_kind_of"] = shape_of(kind)
+        document = None
+        if (build_document := function("docparse", "build_document")) is not None:
+            document = attempt(
+                "build_document",
+                [
+                    ("build_document(path)", lambda: build_document(path)),
+                    ("build_document(Path(path))", lambda: build_document(sample)),
+                    ("build_document(bytes)", lambda: build_document(sample.read_bytes())),
+                ],
+                calls,
+            )
+            shapes["build_document"] = shape_of(document)
+        if document is not None:
+            chunks = None
+            if (chunk_document := function("docparse", "chunk_document")) is not None:
+                chunks = attempt(
+                    "chunk_document", [("chunk_document(document)", lambda: chunk_document(document))], calls
+                )
+                shapes["chunk_document"] = shape_of(chunks)
+                plain = attempt(
+                    "chunk_document_plain",
+                    [
+                        (
+                            "chunk_document(document, text_style='plain')",
+                            lambda: chunk_document(document, text_style="plain"),
+                        )
+                    ],
+                    calls,
+                )
+                if isinstance(plain, list):
+                    texts = [getattr(chunk, "text", None) for chunk in plain]
+                    shapes["chunk_document_plain"] = text_layout([text for text in texts if isinstance(text, str)])
+            if (write_okf := function("docparse", "write_okf")) is not None:
+                okf_dir = Path(scratch) / "okf"
+                okf_dir.mkdir()
+                okf_path = okf_dir / "document.okf.json"
                 written = attempt(
                     "write_okf",
                     [
+                        ("write_okf(chunks, out_dir)", lambda: write_okf(chunks, okf_dir)),
                         ("write_okf(document, path)", lambda: write_okf(document, okf_path)),
                         ("write_okf(document, str(path))", lambda: write_okf(document, str(okf_path))),
                     ],
                     calls,
                 )
                 shapes["write_okf_return"] = shape_of(written)
-                if okf_path.is_file():
-                    try:
-                        shapes["write_okf_file"] = shape_of(json.loads(okf_path.read_text(encoding="utf-8")))
-                    except (ValueError, UnicodeDecodeError) as error:
-                        shapes["write_okf_file"] = {"unreadable": error_label(error)}
-        if (chunk_document := function("docparse", "chunk_document")) is not None:
-            chunks = attempt("chunk_document", [("chunk_document(document)", lambda: chunk_document(document))], calls)
-            shapes["chunk_document"] = shape_of(chunks)
-        if (render_text := function("docparse.render", "render_text")) is not None:
-            text = attempt("render_text", [("render_text(document)", lambda: render_text(document))], calls)
-            shapes["render_text"] = {"shape": shape_of(text), "length": len(text) if isinstance(text, str) else None}
+                shapes["write_okf_files"] = okf_files_shape(okf_dir)
+            if (render_text := function("docparse.render", "render_text")) is not None:
+                text = attempt(
+                    "render_text",
+                    [
+                        ("render_text(document.elements)", lambda: render_text(document.elements)),
+                        ("render_text(document)", lambda: render_text(document)),
+                    ],
+                    calls,
+                )
+                shapes["render_text"] = {
+                    "shape": shape_of(text),
+                    "length": len(text) if isinstance(text, str) else None,
+                    "layout": text_layout([text]) if isinstance(text, str) else None,
+                }
+            if (read_table_grid := function("docparse", "read_table_grid")) is not None:
+                grids = attempt(
+                    "read_table_grid",
+                    [
+                        ("read_table_grid(path)", lambda: read_table_grid(path)),
+                        ("read_table_grid(document)", lambda: read_table_grid(document)),
+                    ],
+                    calls,
+                )
+                shapes["read_table_grid"] = shape_of(grids)
         if (build_rea_layout := function("docparse.render_rea", "build_rea_layout")) is not None:
             layout = attempt(
                 "build_rea_layout",
                 [
+                    ("build_rea_layout(path, image_dir)", lambda: build_rea_layout(path, image_dir)),
                     ("build_rea_layout(document)", lambda: build_rea_layout(document)),
                     ("build_rea_layout(path)", lambda: build_rea_layout(path)),
                 ],
@@ -497,33 +603,37 @@ def collect_sample(sample: Path) -> dict[str, Any]:
                 html = attempt(
                     "render_rea_page_html",
                     [
+                        (
+                            "render_rea_page_html(layout, image_url=…)",
+                            lambda: render_page(layout, image_url=_image_url),
+                        ),
                         ("render_rea_page_html(layout, 0)", lambda: render_page(layout, 0)),
                         ("render_rea_page_html(layout, 1)", lambda: render_page(layout, 1)),
                     ],
                     calls,
                 )
-                shapes["render_rea_page_html"] = html_shape(html) if isinstance(html, str) else shape_of(html)
-        if (read_table_grid := function("docparse", "read_table_grid")) is not None:
-            grids = attempt(
-                "read_table_grid",
+                if isinstance(html, list):
+                    shapes["render_rea_page_html"] = pages_html_shape(html)
+                else:
+                    shapes["render_rea_page_html"] = html_shape(html) if isinstance(html, str) else shape_of(html)
+        if (read_hwp_view := function("docparse", "read_hwp_view")) is not None:
+            view = attempt(
+                "read_hwp_view",
                 [
-                    ("read_table_grid(document)", lambda: read_table_grid(document)),
-                    ("read_table_grid(path)", lambda: read_table_grid(path)),
+                    ("read_hwp_view(path, image_dir)", lambda: read_hwp_view(path, image_dir)),
+                    ("read_hwp_view(path)", lambda: read_hwp_view(path)),
                 ],
                 calls,
             )
-            shapes["read_table_grid"] = shape_of(grids)
-    if (read_hwp_view := function("docparse", "read_hwp_view")) is not None:
-        view = attempt("read_hwp_view", [("read_hwp_view(path)", lambda: read_hwp_view(path))], calls)
-        shapes["read_hwp_view"] = shape_of(view)
-    if (extractor_for := function("docparse", "extractor_for")) is not None:
-        extractor = attempt("extractor_for", [("extractor_for(path)", lambda: extractor_for(path))], calls)
-        shapes["extractor_for"] = {"shape": shape_of(extractor)}
-        if extractor is not None:
-            shapes["extractor_for"]["methods"] = public_methods(type(extractor))
-    for name in ("read_grade_signals", "read_table_shapes"):
-        if (evaluate := function("docparse.eval.hwp_source", name)) is not None:
-            shapes[name] = shape_of(attempt(name, [(f"{name}(path)", functools.partial(evaluate, path))], calls))
+            shapes["read_hwp_view"] = shape_of(view)
+        if (extractor_for := function("docparse", "extractor_for")) is not None:
+            extractor = attempt("extractor_for", [("extractor_for(path)", lambda: extractor_for(path))], calls)
+            shapes["extractor_for"] = {"shape": shape_of(extractor)}
+            if extractor is not None:
+                shapes["extractor_for"]["methods"] = public_methods(type(extractor))
+        for name in ("read_grade_signals", "read_table_shapes"):
+            if (evaluate := function("docparse.eval.hwp_source", name)) is not None:
+                shapes[name] = shape_of(attempt(name, [(f"{name}(path)", functools.partial(evaluate, path))], calls))
     return {"missing_modules": missing_modules, "calls": calls, "shapes": shapes}
 
 

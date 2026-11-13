@@ -31,6 +31,7 @@ paths:
             application/x-tar: {schema: {type: string, format: binary}}
             application/json: {schema: {}}
             text/markdown: {schema: {type: string}}
+        "400": {description: "BAD_REQUEST(key가 64자리 16진 문자열이 아님)", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "401": {description: 서명이 없거나 맞지 않음, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "413": {description: TOO_LARGE, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "415": {description: UNSUPPORTED_FORMAT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
@@ -62,6 +63,8 @@ paths:
           content:
             image/svg+xml: {schema: {type: string}}
             text/html: {schema: {type: string}}
+        "401": {description: 서명이 없거나 맞지 않음, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "413": {description: TOO_LARGE, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "422": {description: PACKAGE_CORRUPT·CORRUPT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "501": {description: png는 래스터 백엔드가 필요하다, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
   /v1/locate:
@@ -79,6 +82,8 @@ paths:
                 query: {type: string, description: "JSON. op은 locate·hit_test·find_text·locate_cell"}
       responses:
         "200": {description: 조회 결과, content: {application/json: {schema: {$ref: "#/components/schemas/LocateResult"}}}}
+        "401": {description: 서명이 없거나 맞지 않음, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "413": {description: TOO_LARGE, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "422": {description: CORRUPT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
   /v1/health:
     get:

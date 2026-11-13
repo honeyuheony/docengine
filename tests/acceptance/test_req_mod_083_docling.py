@@ -2,20 +2,20 @@
 
 import dataclasses
 import json
-import os
 from collections.abc import Iterator
 from functools import cache
 from pathlib import Path
 from typing import Any
 
 import pytest
+from external_inputs import corpus_root
 from jsonschema import Draft202012Validator
 
 from docengine import api
 from docengine.engines.hwp import convert
 from docengine.model import Canonical, Element, Kind, Method, iter_all_elements
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 #: DoclingDocument.model_json_schema()를 docling-core 2.90.0에서 저장한 파일.
 SCHEMA = Path(__file__).parent / "fixtures" / "docling_core_2.90.0_schema.json"
 TEXT = "oss/rhwp/143E433F503322BD33.hwp"
@@ -34,6 +34,7 @@ def schema_errors(exported: dict[str, Any]) -> list[str]:
 
 
 @pytest.mark.parametrize("relative", [TEXT, TABLES])
+@pytest.mark.corpus
 def test_req_mod_083_hwp5_export_passes_the_pinned_schema(relative: str) -> None:
     assert schema_errors(api.export_docling(canonical_of(relative))) == []
 
@@ -45,6 +46,7 @@ def test_req_mod_083_formats_without_pages_pass_the_pinned_schema(name: str, con
     assert exported["pages"] == {}
 
 
+@pytest.mark.corpus
 def test_req_mod_083_check_rejects_a_broken_export() -> None:
     exported = api.export_docling(canonical_of(TEXT))
     exported["texts"][0]["level"] = "수가 아니다"
@@ -62,6 +64,7 @@ def texts_outside_tables(elements: tuple[Element, ...]) -> Iterator[str]:
 
 
 @pytest.mark.parametrize("relative", [TEXT, TABLES])
+@pytest.mark.corpus
 def test_req_mod_083_body_holds_exactly_the_texts_outside_tables(relative: str) -> None:
     document = canonical_of(relative).document
     exported = api.export_docling(canonical_of(relative))
@@ -70,6 +73,7 @@ def test_req_mod_083_body_holds_exactly_the_texts_outside_tables(relative: str) 
     assert sorted(body) == sorted([*texts_outside_tables(document.body), *texts_outside_tables(document.notes)])
 
 
+@pytest.mark.corpus
 def test_req_mod_083_tables_keep_grid_and_cell_text() -> None:
     canonical = canonical_of(TABLES)
     exported = api.export_docling(canonical)
@@ -94,6 +98,7 @@ def test_req_mod_083_flow_table_cells_keep_their_own_text(name: str, content: by
     assert [c["text"] for c in exported["tables"][0]["data"]["table_cells"]] == cells
 
 
+@pytest.mark.corpus
 def test_req_mod_083_furniture_text_on_the_element_is_kept_and_hidden_children_stay_hidden() -> None:
     canonical = canonical_of(TEXT)
     header = Element("h", Kind.HEADER, "h", Method.RULE, (), text="머리글")
@@ -106,6 +111,7 @@ def test_req_mod_083_furniture_text_on_the_element_is_kept_and_hidden_children_s
     assert schema_errors(exported) == []
 
 
+@pytest.mark.corpus
 def test_req_mod_083_provenance_uses_anchor_boxes_and_top_left_origin() -> None:
     canonical = canonical_of(TEXT)
     exported = api.export_docling(canonical)

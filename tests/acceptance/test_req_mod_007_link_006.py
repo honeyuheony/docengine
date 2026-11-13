@@ -1,15 +1,18 @@
 """REQ-MOD-007: 표 칸·글상자·각주는 자식 요소 트리를 가진다. REQ-LINK-006: 연결 조회는 정본 JSON만으로 같은 답을 낸다."""
 
-import os
 from functools import cache
-from pathlib import Path
+
+import pytest
+from external_inputs import corpus_root
 
 from docengine.engines.hwp import Conversion, convert
 from docengine.link import find_text, hit_test, locate
 from docengine.model import Kind, iter_all_elements
 from docengine.model.serialize import from_json, to_json
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+pytestmark = pytest.mark.corpus
+
+CORPUS = corpus_root()
 TABLES = "oss/rhwp/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp"
 NOTES = "_clones/hwpjs/legacy/rust/crates/hwp-core/tests/fixtures/footnote-endnote.hwp"
 TEXTBOX = "_clones/hwpjs/legacy/rust/crates/hwp-core/tests/fixtures/textbox.hwp"

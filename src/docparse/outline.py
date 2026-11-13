@@ -1,15 +1,34 @@
-"""docparse.outline. agent-w가 import하는 OKF 문서 후처리 함수이며 OKF 문서 구조를 몰라 동작을 정하지 못했다."""
+"""docparse.outline. 시그니처는 계약 JSON 그대로다. recompute_section_paths만 docengine 청크의 절 경로 규칙으로 동작하고,
+나머지 둘은 규칙을 몰라 부르면 오류를 낸다(docs/compat/mapping.md)."""
 
-from docparse._gap import CONTRACT_SOURCE, unconfirmed_function
+import dataclasses
 
-_NEEDED = f"{CONTRACT_SOURCE}, docparse outline.py와 agent-w에서 이 이름을 부르는 곳"
+from docparse._gap import CONTRACT_SOURCE, logged_gap
+from docparse._okf import NOTE_CLOSE, NOTE_OPEN, section_paths
+from docparse.document import Element
 
-split_note_line = unconfirmed_function(
-    "docparse.outline.split_note_line", "시그니처, 반환 형, 주석 줄을 나누는 규칙", _NEEDED
-)
-release_orphan_cell_pictures = unconfirmed_function(
-    "docparse.outline.release_orphan_cell_pictures", "시그니처, 반환 형, 제자리에서 고치는지 여부", _NEEDED
-)
-recompute_section_paths = unconfirmed_function(
-    "docparse.outline.recompute_section_paths", "시그니처, 반환 형, section path의 형식", _NEEDED
-)
+__all__ = ["NOTE_CLOSE", "NOTE_OPEN", "recompute_section_paths", "release_orphan_cell_pictures", "split_note_line"]
+
+
+def split_note_line(text: str) -> tuple[str, str]:
+    raise logged_gap(
+        "docparse.outline.split_note_line",
+        "주석 줄을 어디서 둘로 나누는지와 두 값이 무엇인지",
+        f"{CONTRACT_SOURCE}에 없음. docparse outline.py의 규칙",
+    )
+
+
+def release_orphan_cell_pictures(elements: list[Element]) -> list[Element]:
+    raise logged_gap(
+        "docparse.outline.release_orphan_cell_pictures",
+        "「주인 없는 칸 그림」의 판정과 풀어 낸 그림의 table_cell·차례",
+        f"{CONTRACT_SOURCE}에 없음. docparse outline.py의 규칙",
+    )
+
+
+def recompute_section_paths(elements: list[Element]) -> list[Element]:
+    """새 목록을 돌려주고 받은 요소는 고치지 않는다. 제목 자신도 경로에 든다(docengine 규칙, docparse 규칙은 미확인)."""
+    return [
+        dataclasses.replace(element, section_path=path)
+        for element, path in zip(elements, section_paths(elements), strict=True)
+    ]

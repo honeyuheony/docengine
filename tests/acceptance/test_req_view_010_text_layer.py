@@ -3,12 +3,13 @@
 글 층의 글자 묶음은 data-eid(요소 id)와 data-off(요소 글 안 시작 글자 번호)를 가지고, 쪽 출력에는 script·이벤트 속성·외부 URL이 없다.
 """
 
-import os
 import re
 import xml.etree.ElementTree as ET
 from functools import cache
 from html.parser import HTMLParser
-from pathlib import Path
+
+import pytest
+from external_inputs import corpus_root
 
 from docengine.engines.hwp import Conversion, convert
 from docengine.model import Kind, iter_all_elements
@@ -16,7 +17,9 @@ from docengine.view.html import page_html
 from docengine.view.svg import page_svg
 from docengine.view.text_layer import model_page_text, text_layer
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+pytestmark = pytest.mark.corpus
+
+CORPUS = corpus_root()
 TABLES = "oss/rhwp/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp"
 
 
@@ -84,7 +87,7 @@ def test_req_view_011_model_page_text_holds_every_drawn_paragraph_once() -> None
         for e in iter_all_elements(
             type(canonical.document)(canonical.document.body, (), canonical.document.notes, (), 0.0)
         )
-        if e.kind in (Kind.PARAGRAPH, Kind.CAPTION) and e.anchors
+        if e.kind in (Kind.PARAGRAPH, Kind.HEADING, Kind.CAPTION) and e.anchors
     )
     assert whole == expected
 

@@ -5,19 +5,18 @@
 """
 
 import io
-import os
 import zipfile
 from collections.abc import Iterable, Iterator
 from functools import cache
-from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 
 from docengine.engines.hwp import convert
 from docengine.engines.hwpx import HwpxNode, read_tree
 from docengine.model import Kind, iter_all_elements
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 PAIR_DIR = "_clones/hwpjs/legacy/rust/crates/hwp-core/tests/fixtures"
 #: 같은 이름의 .hwp·.hwpx가 함께 있는 쌍. password-12345는 암호 문서라 뺐다.
 PAIRS = (
@@ -59,10 +58,12 @@ def all_hwpx_rows(name: str) -> tuple[Row, ...]:
 
 
 @pytest.mark.parametrize("name", PAIRS)
+@pytest.mark.corpus
 def test_hwpx_pair_has_same_ids_kinds_and_text(name: str) -> None:
     assert all_hwpx_rows(name) == hwp5_rows(name)
 
 
+@pytest.mark.corpus
 def test_pairs_cover_tables_notes_furniture_and_shapes() -> None:
     kinds = {kind for name in PAIRS for _, kind, _ in hwp5_rows(name)}
 

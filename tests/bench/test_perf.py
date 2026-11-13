@@ -7,14 +7,15 @@ import os
 from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 
 from docengine import cli
 from docengine.bench import perf
 from docengine.bench.corpus import CorpusDocument
 from docengine.package import build_package, write_tar
 
-#: 이 기계의 H1 말뭉치. 다른 기계는 REA_HWP_CORPUS로 위치를 준다.
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+#: REA_HWP_CORPUS로 준 H1 말뭉치. 주지 않으면 corpus 표시가 있는 시험을 건너뛴다.
+CORPUS = corpus_root()
 #: 한 쪽짜리이고 그 쪽에 글자만 그려진 hwp5 문서(TH-56 표본).
 GLYPH_ONLY = "oss/rhwp/atop-equation-01.hwp"
 #: 글이 많은 hwp5 문서(TH-58 표본).
@@ -61,6 +62,7 @@ def test_tar_progress_reports_entries_only_after_their_bytes_arrive() -> None:
     assert progress.finished
 
 
+@pytest.mark.corpus
 def test_th52_passes_only_when_every_measured_part_is_within_limits() -> None:
     small = perf.Prepared(corpus_document(GLYPH_ONLY), 0, pages=3)
     fast = perf.th52_entry(item("TH-52"), [(small, perf.Exchange(seconds=2.0, first_page_seconds=1.0))])
@@ -88,12 +90,14 @@ def test_th57_divides_three_server_throughput_per_server() -> None:
     assert entry["status"] == "pass"
 
 
+@pytest.mark.corpus
 def test_th56_is_unmeasured_without_glyph_only_pages() -> None:
     entry = perf.th56_entry(item("TH-56"), [perf.Prepared(corpus_document(GLYPH_ONLY), 0)])
     assert entry["status"] == "unmeasured"
     assert entry["reason"]
 
 
+@pytest.mark.corpus
 def test_prepare_measures_glyph_only_page_size(tmp_path: Path) -> None:
     prepared = perf.prepare(corpus_document(GLYPH_ONLY), 0, tmp_path, seed=0)
     assert prepared.error is None
@@ -106,6 +110,7 @@ def test_prepare_measures_glyph_only_page_size(tmp_path: Path) -> None:
     assert entry["pages"] == 1
 
 
+@pytest.mark.corpus
 def test_prepare_finds_every_known_word_in_package_search(tmp_path: Path) -> None:
     prepared = perf.prepare(corpus_document(TEXT), 0, tmp_path, seed=0)
     found, known = prepared.words
@@ -122,6 +127,7 @@ def test_document_errors_are_recorded_not_raised(tmp_path: Path) -> None:
     assert prepared.package_dir is None
 
 
+@pytest.mark.corpus
 def test_package_page_bytes_match_built_package(tmp_path: Path) -> None:
     from docengine import api
 
@@ -137,6 +143,7 @@ def test_package_page_bytes_match_built_package(tmp_path: Path) -> None:
     assert perf.page_package_bytes(tmp_path, 1) == expected
 
 
+@pytest.mark.corpus
 def test_perf_command_writes_all_eight_thresholds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("REA_HWP_CORPUS", str(CORPUS))
     out = tmp_path / "perf"
@@ -165,6 +172,7 @@ def test_parse_only_rejects_unknown_thresholds() -> None:
         perf.parse_only("TH-57,TH-99")
 
 
+@pytest.mark.corpus
 def test_perf_only_measures_selected_thresholds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("REA_HWP_CORPUS", str(CORPUS))
     out = tmp_path / "perf"
@@ -180,6 +188,7 @@ def test_perf_only_measures_selected_thresholds(tmp_path: Path, monkeypatch: pyt
     assert all(document["server_seconds"] is None for document in built["documents"])
 
 
+@pytest.mark.corpus
 def test_perf_stage_failure_is_unmeasured_and_exit_code_nonzero(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -5,9 +5,11 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from docengine.engines.limits import LimitGuard
+from docengine.errors import ErrorCode, ParseError
 from docengine.model import (
     Border,
     Borders,
+    CellFormat,
     CellInfo,
     ColumnWidth,
     Element,
@@ -20,9 +22,15 @@ from docengine.model import (
     TableInfo,
     address,
 )
+from docengine.model.grid import grid_slots
 
 _NO_BORDER = Border("none", 0.0, "#000000")
 _NO_BORDERS = Borders(_NO_BORDER, _NO_BORDER, _NO_BORDER, _NO_BORDER)
+#: 오류 메시지에 넣는 시트 이름의 앞 글자 수.
+_NAME_IN_MESSAGE = 40
+#: 시트 이름은 칸·도형 요소마다 id 앞에 붙는다. OOXML·ODF 규격에는 길이 상한이 없고, Excel의 31자 제한은 실제 표본이 넘는다.
+#: 측정함(2026-11-13, 정상 시트 828장): 최댓값은 ods 145자(외부 연결 시트 이름), xlsx 34자(xssf-enum.xltx.xlsx)라 그 7배로 둔다.
+MAX_SHEET_NAME = 1024
 _MERGE_RANGE = re.compile(r"\$?([A-Za-z]{1,3})\$?([1-9][0-9]*)(?::\$?([A-Za-z]{1,3})\$?([1-9][0-9]*))?")
 
 
@@ -65,6 +73,36 @@ def sheet_element(name: str, hidden: bool, sheet: SheetData, guard: LimitGuard) 
         hidden=hidden,
         children=children,
     )
+
+
+def check_sheet_name(name: str) -> None:
+    if len(name) > MAX_SHEET_NAME:
+        raise ParseError(ErrorCode.LIMIT_EXCEEDED, f"시트 이름이 {len(name)}자로 상한 {MAX_SHEET_NAME}자를 넘었다")
+
+
+def copied_cell_text(value: str | float | bool | None, display: str, cell_format: CellFormat | None) -> int:
+    """칸 하나가 다른 칸과 함께 가리키는 글(반복 표기·공유 문자열의 값과 표시 글)의 글자 수."""
+    return len(display) + (len(value) if isinstance(value, str) else 0) + font_text(cell_format)
+
+
+def font_text(cell_format: CellFormat | None) -> int:
+    return len(cell_format.font_name or "") if cell_format is not None else 0
+
+
+def check_sheet_grid(name: str, sheet: SheetData, guard: LimitGuard) -> None:
+    """값 칸을 감싸는 범위와 병합이 만들 격자 자리를 값 칸 수와 비교한다. 칸 요소와 병합 집합을 만들기 전에 부른다."""
+    if not sheet.cells:
+        return
+    merges = [clipped for merge in sheet.merges if (clipped := _clipped_merge(merge, sheet)) is not None]
+    spans = (
+        (top - sheet.first_row, left - sheet.first_col, bottom - top + 1, right - left + 1)
+        for top, left, bottom, right in merges
+    )
+    rows, cols = sheet.last_row - sheet.first_row + 1, sheet.last_col - sheet.first_col + 1
+    what = f"시트 {name[:_NAME_IN_MESSAGE]}"
+    guard.grids.add(grid_slots(rows, cols, spans), len(sheet.cells), what)
+    # 범위의 자리마다 칸 요소가 생기고 그 id·source_address가 「시트 이름!칸 주소」다.
+    guard.grids.add_text(rows * cols * len(name), what)
 
 
 @dataclass(frozen=True)

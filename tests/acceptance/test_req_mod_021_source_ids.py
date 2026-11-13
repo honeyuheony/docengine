@@ -5,10 +5,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+from external_inputs import corpus_root
+
 from docengine.engines.hwp import convert
 from docengine.model import address, iter_all_elements
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+pytestmark = pytest.mark.corpus
+
+CORPUS = corpus_root()
 TABLES = "oss/rhwp/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp"
 PRINT_IDS = (
     "import sys; from pathlib import Path; from docengine.engines.hwp import convert; "

@@ -1,13 +1,16 @@
 """REQ-SRV-004: 문서 안 검색 색인은 공백·줄바꿈·전각 반각 차이를 정규화하고, 결과를 쪽 번호와 상자로 돌려준다."""
 
 import json
-import os
-from pathlib import Path
+
+import pytest
+from external_inputs import corpus_root
 
 from docengine.engines.hwp import convert
 from docengine.package import build_package, search_package
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+pytestmark = pytest.mark.corpus
+
+CORPUS = corpus_root()
 TABLES = "oss/rhwp/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp"
 
 

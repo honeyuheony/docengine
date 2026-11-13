@@ -1,1 +1,5 @@
-"""docparse.extractors.hwp 패키지 자리. 로거 이름만 계약에 있다."""
+"""docparse.extractors.hwp. agent-w 시험이 이 경로에서 HwpExtractor를 가져온다."""
+
+from docparse.extractors.hwp.extract import HwpExtractor
+
+__all__ = ["HwpExtractor"]

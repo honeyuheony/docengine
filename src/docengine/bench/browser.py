@@ -34,7 +34,12 @@ class Browser:
     def __enter__(self) -> Self:
         executable = Path(os.environ.get("DOCENGINE_CHROMIUM", DEFAULT_CHROMIUM))
         self._playwright = sync_playwright().start()
-        self._browser = self._playwright.chromium.launch(executable_path=str(executable))
+        try:
+            self._browser = self._playwright.chromium.launch(executable_path=str(executable))
+        except BaseException:
+            # 멈추지 않으면 playwright의 asyncio 루프가 실행 중으로 남아 다음 Sync API 호출이 실패한다.
+            self._playwright.stop()
+            raise
         return self
 
     def __exit__(

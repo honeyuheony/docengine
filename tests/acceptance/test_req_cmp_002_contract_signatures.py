@@ -14,17 +14,18 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+from external_inputs import corpus_root
 from test_req_cmp_001_contract_names import REPO_ROOT, run_check, write_fake_docparse
 
 import docparse
-from docengine.model.traverse import iter_all_elements
 
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 import check_compat
 
 EXTRACT_SCRIPT = REPO_ROOT / "tools" / "extract_docparse_contract.py"
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 SAMPLE = CORPUS / "public" / "kr_156489675_196610490.hwp"
 
 
@@ -125,6 +126,122 @@ def test_enum_members_are_compared(tmp_path: Path) -> None:
     assert 'docparse.document.ElementKind members: 기준 ["TABLE","PARAGRAPH"] / 실제 ["TABLE"]' in result.stdout
 
 
+def mismatch_lines(reference_body: tuple[str, str], compat_body: tuple[str, str], tmp_path: Path) -> list[str]:
+    """(모듈, 본문) 하나씩을 가짜 docparse 두 개에 심고 signatures를 돌려 결함 줄을 돌려준다.
+    모듈을 덮어써 사라진 다른 가짜 이름의 「기준에 없음」 줄은 결함이 아니라 검사불가라서 뺀다."""
+    reference_root = write_fake_docparse(tmp_path / "reference")
+    write_module(reference_root, *reference_body)
+    compat_root = write_fake_docparse(tmp_path / "compat")
+    write_module(compat_root, *compat_body)
+    reference = reference_from(reference_root, tmp_path / "reference.json")
+    result = run_check("signatures", "--reference-json", str(reference), pythonpath=compat_root)
+    assert result.returncode == check_compat.EXIT_DEFECT, result.stdout + result.stderr
+    lines = [line.strip() for line in result.stdout.splitlines()[1:]]
+    return [line for line in lines if not line.startswith("기준에 없음:")]
+
+
+def test_parameter_default_values_are_compared(tmp_path: Path) -> None:
+    body = "def render_text(document: object, *, width: int = {}) -> str:\n    return ''\n"
+
+    lines = mismatch_lines(("docparse.render", body.format(1200)), ("docparse.render", body.format(1000)), tmp_path)
+
+    assert lines == [
+        'docparse.render.render_text defaults: 기준 [["width",{"value":1200}]] / 실제 [["width",{"value":1000}]]'
+    ]
+
+
+def test_enum_member_values_are_compared(tmp_path: Path) -> None:
+    body = "import enum\nclass ElementKind(enum.Enum):\n    TABLE = {!r}\n"
+
+    lines = mismatch_lines(
+        ("docparse.document", body.format("table")), ("docparse.document", body.format("tbl")), tmp_path
+    )
+
+    assert lines == [
+        (
+            'docparse.document.ElementKind member_values: 기준 [["TABLE",{"value":"table"}]] '
+            '/ 실제 [["TABLE",{"value":"tbl"}]]'
+        )
+    ]
+
+
+def test_defining_module_is_compared(tmp_path: Path) -> None:
+    body = "def render_text(document: object) -> str:\n    return ''\n"
+    reexport = "from docparse.render.inner import render_text\n"
+    compat_root = write_fake_docparse(tmp_path / "compat")
+    (compat_root / "docparse" / "render" / "inner.py").write_text(body, encoding="utf-8")
+    reference_root = write_fake_docparse(tmp_path / "reference")
+    write_module(reference_root, "docparse.render", body)
+    write_module(compat_root, "docparse.render", reexport)
+
+    reference = reference_from(reference_root, tmp_path / "reference.json")
+    result = run_check("signatures", "--reference-json", str(reference), pythonpath=compat_root)
+
+    assert result.returncode == check_compat.EXIT_DEFECT, result.stdout + result.stderr
+    assert 'docparse.render.render_text defined_in: 기준 "docparse.render" / 실제 "docparse.render.inner"' in (
+        result.stdout
+    )
+
+
+def test_public_methods_are_compared(tmp_path: Path) -> None:
+    head = "class TableGrid:\n    def rows(self) -> int:\n        return 0\n"
+
+    lines = mismatch_lines(
+        ("docparse", head + "    def cols(self) -> int:\n        return 0\n"), ("docparse", head), tmp_path
+    )
+
+    assert len(lines) == 1 and lines[0].startswith("docparse.TableGrid methods: 기준 {")
+    assert '"cols"' in lines[0].split(" / ")[0] and '"cols"' not in lines[0].split(" / ")[1]
+
+
+def test_exception_bases_are_compared(tmp_path: Path) -> None:
+    reference_root = write_fake_docparse(tmp_path / "reference")
+    write_module(reference_root, "docparse.errors", "class DocumentParseError(ValueError):\n    pass\n")
+    compat_root = write_fake_docparse(tmp_path / "compat")
+    write_module(compat_root, "docparse.errors", "class DocumentParseError(Exception):\n    pass\n")
+
+    reference = reference_from(reference_root, tmp_path / "reference.json")
+    result = run_check("signatures", "--reference-json", str(reference), pythonpath=compat_root)
+
+    assert result.returncode == check_compat.EXIT_DEFECT, result.stdout + result.stderr
+    assert (
+        'docparse.errors.DocumentParseError bases: 기준 ["ValueError","Exception","BaseException","object"] '
+        '/ 실제 ["Exception","BaseException","object"]'
+    ) in result.stdout
+
+
+def test_exception_code_is_extracted_and_compared(tmp_path: Path) -> None:
+    head = "class DocumentParseError(ValueError):\n"
+    reference_root = write_fake_docparse(tmp_path / "reference")
+    write_module(reference_root, "docparse.errors", head + "    code = 'parse_error'\n")
+    compat_root = write_fake_docparse(tmp_path / "compat")
+    write_module(compat_root, "docparse.errors", head + "    pass\n")
+
+    reference = reference_from(reference_root, tmp_path / "reference.json")
+    result = run_check("signatures", "--reference-json", str(reference), pythonpath=compat_root)
+
+    described = json.loads(reference.read_text(encoding="utf-8"))["names"]["docparse.errors.DocumentParseError"]
+    assert described["code"] == {"value": "parse_error"}
+    assert result.returncode == check_compat.EXIT_DEFECT, result.stdout + result.stderr
+    assert (
+        'docparse.errors.DocumentParseError code: 기준 {"value":"parse_error"} / 실제 {"absent":true}' in result.stdout
+    )
+
+
+def test_reference_without_code_or_frozen_is_not_compared_on_them(tmp_path: Path) -> None:
+    # 회사에서 받은 첫 추출 JSON(형식 2)에는 code·frozen이 없다. 그 JSON으로도 결함 없이 비교되어야 한다.
+    root = write_fake_docparse(tmp_path / "reference")
+    write_module(root, "docparse.errors", "class DocumentParseError(ValueError):\n    code = 'parse_error'\n")
+    reference = json.loads(reference_from(root, tmp_path / "reference.json").read_text(encoding="utf-8"))
+    del reference["names"]["docparse.errors.DocumentParseError"]["code"]
+    compat_root = write_fake_docparse(tmp_path / "compat")
+    write_module(compat_root, "docparse.errors", "class DocumentParseError(ValueError):\n    code = 'other'\n")
+
+    result = run_check("signatures", "--reference-json", json.dumps(reference), pythonpath=compat_root)
+
+    assert result.returncode == check_compat.EXIT_OK, result.stdout + result.stderr
+
+
 def test_empty_reference_is_unchecked(tmp_path: Path) -> None:
     root = write_fake_docparse(tmp_path)
 
@@ -155,6 +272,7 @@ def test_extracted_contract_file_is_read_as_reference(tmp_path: Path) -> None:
     assert contract["loggers"] == {"docparse.extractors.hwp.extract": True}
 
 
+@pytest.mark.corpus
 def test_extracted_sample_shapes_carry_no_document_text(tmp_path: Path) -> None:
     assert SAMPLE.is_file(), f"표본 {SAMPLE}이 없다. REA_HWP_CORPUS에 rea-hwp 말뭉치 폴더를 준다."
     out = tmp_path / "contract.json"
@@ -163,10 +281,11 @@ def test_extracted_sample_shapes_carry_no_document_text(tmp_path: Path) -> None:
 
     sample = contract["sample"]
     assert sample["calls"]["build_document"]["call"] == "build_document(path)"
-    assert "chunk_id" in json.dumps(sample["shapes"]["chunk_document"])
+    assert "docparse.chunk.model.Chunk" in json.dumps(sample["shapes"]["chunk_document"])
     written = out.read_text(encoding="utf-8")
-    document = docparse.build_document(SAMPLE).canonical.document
-    texts = {e.text.strip() for e in iter_all_elements(document) if e.text and len(e.text.strip()) >= 6}
+    elements = docparse.build_document(SAMPLE).elements
+    cells = [cell.text for e in elements if e.table is not None for cell in e.table.cells]
+    texts = {text.strip() for text in [*(e.text for e in elements), *cells] if len(text.strip()) >= 6}
     assert len(texts) > 20
     assert [text for text in texts if text in written] == []
     assert str(SAMPLE.parent) not in written
@@ -296,7 +415,11 @@ def test_planted_text_paths_and_machine_values_never_reach_the_contract(tmp_path
     assert leaked(written, *planted) == []
     calls = contract["sample"]["calls"]
     assert all(calls[name]["call"] for name in ("source_kind_of", "build_document", "render_rea_page_html"))
-    assert calls["read_hwp_view"]["failed_before"] == [{"call": "read_hwp_view(path)", "error": "ValueError"}]
+    # 계약 시그니처 후보 (path, image_dir)를 먼저 부르고, 옛 후보 (path)는 뒤에 남겼다.
+    assert calls["read_hwp_view"]["failed_before"] == [
+        {"call": "read_hwp_view(path, image_dir)", "error": "TypeError"},
+        {"call": "read_hwp_view(path)", "error": "ValueError"},
+    ]
     parameters = {p["name"]: p for p in contract["names"]["docparse.build_document"]["signature"]["parameters"]}
     assert parameters["note"]["default"] == {"type": "str"}
     assert parameters["font_dirs"]["default"] == {"type": "tuple"}
@@ -377,3 +500,85 @@ def test_reference_without_names_is_unchecked() -> None:
     result = run_check("signatures", "--reference-json", '{"format": "docparse-contract-2", "names": []}')
 
     assert_unreadable_reference(result, "names")
+
+
+#: 회사 기계에서 뽑은 docparse 0.4.0 추출 JSON의 경로. 공개 저장소에 넣지 않으므로 환경 변수로만 받는다.
+COMPANY_CONTRACT = os.environ.get("DOCPARSE_CONTRACT_JSON")
+needs_company_contract = pytest.mark.skipif(
+    not COMPANY_CONTRACT, reason="DOCPARSE_CONTRACT_JSON에 회사에서 받은 추출 JSON 경로를 주면 돈다"
+)
+
+
+@needs_company_contract
+def test_compat_layer_matches_the_company_contract() -> None:
+    result = run_check("signatures", "--reference-json", str(COMPANY_CONTRACT))
+
+    assert result.returncode == check_compat.EXIT_OK, result.stdout + result.stderr
+    assert "결함 0, 검사불가 0" in result.stdout
+
+
+@needs_company_contract
+def test_constants_and_top_level_names_match_the_company_contract() -> None:
+    contract = json.loads(Path(str(COMPANY_CONTRACT)).read_text(encoding="utf-8"))
+
+    output_version = contract["constants"]["docparse.OUTPUT_VERSION"]["dict"]
+    assert docparse.OUTPUT_VERSION == {key: value["value"] for key, value in output_version.items()}
+    assert contract["constants"]["docparse.render_rea.REA_LAYOUT_FORMAT"] == {"value": 2}
+    assert sorted(docparse.__all__) == contract["module_all"]["docparse"]["names"]
+
+
+#: 호환 계층 표본(d01)과 회사 표본(법령 서식 한 건)의 출력 구조가 다를 수밖에 없는 위치와 이유. 이 밖의 차이는 실패다.
+KNOWN_SHAPE_DIFFERENCES = {
+    "docparse.document.Element.caption": "표본 문서 차이: d01 표에는 캡션이 있고 회사 표본에는 없었다",
+    "docparse.document.OkfDocument.metadata.<키 생략>": "표본 문서 차이: d01에는 머리말이 있고 회사 표본에는 없었다",
+    "docparse.assemble.TableGrid.tables.<키 생략>": "미완성: read_table_grid는 tables(표 서식)를 비워 둔다",
+}
+#: 제목 판정으로 d01에 제목이 생겨 값이 들어가는 위치. 회사 표본(법령 서식)은 제목이 0개다. 아래 제목 0개 문서 시험이 형이 같음을 본다.
+HEADING_POSITIONS = (
+    "docparse.chunk.model.Chunk.heading_text",
+    "docparse.chunk.model.Chunk.section_path[]",
+    "docparse.document.Element.level",
+    "docparse.document.Element.section_path[]",
+)
+KNOWN_SHAPE_DIFFERENCES |= {
+    position: "표본 문서 차이: 호환 계층 표본 d01에는 제목이 있고 회사 표본(법령 서식)에는 없었다"
+    for position in HEADING_POSITIONS
+}
+#: tables를 비워 두어 TableLook 아래 서식 형(TableLook·CellLook·Border·Run·ParagraphStyle)이 나오지 않는다.
+TABLE_LOOK_GAP = "docparse.layout."
+D01 = CORPUS / "oss" / "rhwp" / "143E433F503322BD33.hwp"
+#: 회사 표본과 같은 종류(법령 서식)이고 지금 제목 판정으로도 제목이 0개인 문서.
+NO_HEADINGS = CORPUS / "public" / "law_17649223.hwp"
+
+
+def shape_differences(sample: Path, tmp_path: Path) -> tuple[list[str], str]:
+    actual = tmp_path / "compat-sample.json"
+    run_extract(actual, "--sample", str(sample))
+    result = run_check("shapes", "--reference-json", str(COMPANY_CONTRACT), "--actual-json", str(actual))
+    lines = [line.strip() for line in result.stdout.splitlines()[1:] if not line.strip().startswith("비교하지")]
+    return lines, result.stdout
+
+
+@pytest.mark.corpus
+@needs_company_contract
+def test_sample_output_shapes_differ_from_the_company_sample_only_where_known(tmp_path: Path) -> None:
+    assert D01.is_file(), f"표본 {D01}이 없다. REA_HWP_CORPUS에 rea-hwp 말뭉치 폴더를 준다."
+    differences, stdout = shape_differences(D01, tmp_path)
+
+    unknown = [
+        line
+        for line in differences
+        if line.split(": ")[0] not in KNOWN_SHAPE_DIFFERENCES and not line.startswith(TABLE_LOOK_GAP)
+    ]
+    assert unknown == [], stdout
+
+
+@pytest.mark.corpus
+@needs_company_contract
+def test_heading_positions_match_the_company_sample_for_a_document_without_headings(tmp_path: Path) -> None:
+    assert NO_HEADINGS.is_file(), f"표본 {NO_HEADINGS}이 없다. REA_HWP_CORPUS에 rea-hwp 말뭉치 폴더를 준다."
+    assert [e for e in docparse.build_document(NO_HEADINGS).elements if e.kind == "heading"] == []
+
+    differences, stdout = shape_differences(NO_HEADINGS, tmp_path)
+
+    assert [line for line in differences if line.split(": ")[0] in HEADING_POSITIONS] == [], stdout

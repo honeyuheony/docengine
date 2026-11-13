@@ -9,12 +9,16 @@ import subprocess
 from functools import cache
 from pathlib import Path
 
+import pytest
+from external_inputs import corpus_root
+
+pytestmark = [pytest.mark.corpus, pytest.mark.viewer_npm]
 REPO = Path(__file__).resolve().parents[2]
 
 
 @cache
 def results() -> dict[str, bool]:
-    environment = os.environ | {"REA_HWP_CORPUS": os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus")}
+    environment = os.environ | {"REA_HWP_CORPUS": str(corpus_root())}
     completed = subprocess.run(
         ["npm", "--prefix", str(REPO / "viewer"), "run", "test:acceptance"],
         capture_output=True,

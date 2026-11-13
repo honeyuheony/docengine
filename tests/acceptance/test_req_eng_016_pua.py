@@ -1,13 +1,15 @@
 """REQ-ENG-016: 한컴 PUA 글자는 변환표로 표준 유니코드에 바꾸고, 표에 없는 글자는 그대로 두며 PUA_UNMAPPED 경고를 남긴다."""
 
-import os
-from pathlib import Path
+import pytest
+from external_inputs import corpus_root
 
 from docengine.engines.hwp import convert
 from docengine.errors import WarningCode
 from docengine.model import iter_all_elements
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+pytestmark = pytest.mark.corpus
+
+CORPUS = corpus_root()
 WITH_PUA = "oss/rhwp/KTX.hwp"
 WITHOUT_PUA = "oss/rhwp/143E433F503322BD33.hwp"
 

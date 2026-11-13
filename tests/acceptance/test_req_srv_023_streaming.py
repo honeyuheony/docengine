@@ -3,7 +3,6 @@
 import hashlib
 import io
 import json
-import os
 import socket
 import tarfile
 import threading
@@ -12,11 +11,11 @@ import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from http.client import HTTPResponse
-from pathlib import Path
 from typing import Any, Self
 
 import pytest
 import uvicorn
+from external_inputs import corpus_root
 from starlette.testclient import TestClient
 from test_req_eng_001_engine_interface import PDF_BYTES, blank_page, canonical_of
 
@@ -29,7 +28,7 @@ from docengine.package import build_package, decrypt_package, verify_package
 from docengine.server import ServerConfig, create_app
 from docengine.view.text_layer import page_spans
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 PICTURE = "oss/hwpjs/legacy__rust__crates__hwp-core__tests__fixtures__latex.hwp"
 MANY_PAGES = "oss/rhwp/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp"
 WAIT_SECONDS = 10.0
@@ -257,12 +256,14 @@ def test_req_srv_023_document_without_pages_keeps_package_order(monkeypatch: pyt
     verify_package(entries)
 
 
+@pytest.mark.corpus
 def test_req_srv_023_retained_result_gives_same_bytes_as_first_response() -> None:
     data = corpus_bytes(PICTURE)
     client = TestClient(create_app(ServerConfig(retention_seconds=60)))
     assert post_document(client, data) == post_document(client, data)
 
 
+@pytest.mark.corpus
 def test_req_srv_023_stream_files_match_build_package_on_real_document() -> None:
     data = corpus_bytes(MANY_PAGES)
     entries = members(post_document(TestClient(create_app(ServerConfig())), data))
@@ -283,6 +284,7 @@ def test_req_srv_023_stream_files_match_build_package_on_real_document() -> None
         assert json.loads(received[f"text/{page.page:04d}.json"])["spans"] == expected
 
 
+@pytest.mark.corpus
 def test_req_srv_023_encrypted_stream_keeps_order_and_plaintext_hashes() -> None:
     key = bytes(range(32))
     data = corpus_bytes(PICTURE)
@@ -292,6 +294,7 @@ def test_req_srv_023_encrypted_stream_keeps_order_and_plaintext_hashes() -> None
     verify_package(decrypt_package(entries, key))
 
 
+@pytest.mark.corpus
 def test_req_srv_023_engine_hands_over_page_pictures_before_the_page() -> None:
     stream = run(corpus_bytes(PICTURE), "a.hwp", EngineOptions())
     pictures = 0

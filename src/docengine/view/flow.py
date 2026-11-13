@@ -22,6 +22,7 @@ from docengine.model import (
     address,
     iter_all_elements,
 )
+from docengine.model.grid import GridBudget, grid_slots
 
 _STYLE = (
     "body{margin:16px;font:14px/1.6 sans-serif;color:#000;background:#fff}"
@@ -174,21 +175,29 @@ def _cell_style(cell: GridCell) -> str:
     return ";".join(parts)
 
 
-def _merged(sheet: Sheet, rows: int, cols: int) -> tuple[dict[tuple[int, int], tuple[int, int]], set[tuple[int, int]]]:
-    """병합을 그리는 격자(rows×cols) 안에서만 펼친다.
+def _merge_bounds(sheet: Sheet, rows: int, cols: int) -> list[tuple[int, int, int, int]]:
+    """격자(rows×cols) 안에서 시작하는 병합의 (위, 왼쪽, 아래, 오른쪽). 아래·오른쪽은 원래 범위 그대로다.
 
-    Sheet.merges는 원본 범위 그대로라서 A1:XFD1048576 같은 시트 전체 병합이 온다. 덮인 칸은 격자 안의 것만
-    모으고, rowspan·colspan은 원래 크기로 둔다. 격자 밖에서 시작하는 병합과 읽지 못하는 범위는
-    grid_model처럼 버린다.
+    Sheet.merges는 원본 범위 그대로라서 A1:XFD1048576 같은 시트 전체 병합이 온다. 격자 밖에서 시작하는 병합과
+    읽지 못하는 범위는 grid_model처럼 버린다.
     """
-    origins: dict[tuple[int, int], tuple[int, int]] = {}
-    covered: set[tuple[int, int]] = set()
+    bounds = []
     for merge in sheet.merges:
         first, _, last = merge.partition(":")
         start, end = _parsed_position(first), _parsed_position(last or first)
         if start is None or end is None or start[0] >= rows or start[1] >= cols:
             continue
-        (top, left), (bottom, right) = start, end
+        bounds.append((*start, *end))
+    return bounds
+
+
+def _merged(
+    bounds: list[tuple[int, int, int, int]], rows: int, cols: int
+) -> tuple[dict[tuple[int, int], tuple[int, int]], set[tuple[int, int]]]:
+    """덮인 칸은 격자 안의 것만 모으고, rowspan·colspan은 원래 크기로 둔다."""
+    origins: dict[tuple[int, int], tuple[int, int]] = {}
+    covered: set[tuple[int, int]] = set()
+    for top, left, bottom, right in bounds:
         origins[(top, left)] = (bottom - top + 1, right - left + 1)
         drawn_rows = range(top, min(bottom, rows - 1) + 1)
         drawn_cols = range(left, min(right, cols - 1) + 1)
@@ -196,7 +205,7 @@ def _merged(sheet: Sheet, rows: int, cols: int) -> tuple[dict[tuple[int, int], t
     return origins, covered
 
 
-def _sheet_table(canonical: Canonical, sheet: Sheet) -> str:
+def _sheet_table(canonical: Canonical, sheet: Sheet, budget: GridBudget) -> str:
     # 병합 칸의 위치 근거는 「A1:B1」처럼 범위이므로 첫 칸으로 찾는다.
     element_of = {
         e.grid_anchor.cells.split(":")[0]: e.id
@@ -207,7 +216,11 @@ def _sheet_table(canonical: Canonical, sheet: Sheet) -> str:
     heights = {height.row: height.height for height in sheet.row_heights}
     rows = max((r for r, _ in cells), default=-1) + 1
     cols = max((c for _, c in cells), default=-1) + 1
-    origins, covered = _merged(sheet, rows, cols)
+    bounds = _merge_bounds(sheet, rows, cols)
+    # 칸 위치와 병합 범위는 정본 JSON에서 올 수 있어, 그 크기대로 빈 칸과 덮인 칸 집합을 만들기 전에 막는다.
+    drawn = ((t, l, min(b, rows - 1) - t + 1, min(r, cols - 1) - l + 1) for t, l, b, r in bounds)
+    budget.add(grid_slots(rows, cols, drawn), len(cells), f"시트 {sheet.name[:40]}")
+    origins, covered = _merged(bounds, rows, cols)
     # ColumnWidth는 1부터 센 열 번호와 글자 폭 단위다. 쓰는 열까지만 내보낸다(「전체 열 너비」 저장이 16384개를 만든다).
     width_of = {width.col - 1: width.width for width in sheet.col_widths}
     widths = "".join(f'<col style="width:{width_of[col]}ch">' if col in width_of else "<col>" for col in range(cols))
@@ -217,6 +230,13 @@ def _sheet_table(canonical: Canonical, sheet: Sheet) -> str:
     frozen_widths = (width_of.get(c, _DEFAULT_COLUMN_CHARS) for c in range(min(sheet.frozen_cols, cols)))
     tops = list(accumulate(frozen_heights, initial=0))
     lefts = list(accumulate(frozen_widths, initial=0))
+    # 고정 행·열의 칸마다 class와 top·left style이 붙는다. 그 글자를 칸을 쓰기 전에 센다.
+    frozen_rows, frozen_cols = len(tops) - 1, len(lefts) - 1
+    frozen_cells = frozen_rows * cols + (rows - frozen_rows) * frozen_cols
+    offset_chars = cols * sum(len(f"top:{top}pt;") for top in tops[:-1]) + rows * sum(
+        len(f"left:{left}ch;") for left in lefts[:-1]
+    )
+    budget.add_text(frozen_cells * len(' class="frozen" style=""') + offset_chars, f"시트 {sheet.name[:40]}의 고정 칸")
     html = []
     for row in range(rows):
         tds = []
@@ -256,10 +276,11 @@ def sheet_html(canonical: Canonical, name: str) -> str:
     sheet = next((s for s in canonical.grids or () if s.name == name), None)
     if sheet is None:
         raise ParseError(ErrorCode.CORRUPT, f"시트 {name}가 없다")
-    return _document(_sheet_table(canonical, sheet))
+    return _document(_sheet_table(canonical, sheet, GridBudget()))
 
 
 def grid_html(canonical: Canonical) -> str:
     """시트마다 구획을 나눈 격자 보기."""
     hidden = {e.id for e in canonical.document.body if e.kind is Kind.SHEET and e.hidden}
-    return _document("".join(_sheet_table(canonical, s) for s in canonical.grids or () if s.name not in hidden))
+    budget = GridBudget()
+    return _document("".join(_sheet_table(canonical, s, budget) for s in canonical.grids or () if s.name not in hidden))

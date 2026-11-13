@@ -1,17 +1,18 @@
 """REQ-MOD-010·016: hwp5 문단의 목록 항목과 번호 체계. 공개 정답이 없어 한글 인쇄 PDF에 표지가 있는지로 판정한다."""
 
-import os
 import re
 from functools import cache
-from pathlib import Path
 
 import pymupdf
 import pytest
+from external_inputs import corpus_root
 
 from docengine.engines.hwp import convert
 from docengine.model import Canonical, Element, MarkerType, iter_all_elements
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+pytestmark = pytest.mark.corpus
+
+CORPUS = corpus_root()
 HEADS = "oss/rhwp/hwpctl_API_v2.4"
 BULLETS = "oss/pyhwp/tests__hwp5_tests__fixtures__lists"
 TYPED_LAW = "public/law_18543285"

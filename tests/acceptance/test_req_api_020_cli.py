@@ -2,15 +2,15 @@
 
 import io
 import json
-import os
 import tarfile
 from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 
 from docengine import cli
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 TEXT = CORPUS / "oss/rhwp/143E433F503322BD33.hwp"
 COMMANDS = ["parse", "md", "chunks", "render", "package", "locate", "find", "breakage-report", "bench", "serve"]
 
@@ -25,6 +25,7 @@ def parsed(tmp_path: Path) -> Path:
     return out
 
 
+@pytest.mark.corpus
 def test_req_api_020_parse_render_find_locate_package(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     canonical = parsed(tmp_path)
     assert json.loads(canonical.read_text(encoding="utf-8"))["metadata"]["format"] == "hwp5"
@@ -44,6 +45,7 @@ def test_req_api_020_parse_render_find_locate_package(tmp_path: Path, capsys: py
     assert names[0] == "head.json" and names[-1] == "complete.json"
 
 
+@pytest.mark.corpus
 def test_req_api_020_breakage_report_counts_signals_without_document_text(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -65,6 +67,7 @@ def test_req_api_021_usage_error_exits_2() -> None:
     assert info.value.code == 2
 
 
+@pytest.mark.corpus
 def test_req_api_021_processing_failure_exits_3_with_json_on_stderr(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -90,6 +93,7 @@ def test_req_api_020_serve_builds_the_server_app(monkeypatch: pytest.MonkeyPatch
     assert started == [("127.0.0.1", 8123)]
 
 
+@pytest.mark.corpus
 def test_req_api_020_package_with_key_is_encrypted(tmp_path: Path) -> None:
     package = tmp_path / "e.tar"
     assert cli.main(["package", str(TEXT), "-o", str(package), "--key", bytes(range(32)).hex()]) == 0

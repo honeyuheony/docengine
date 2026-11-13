@@ -12,6 +12,7 @@ from docengine.model import (
     Canonical,
     Element,
     FormatCode,
+    HeadingSource,
     Image,
     Kind,
     MarkerType,
@@ -19,11 +20,14 @@ from docengine.model import (
     iter_all_elements,
     iter_draw_items,
 )
+from docengine.model.grid import GridBudget, check_table_grids
 
 TableStyle = Literal["auto", "flatten"]
 DescribePicture = Callable[[Element], str]
 _FURNITURE_KINDS = frozenset({Kind.HEADER, Kind.FOOTER, Kind.PAGE_NUMBER, Kind.MASTER_PAGE})
 _MAX_HEADING_MARKS = 6
+#: 제목 줄 하나로 내는 제목 상자의 글 있는 줄 수 상한. hwp 엔진의 제목 상자 기준(engines.hwp.headings.MAX_BOX_PARAGRAPHS)과 같다.
+_MAX_TITLE_BOX_LINES = 3
 _IMAGE_EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/bmp": "bmp"}
 _IMAGE_EXTENSIONS |= {"image/svg+xml": "svg", "image/webp": "webp", "image/tiff": "tiff"}
 _INLINE_SPECIAL = re.compile(
@@ -67,6 +71,7 @@ class _Walk:
     picture_refs: dict[str, tuple[str, str]]
     note_numbers: dict[str, int]
     notes_of: dict[str, list[int]]
+    grids: GridBudget
     blocks: list[Block] = field(default_factory=list)
 
 
@@ -152,18 +157,21 @@ def _marked_text(walk: _Walk, element: Element) -> str:
     return f"{escape_inline(marker)} {body.lstrip()}"
 
 
-def _heading(walk: _Walk, element: Element) -> None:
-    text = _marked_text(walk, element)
+def _heading(walk: _Walk, element: Element, text: str | None = None, ids: Sequence[str] | None = None) -> None:
+    """text·ids를 주면 그 글과 요소들로 제목 줄 하나를 낸다(제목 상자)."""
+    text = _marked_text(walk, element) if text is None else text
     if not text.strip():
         return
+    ids = [element.id] if ids is None else ids
     level = element.heading.level if element.heading else 1
     marks = walk.heading_marks[level]
     plain = (element.text or "").strip()
     if marks > _MAX_HEADING_MARKS:
-        _add(walk, "paragraph", f"**{text}**", [element.id], heading_level=marks, heading_text=plain)
+        # 굵게 표시 안쪽 끝에 공백이 있으면 CommonMark가 굵게로 읽지 않고 `*`를 글자로 남긴다.
+        _add(walk, "paragraph", f"**{text.strip()}**", ids, heading_level=marks, heading_text=plain)
     else:
         rendered = f"{'#' * marks} {text.replace('  \n', ' ')}"
-        _add(walk, "heading", rendered, [element.id], heading_level=marks, heading_text=plain)
+        _add(walk, "heading", rendered, ids, heading_level=marks, heading_text=plain)
 
 
 def _paragraph(walk: _Walk, element: Element) -> None:
@@ -271,16 +279,22 @@ def _plain_grid(table: Element) -> list[list[str]] | None:
     return [[rows[row].get(col, "") for col in range(cols)] for row in sorted(rows)]
 
 
-def _flattened_grid(table: Element) -> list[list[str]]:
-    cells = table_cells(table)
+def _flattened_grid(table: Element, budget: GridBudget) -> list[list[str]]:
     rows = table.table.rows if table.table else 0
     cols = table.table.cols if table.table else 0
-    grid = [[""] * cols for _ in range(rows)]
-    for cell in cells:
+    texts = []
+    for cell in table_cells(table):
         assert cell.cell is not None
-        text = _gfm_cell(" ".join(_cell_blocks(cell)[0]))
-        for row in range(cell.cell.row, min(rows, cell.cell.row + cell.cell.row_span)):
-            for col in range(cell.cell.col, min(cols, cell.cell.col + cell.cell.col_span)):
+        info = cell.cell
+        drawn_rows = range(info.row, min(rows, info.row + info.row_span))
+        drawn_cols = range(info.col, min(cols, info.col + info.col_span))
+        texts.append((_gfm_cell(" ".join(_cell_blocks(cell)[0])), drawn_rows, drawn_cols))
+    # 병합 칸 글은 덮인 자리마다 들어가므로, 격자를 채우기 전에 「글 길이 × 덮인 자리 수」를 센다.
+    budget.add_text(sum(len(text) * len(r) * len(c) for text, r, c in texts), f"표 {table.id}")
+    grid = [[""] * cols for _ in range(rows)]
+    for text, drawn_rows, drawn_cols in texts:
+        for row in drawn_rows:
+            for col in drawn_cols:
                 grid[row][col] = text
     return grid
 
@@ -311,14 +325,36 @@ def _html_table(table: Element) -> str:
     return "<table>" + "".join(f"<tr>{''.join(rows[r])}</tr>" for r in sorted(rows)) + "</table>"
 
 
-def table_markdown(table: Element, style: TableStyle) -> str:
+def _table_markdown(table: Element, style: TableStyle, budget: GridBudget) -> str:
     if style == "flatten":
-        return _gfm_table(_flattened_grid(table))
+        return _gfm_table(_flattened_grid(table, budget))
     plain = _plain_grid(table)
     return _gfm_table(plain) if plain is not None else _html_table(table)
 
 
+def _title_box(table: Element) -> tuple[Element, list[Element]] | None:
+    """겉모양으로 고른 제목 하나와 짧은 표지·부제 줄만 든 배치용 상자(「붙임 1」|「제목」)면 그 제목과 글 있는 줄."""
+    children = [child for cell in table_cells(table) for child in cell.children]
+    if any(child.kind not in {Kind.PARAGRAPH, Kind.HEADING} or child.children for child in children):
+        return None
+    lines = [child for child in children if (child.text or "").strip()]
+    headings = [line for line in lines if line.kind is Kind.HEADING]
+    if len(headings) != 1 or len(lines) > _MAX_TITLE_BOX_LINES:
+        return None
+    heading = headings[0]
+    if heading.heading is None or heading.heading.source is HeadingSource.OUTLINE_LEVEL:
+        return None
+    return heading, lines
+
+
 def _table(walk: _Walk, element: Element) -> None:
+    if element.table is not None and element.table.layout_table and (boxed := _title_box(element)) is not None:
+        # 표지 칸을 따로 문단으로 내면 앞 절의 청크에 붙는다. 표지·제목을 제목 줄 하나로 낸다.
+        heading, lines = boxed
+        # 친 「-」 표지는 목록 표지라서 본문 글자가 아니다. _marked_text가 떼어 낸다.
+        shown = " ".join(_marked_text(walk, line).strip() for line in lines)
+        _heading(walk, heading, shown, [e.id for e in _descendants([element])])
+        return
     if element.table is not None and element.table.layout_table:
         # 배치용 표는 본문으로 쓴다(REQ-PAR-005).
         for cell in table_cells(element):
@@ -327,7 +363,7 @@ def _table(walk: _Walk, element: Element) -> None:
             _walk_children(walk, cell)
         return
     ids = [e.id for e in _descendants([element])]
-    rendered = table_markdown(element, walk.options.table_style)
+    rendered = _table_markdown(element, walk.options.table_style, walk.grids)
     _add(walk, "table", rendered, ids, table=element)
 
 
@@ -487,8 +523,11 @@ def _note_numbers(canonical: Canonical) -> tuple[dict[str, int], dict[str, list[
 def blocks_of(canonical: Canonical, options: Options | None = None) -> list[Block]:
     """본문 블록. 머리말·꼬리말·메모·숨은 글은 옵션대로 넣고 빼며, 각주 정의는 본문 뒤에 둔다."""
     options = options or Options()
+    # 정본 JSON을 직접 받는 길(/v1/render, from_json)은 엔진의 격자 검사를 거치지 않는다.
+    grids = GridBudget()
+    check_table_grids(canonical.document, grids)
     numbers, of_paragraph, notes = _note_numbers(canonical)
-    walk = _Walk(canonical, options, _heading_marks(canonical), _picture_refs(canonical), numbers, of_paragraph)
+    walk = _Walk(canonical, options, _heading_marks(canonical), _picture_refs(canonical), numbers, of_paragraph, grids)
     document = canonical.document
     if options.forms == "kv" and document.key_values:
         for pair in document.key_values:

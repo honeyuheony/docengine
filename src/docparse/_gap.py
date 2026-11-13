@@ -1,11 +1,12 @@
-"""docparse 0.4.0 계약을 확인하지 못해 호환 계층이 동작을 정하지 않은 이름이 내는 오류. 이름별 대응: docs/compat/mapping.md"""
+"""docparse 0.4.0의 동작을 확인하지 못해 호환 계층이 결과를 내지 않는 이름이 내는 오류. 이름별 대응: docs/compat/mapping.md
+agent-w는 일부 호출을 넓은 except Exception으로 받으므로, 오류를 내기 전에 로거에 WARNING을 남긴다."""
 
-from collections.abc import Callable
-from enum import EnumType
-from typing import NoReturn
+import logging
 
-#: 확정에 필요한 자료의 공통 앞부분. 이름마다 볼 docparse·agent-w 파일을 뒤에 붙인다.
-CONTRACT_SOURCE = "회사 기계에서 tools/extract_docparse_contract.py로 뽑은 계약 JSON"
+#: 확정에 필요한 자료의 공통 앞부분. 이름마다 볼 docparse·agent-w 자료를 뒤에 붙인다.
+CONTRACT_SOURCE = "회사 기계에서 tools/extract_docparse_contract.py --sample로 뽑은 출력 구조"
+#: agent-w가 추출 경고 수를 세는 로거다. 미완성 호출도 그 수에 들어가게 같은 로거에 남긴다.
+GAP_LOGGER = logging.getLogger("docparse.extractors.hwp.extract")
 
 
 class CompatGapError(NotImplementedError):
@@ -23,17 +24,11 @@ class CompatGapError(NotImplementedError):
         return type(self), (self.contract_name, self.unknown, self.needed)
 
 
-class CompatGapAttributeError(CompatGapError, AttributeError):
-    """없는 속성을 읽을 때 낸다. AttributeError이므로 hasattr는 False, getattr 기본값은 그대로 돌아온다."""
-
-
-def unconfirmed_function(name: str, unknown: str, needed: str) -> Callable[..., NoReturn]:
-    def call(*args: object, **kwargs: object) -> NoReturn:
-        raise CompatGapError(name, unknown, needed)
-
-    call.__name__ = call.__qualname__ = name.rpartition(".")[2]
-    call.__doc__ = f"docparse 0.4.0 계약 미확인. 확인하지 못한 것: {unknown}"
-    return call
+def logged_gap(name: str, unknown: str, needed: str) -> CompatGapError:
+    """미완성 호출을 로거에 남기고 낼 오류를 돌려준다."""
+    error = CompatGapError(name, unknown, needed)
+    GAP_LOGGER.warning("docparse 호환 계층의 미완성 호출: %s(확인하지 못한 것: %s)", name, unknown)
+    return error
 
 
 class UnconfirmedClass:
@@ -44,19 +39,4 @@ class UnconfirmedClass:
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         cls = type(self)
-        raise CompatGapError(f"{cls.__module__}.{cls.__qualname__}", cls._unknown, cls._needed)
-
-
-class UnconfirmedEnumType(EnumType):
-    """구성원을 모르는 enum. 구성원을 읽거나 값으로 찾으면 CompatGapError를 낸다."""
-
-    _unknown = "구성원 이름과 값"
-    _needed = CONTRACT_SOURCE
-
-    def __getattr__(cls, name: str) -> NoReturn:
-        if name.startswith("_"):
-            raise AttributeError(name)
-        raise CompatGapAttributeError(f"{cls.__module__}.{cls.__qualname__}.{name}", cls._unknown, cls._needed)
-
-    def __call__(cls, *args: object, **kwargs: object) -> NoReturn:
-        raise CompatGapError(f"{cls.__module__}.{cls.__qualname__}", cls._unknown, cls._needed)
+        raise logged_gap(f"{cls.__module__}.{cls.__qualname__}", cls._unknown, cls._needed)

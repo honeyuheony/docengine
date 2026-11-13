@@ -1,7 +1,7 @@
 """REQ-VIEW-030: 정답 자료 없이 쪽마다 깨짐 신호(글 손실률, 글자 상자 겹침률, 쪽 밖 넘침 수, 그림 누락 수, 실패)를 계산해 정본에 기록한다."""
 
-import os
-from pathlib import Path
+import pytest
+from external_inputs import corpus_root
 
 from docengine.engines.hwp import convert
 from docengine.model import (
@@ -26,7 +26,7 @@ from docengine.model import (
 )
 from docengine.view.breakage import page_signals
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 TABLES = "oss/rhwp/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp"
 
 
@@ -99,6 +99,7 @@ def test_req_view_030_missing_images_are_counted_per_page() -> None:
     assert page_signals(doc, {1: 2})[0].missing_image_count == 2
 
 
+@pytest.mark.corpus
 def test_req_view_030_hwp_engine_records_signals_for_every_page() -> None:
     path = CORPUS / TABLES
     assert path.is_file(), f"H1 표본 {path}이 없다. REA_HWP_CORPUS에 rea-hwp 말뭉치 폴더를 준다."

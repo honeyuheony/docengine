@@ -1,18 +1,18 @@
 """REQ-API-001~004, REQ-NFR-020: 공개 함수 17개, parse의 입력과 오류, 타입 힌트, 예제가 돌아가는 API 문서, 결정성."""
 
 import inspect
-import os
 import re
 import typing
 from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 
 from docengine import api
 from docengine.errors import ErrorCode, ParseError
 from docengine.model import Canonical, FormatCode
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 TEXT = CORPUS / "oss/rhwp/143E433F503322BD33.hwp"
 REPO = Path(__file__).resolve().parents[2]
 PUBLIC = [
@@ -32,6 +32,7 @@ def test_req_api_001_seventeen_public_functions() -> None:
     assert all(callable(getattr(api, name)) for name in PUBLIC)
 
 
+@pytest.mark.corpus
 def test_req_api_002_parse_takes_path_or_bytes_and_returns_canonical() -> None:
     assert TEXT.is_file(), f"H1 표본 {TEXT}이 없다. REA_HWP_CORPUS에 rea-hwp 말뭉치 폴더를 준다."
     from_path = api.parse(TEXT)
@@ -46,6 +47,7 @@ def test_req_api_002_parse_failure_is_parse_error_with_code() -> None:
     assert info.value.code is ErrorCode.UNSUPPORTED_FORMAT
 
 
+@pytest.mark.corpus
 def test_req_api_002_parse_fills_picture_bytes_for_package() -> None:
     images: dict[str, tuple[bytes, str]] = {}
     picture = CORPUS / "oss/hwpjs/legacy__rust__crates__hwp-core__tests__fixtures__latex.hwp"
@@ -63,6 +65,7 @@ def test_req_api_003_every_public_function_is_fully_annotated_and_package_is_typ
     assert (REPO / "src" / "docengine" / "py.typed").is_file()
 
 
+@pytest.mark.corpus
 def test_req_api_004_examples_in_api_docs_run() -> None:
     text = (REPO / "docs" / "api" / "README.md").read_text(encoding="utf-8")
     examples = re.findall(r"```python\n(.*?)```", text, re.DOTALL)
@@ -72,6 +75,7 @@ def test_req_api_004_examples_in_api_docs_run() -> None:
         exec(compile(example, "docs/api/README.md", "exec"), namespace)  # noqa: S102 - 저장소 문서의 예제를 실행해 확인한다
 
 
+@pytest.mark.corpus
 def test_req_api_001_unbuilt_outputs_say_missing_component() -> None:
     canonical = api.parse(TEXT)
     with pytest.raises(ParseError) as info:
@@ -79,6 +83,7 @@ def test_req_api_001_unbuilt_outputs_say_missing_component() -> None:
     assert info.value.code is ErrorCode.MISSING_COMPONENT
 
 
+@pytest.mark.corpus
 def test_req_api_001_needs_reprocess_compares_versions() -> None:
     canonical = api.parse(TEXT)
     assert api.needs_reprocess(canonical) is False
@@ -88,6 +93,7 @@ def test_req_api_001_needs_reprocess_compares_versions() -> None:
     assert api.needs_reprocess(old) is True
 
 
+@pytest.mark.corpus
 def test_req_nfr_020_same_input_gives_identical_canonical_and_package_bytes() -> None:
     import io
 

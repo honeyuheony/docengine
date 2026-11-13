@@ -7,7 +7,7 @@ from dataclasses import replace
 
 from docengine.engines.base import Engine, EngineContext, EngineOptions
 from docengine.engines.flow_document import flow_canonical, flow_element
-from docengine.engines.grid_model import grid_sheet, sheet_element
+from docengine.engines.grid_model import check_sheet_name, grid_sheet, sheet_element
 from docengine.engines.odf.blocks import FORMAT_NAME, INLINE_NODES, SHAPE_NODES, BlockReader, plain_text
 from docengine.engines.odf.sheet import read_sheet, shapes_in_table
 from docengine.engines.odf.styles import Styles, length_points
@@ -315,10 +315,11 @@ def _read_spreadsheet(
     seen: set[str] = set()
     for position, table in enumerate(spreadsheet.children_named("table")):
         name = table.get("name") or f"Sheet{position + 1}"
+        check_sheet_name(name)
         while name in seen:
             name = f"{name}_{position}"
         seen.add(name)
-        sheet = read_sheet(table, styles, ctx.guard)
+        sheet = read_sheet(name, table, styles, ctx.guard)
         sheet.frozen_rows, sheet.frozen_cols = frozen.get(name, (0, 0))
         hidden = styles.property_of("table", table.get("style-name"), "table-properties", "display") == _HIDDEN_DISPLAY
         grids.append(grid_sheet(name, sheet))

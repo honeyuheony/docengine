@@ -296,7 +296,10 @@ class _DocumentBuilder:
         self, table_address: str, taken: set[tuple[int, int]], row_count: int, col_count: int
     ) -> list[Element]:
         """병합이 차지하지 않은 빈 자리를 채워 격자 불변식을 지킨다. 주소는 격자 위치로 정한다."""
-        self._count_grid_slots(row_count * col_count - len(taken))
+        empty = row_count * col_count - len(taken)
+        self._count_grid_slots(empty)
+        # 채움 칸 id는 표 주소(조상 태그 이름의 사슬)로 시작하므로, 빈 자리마다 그 주소가 복제된다.
+        self._guard.grids.add_text(empty * len(table_address), "html 표의 채움 칸")
         fillers: list[Element] = []
         for row in range(row_count):
             for col in range(col_count):

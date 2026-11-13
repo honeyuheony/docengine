@@ -3,6 +3,8 @@
 from collections import Counter
 from collections.abc import Iterable, Iterator
 
+from docengine.errors import ParseError
+from docengine.model.grid import GridBudget, grid_slots
 from docengine.model.types import (
     DECORATION,
     Canonical,
@@ -47,6 +49,12 @@ def table_grid_problems(table: Element) -> list[str]:
     if table.table is None:
         return [f"{table.id}: 표 정보(table)가 없다"]
     rows, cols = table.table.rows, table.table.cols
+    cells = [child.cell for child in table.children if child.cell is not None]
+    spans = ((cell.row, cell.col, cell.row_span, cell.col_span) for cell in cells)
+    try:
+        GridBudget().add(grid_slots(rows, cols, spans), len(cells), f"표 {table.id}")
+    except ParseError as error:
+        return [f"{table.id}: {error.message}"]
     cover: Counter[tuple[int, int]] = Counter()
     problems: list[str] = []
     for child in table.children:

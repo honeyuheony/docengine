@@ -1,12 +1,11 @@
 """REQ-MOD-003: 문서 모델과 쪽 모델은 형식 엔진의 한 번 호출에서 함께 만들고 원본을 한 번만 연다."""
 
 import io
-import os
-from pathlib import Path
 from typing import Any
 
 import pypdfium2
 import pytest
+from external_inputs import corpus_root
 from PIL import Image as PilImage
 
 from docengine.engines import DEFAULT_LIMITS, Detection, EngineContext, LimitGuard
@@ -18,7 +17,7 @@ from docengine.engines.pdf import engine as pdf_engine
 from docengine.engines.pdf.engine import convert as convert_pdf
 from docengine.model import FormatCode, Page, iter_all_elements
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 HWP = CORPUS / "oss/rhwp/143E433F503322BD33.hwp"
 PDF = CORPUS / "ref2022/oss/rhwp/143E433F503322BD33.pdf"
 
@@ -31,6 +30,7 @@ def counting(original: Any, opened: list[int]) -> Any:
     return wrapper
 
 
+@pytest.mark.corpus
 def test_req_mod_003_hwp5_opens_the_source_once(monkeypatch: pytest.MonkeyPatch) -> None:
     opened: list[int] = []
     monkeypatch.setattr(hwp_engine.HwpDocument, "open", counting(hwp_engine.HwpDocument.open, opened))
@@ -40,6 +40,7 @@ def test_req_mod_003_hwp5_opens_the_source_once(monkeypatch: pytest.MonkeyPatch)
     assert any(e.text for e in iter_all_elements(canonical.document))
 
 
+@pytest.mark.corpus
 def test_req_mod_003_pdf_opens_the_source_once(monkeypatch: pytest.MonkeyPatch) -> None:
     opened: list[int] = []
     monkeypatch.setattr(pdf_engine.pypdfium2, "PdfDocument", counting(pypdfium2.PdfDocument, opened))

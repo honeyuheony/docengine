@@ -48,10 +48,12 @@ def signatures() -> dict[str, list[list[str]]]:
     return parsed
 
 
+@pytest.mark.viewer_npm
 def test_req_link_007_public_functions_are_the_known_set(signatures: dict[str, list[list[str]]]) -> None:
     assert set(signatures) == {"highlight", "paintBoxes", "clearMarks", "selectionRanges"}
 
 
+@pytest.mark.viewer_npm
 def test_req_link_007_inputs_are_element_id_letter_range_and_table_boxes(
     signatures: dict[str, list[list[str]]],
 ) -> None:

@@ -1,9 +1,9 @@
 import csv
 import json
-import os
 from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 
 from docengine import cli
 from docengine.bench.pipeline import run_bench
@@ -34,17 +34,8 @@ def test_bench_command_rejects_unknown_corpus_name(tmp_path: Path) -> None:
     assert code == 2
 
 
-def corpus_root() -> Path:
-    root = os.environ.get("REA_HWP_CORPUS")
-    if not root:
-        reason = "REA_HWP_CORPUS가 없어 실제 H1 문서 채점을 건너뛴다"
-        print(reason)
-        pytest.skip(reason)
-    return Path(root)
-
-
+@pytest.mark.corpus
 def test_h1_first_document_scored_end_to_end_with_rea_hwp(tmp_path: Path) -> None:
-    corpus_root()
     out = tmp_path / "h1"
     code = cli.main(
         ["bench", "--corpus", "h1", "--engine", "rea-hwp", "--out", str(out), "--limit", "1", "--check-th", "TH-10"]
@@ -62,6 +53,7 @@ def test_h1_first_document_scored_end_to_end_with_rea_hwp(tmp_path: Path) -> Non
     assert (out / "report.html").read_text(encoding="utf-8").count("<tr><td>TH-") == 54
 
 
+@pytest.mark.corpus
 def test_h1_text_document_scores_high_ink_f1_and_origin_match(tmp_path: Path) -> None:
     root = corpus_root()
     manifest = Path(__file__).resolve().parents[2] / "corpus" / "manifest" / "h1.csv"

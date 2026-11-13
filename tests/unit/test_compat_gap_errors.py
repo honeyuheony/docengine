@@ -6,7 +6,7 @@ import pickle
 
 import pytest
 
-from docparse._gap import CompatGapAttributeError, CompatGapError
+from docparse._gap import CompatGapError
 
 GAP_ARGUMENTS = ("docparse.Example.field", "필드 형", "계약 JSON")
 
@@ -23,28 +23,28 @@ def same_gap(restored: BaseException, original: CompatGapError) -> bool:
     )
 
 
-@pytest.mark.parametrize("error_type", [CompatGapError, CompatGapAttributeError])
+@pytest.mark.parametrize("error_type", [CompatGapError])
 def test_gap_error_survives_pickle_round_trip(error_type: type[CompatGapError]) -> None:
     original = error_type(*GAP_ARGUMENTS)
 
     assert same_gap(pickle.loads(pickle.dumps(original)), original)
 
 
-@pytest.mark.parametrize("error_type", [CompatGapError, CompatGapAttributeError])
+@pytest.mark.parametrize("error_type", [CompatGapError])
 def test_gap_error_survives_copy(error_type: type[CompatGapError]) -> None:
     original = error_type(*GAP_ARGUMENTS)
 
     assert same_gap(copy.copy(original), original)
 
 
-@pytest.mark.parametrize("error_type", [CompatGapError, CompatGapAttributeError])
+@pytest.mark.parametrize("error_type", [CompatGapError])
 def test_gap_error_survives_deepcopy(error_type: type[CompatGapError]) -> None:
     original = error_type(*GAP_ARGUMENTS)
 
     assert same_gap(copy.deepcopy(original), original)
 
 
-@pytest.mark.parametrize("error_type", [CompatGapError, CompatGapAttributeError])
+@pytest.mark.parametrize("error_type", [CompatGapError])
 def test_gap_error_raised_in_spawn_worker_reaches_parent(error_type: type[CompatGapError]) -> None:
     with multiprocessing.get_context("spawn").Pool(1) as pool:
         pending = pool.apply_async(raise_gap, (error_type,))

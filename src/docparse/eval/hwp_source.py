@@ -1,12 +1,21 @@
-"""docparse.eval.hwp_source. agent-w가 import하는 hwp 원본 평가 함수이며 대응하는 docengine 기능을 정하지 못했다."""
+"""docparse.eval.hwp_source. 시그니처는 계약 JSON 그대로이고, 값을 세는 규칙을 몰라 부르면 오류를 낸다."""
 
-from docparse._gap import CONTRACT_SOURCE, unconfirmed_function
+from docparse._gap import CONTRACT_SOURCE, logged_gap
+from docparse.eval.grade import GradeSignals
+from docparse.eval.tables import TableShape
 
-_NEEDED = f"{CONTRACT_SOURCE}, docparse eval/hwp_source.py와 agent-w에서 이 이름을 부르는 곳"
 
-read_grade_signals = unconfirmed_function(
-    "docparse.eval.hwp_source.read_grade_signals", "시그니처, 반환 형, 「grade signal」의 정의", _NEEDED
-)
-read_table_shapes = unconfirmed_function(
-    "docparse.eval.hwp_source.read_table_shapes", "시그니처, 반환 형, 표 모양 값의 구성", _NEEDED
-)
+def read_grade_signals(path) -> GradeSignals:  # type: ignore[no-untyped-def]  # 계약의 path에는 형 주석이 없다
+    raise logged_gap(
+        "docparse.eval.hwp_source.read_grade_signals",
+        "수식·중첩 표·글상자를 세는 범위(머리말·각주·표 칸 안을 넣는지)",
+        f"{CONTRACT_SOURCE}의 read_grade_signals 값과 docparse eval 규칙",
+    )
+
+
+def read_table_shapes(path) -> list[TableShape]:  # type: ignore[no-untyped-def]  # 계약의 path에는 형 주석이 없다
+    raise logged_gap(
+        "docparse.eval.hwp_source.read_table_shapes",
+        "merged_cells를 세는 방법과 readable의 판정 규칙",
+        f"{CONTRACT_SOURCE}의 read_table_shapes 값과 docparse eval 규칙",
+    )

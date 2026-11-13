@@ -8,11 +8,14 @@ import subprocess
 from functools import cache
 from pathlib import Path
 
+import pytest
+from external_inputs import corpus_root
+
 from docengine.engines.hwp import convert
 from docengine.model import Canonical, Element, GlyphRun, Kind, iter_all_elements, iter_draw_items
 from docengine.view.svg import page_svg
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 #: viewer 의존성에 KaTeX가 없어(새 의존성 금지) 같은 기계의 배포본을 쓴다. 다른 기계는 DOCENGINE_KATEX를 준다.
 KATEX = Path(os.environ.get("DOCENGINE_KATEX", Path.home() / ".bun/install/cache/katex@0.16.47@@@1/dist/katex.min.js"))
 SAMPLE = "oss/rhwp/3-09월_교육_통합_2022.hwp"
@@ -39,8 +42,10 @@ def formulas() -> list[Element]:
 
 def katex_failures(items: list[str]) -> list[list[str]]:
     node = shutil.which("node")
-    assert node, "node가 없다."
-    assert KATEX.is_file(), f"KaTeX 배포본 {KATEX}이 없다. DOCENGINE_KATEX에 katex.min.js 경로를 준다."
+    if not node:
+        pytest.skip("node가 없다.")
+    if not KATEX.is_file():
+        pytest.skip(f"KaTeX 배포본 {KATEX}이 없다. DOCENGINE_KATEX에 katex.min.js 경로를 준다.")
     done = subprocess.run(
         [node, "-e", CHECK, str(KATEX)],
         input=json.dumps(items),
@@ -53,12 +58,14 @@ def katex_failures(items: list[str]) -> list[list[str]]:
     return failures
 
 
+@pytest.mark.corpus
 def test_req_eng_017_every_formula_has_latex_beside_its_script() -> None:
     found = formulas()
     assert found
     assert [e.id for e in found if not e.latex or not e.text] == []
 
 
+@pytest.mark.corpus
 def test_req_eng_017_katex_draws_every_formula_without_error() -> None:
     assert katex_failures(sorted({e.latex or "" for e in formulas()})) == []
 
@@ -67,6 +74,7 @@ def test_req_eng_017_check_catches_latex_katex_cannot_draw() -> None:
     assert len(katex_failures([r"\frac{1}{2}", r"\begin{cases}"])) == 1
 
 
+@pytest.mark.corpus
 def test_req_eng_017_page_view_draws_formula_with_public_math_fonts_only() -> None:
     page = next(p for p in canonical().pages or () if any(isinstance(i, GlyphRun) for i in iter_draw_items(p.items)))
     ids = {e.id for e in formulas()}
@@ -81,6 +89,7 @@ def test_req_eng_017_page_view_draws_formula_with_public_math_fonts_only() -> No
     assert hancom <= {family for family, _ in faces}
 
 
+@pytest.mark.corpus
 def test_req_eng_017_formula_glyphs_are_unicode_not_hancom_private_use() -> None:
     ids = {e.id for e in formulas()}
     private = {

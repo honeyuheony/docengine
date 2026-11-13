@@ -8,6 +8,7 @@ from types import MappingProxyType
 
 from docengine.errors import ErrorCode, ParseError
 from docengine.model import FormatCode
+from docengine.model.grid import GridBudget
 
 _ZIP_CHUNK = 1 << 16
 
@@ -50,9 +51,16 @@ _ODT_ODP = replace(_DEFAULT, max_records=2_500_000)
 #: 측정 값은 docs/night7/m3.md에 있다. 글 칸 하나가 기록 5 안팎이고, xlsx와 달리 부품을 트리로 읽어 메모리를 더 쓴다. 50만 칸은 2,414MiB로 TH-61을 넘었다.
 _ODS = replace(_DEFAULT, max_records=1_400_000)
 
+#: 측정함(2026-11-12, 최소 문단만 있는 합성 hwpx): 문단 하나가 기록 7이고 70만 문단(기록 490만)에서 호출자 최대 RSS 1,618MiB, 엔진 794MiB다.
+#: 실제 hwpx 616건(hwpjs 시험 자료, rhwp 표본)의 최대 기록 수는 247,196이다. 측정 기록은 docs/mission/review-fixes.md에 있다.
+#: 실제 hwpx 617건의 풀린 XML 바이트(구역·머리말 XML의 합)는 중앙값 106,070, 최댓값 11,495,279라 바이트 상한은 최댓값의 약 4.4배다.
+#: 두 상한은 요소 id에 복사되는 긴 구역 번호·칸 주소와 표의 rowCnt·colCnt를 세지 않아, 상한 아래에서 메모리를 3GiB 가까이 쓰는
+#: 입력이 있다(측정함, 2026-11-13: 12KB 파일 호출자 2,909MiB). 그래서 HwpxEngine은 등록하지 않았고 이 상한은 그 읽기 코드에만 걸린다.
+_HWPX = replace(_DEFAULT, max_expanded_bytes=48 << 20, max_records=4_900_000)
+
 _OWN_LIMITS = {
     FormatCode.CSV: _CSV, FormatCode.XLSX: _XLSX, FormatCode.HTML: _HTML, FormatCode.DOCX: _DOCX, FormatCode.PPTX: _PPTX,
-    FormatCode.ODT: _ODT_ODP, FormatCode.ODP: _ODT_ODP, FormatCode.ODS: _ODS,
+    FormatCode.ODT: _ODT_ODP, FormatCode.ODP: _ODT_ODP, FormatCode.ODS: _ODS, FormatCode.HWPX: _HWPX,
 }  # fmt: skip
 #: 형식 코드별 상한. csv·xlsx·html·docx·pptx·ODF는 칸·요소·기록 수가 메모리를 먼저 넘겨 따로 둔다.
 DEFAULT_LIMITS: Mapping[FormatCode, Limits] = MappingProxyType(
@@ -60,6 +68,20 @@ DEFAULT_LIMITS: Mapping[FormatCode, Limits] = MappingProxyType(
 )
 
 
+#: 표 격자 기준(docengine.model.grid). 파일에 적힌 행·열 수와 병합 크기를 믿지 않고, 격자 자리 수를 실제 칸 수와 비교한다.
+#: 표 하나는 「자리 수 ≤ GRID_SLOTS_PER_CELL(16) × 칸 수 + GRID_SLOTS_SLACK(65,536)」, 문서 하나는 「자리 수 합 ≤ MAX_GRID_SLOTS(400만)」를 지킨다.
+#: 측정함(2026-11-13, 2606753, 정상 문서 1,314건의 표 8,321개와 시트 828장): 자리 ÷ 칸 최댓값은 hwp5 11.1, docx 11.8이다.
+#: 시트는 값 칸 수로 세며 65,536자리를 넘는 시트에 필요한 배수가 최대 6.4(65016.xlsx)라 16배는 2.5배 여유다.
+#: 여유 65,536자리(UINT16 상한)는 작은 표·시트를 배수와 상관없이 받는다. 문서 자리 합 최댓값은 379,130(65016.xlsx)이다.
+#: 문서 상한 400만은 그 10배다. 400만 자리 근처의 최대 RSS는 칸 요소를 자리마다 만들지 않는 hwp 표와 정본 JSON에서만 측정했다(215MiB 이하).
+#: 채움 칸을 자리마다 만드는 엔진(docx·odt·pptx·md)은 이 상한 아래에서도 2GiB를 넘는다(검토 측정, docs/mission/table-guard.md).
+#: 자리마다 되풀이해 넣는 글자(병합 칸 글의 flatten 복사, 칸 id의 시트 이름·html 채움 칸의 표 주소, ods 반복 표기 칸의 글과
+#: 글꼴 이름, xlsx 공유 문자열, 시트 보기의 고정 칸 style)는 문서마다 MAX_GRID_TEXT(3,200만 자)까지 받는다. 자리 수만 세면 자리 하나에 긴 글이
+#: 복제되는 입력(시트 이름 3,000자 × 65,536자리)이 기준을 통과한 뒤 2GiB를 넘었다.
+#: 측정함(2026-11-13, 50d69af, 정상 문서 1,411건): 문서별 최댓값은 65016.xlsx 약 770만 자(시트 이름 722만 자)로 상한은 그 4.1배다.
+#: 상한 바로 아래 입력의 최대 RSS는 호출자 614MiB(시트 이름 480자 × 65,536자리 ods)였고, 이름이 이모지면 json 1,193MiB였다(검토 측정).
+#: 세는 곳은 이 목록뿐이다. xlsx 숫자 서식 글, 채움 칸, 청크 머리글처럼 세지 않는 복제는 docs/mission/table-guard.md에 적었다.
+#: 값은 model에 둔다. model·view는 engines를 import하지 않는다(정의서 3.1, test_req_nfr_060).
 class LimitGuard:
     def __init__(self, limits: Limits, clock: Callable[[], float] = time.monotonic) -> None:
         self.limits = limits
@@ -68,6 +90,7 @@ class LimitGuard:
         self.expanded_bytes = 0
         self.records = 0
         self.pages = 0
+        self.grids = GridBudget()
 
     def add_expanded(self, nbytes: int) -> None:
         self.expanded_bytes += nbytes

@@ -1,11 +1,11 @@
 """REQ-ENG-008의 hwp5 부분: ocr_images에서 그림 속 글을 OCR로 읽어 그림 요소의 자식 글로 둔다."""
 
 import json
-import os
 from functools import cache
 from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 from jsonschema import Draft202012Validator
 from PIL import Image as PillowImage
 
@@ -32,7 +32,7 @@ from docengine.model import (
 )
 from docengine.view.text_layer import page_spans
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 SAMPLE = CORPUS / "oss/rhwp/pic-in-head-01.hwp"
 BODY_PICTURE = CORPUS / "oss/rhwp/hwp-img-001.hwp"
 SCHEMA = Path(__file__).parents[2] / "docs" / "spec" / "canonical.schema.json"
@@ -61,6 +61,7 @@ def ocr_elements(conversion: Conversion) -> list:  # type: ignore[type-arg]
     return [e for e in iter_all_elements(conversion.canonical.document) if e.method is Method.OCR]
 
 
+@pytest.mark.corpus
 def test_req_eng_008_picture_text_is_a_child_of_the_picture_element() -> None:
     conversion, ocr = read_with_fixed_ocr()
     assert ocr.calls >= 1
@@ -74,6 +75,7 @@ def test_req_eng_008_picture_text_is_a_child_of_the_picture_element() -> None:
     assert {parents[e.id] for e in found} == {Kind.PICTURE}
 
 
+@pytest.mark.corpus
 def test_req_eng_008_picture_text_lies_inside_the_picture_box_and_links_back() -> None:
     conversion, _ = read_with_fixed_ocr()
     canonical = conversion.canonical
@@ -90,6 +92,7 @@ def test_req_eng_008_picture_text_lies_inside_the_picture_box_and_links_back() -
         assert locate(canonical, element.id, 0, 2)
 
 
+@pytest.mark.corpus
 def test_req_eng_008_picture_text_is_invisible_but_in_the_text_layer() -> None:
     conversion = convert(BODY_PICTURE.read_bytes(), load_ocr=FixedOcr)
     canonical = conversion.canonical
@@ -100,6 +103,7 @@ def test_req_eng_008_picture_text_is_invisible_but_in_the_text_layer() -> None:
     assert element.id in {span["eid"] for span in spans}
 
 
+@pytest.mark.corpus
 def test_req_eng_008_body_paragraphs_keep_their_glyph_map_coverage() -> None:
     read = convert(BODY_PICTURE.read_bytes(), load_ocr=FixedOcr).canonical
     off = convert(BODY_PICTURE.read_bytes(), ocr_images=False).canonical
@@ -107,6 +111,7 @@ def test_req_eng_008_body_paragraphs_keep_their_glyph_map_coverage() -> None:
     assert [(e.id, e.glyph_map) for e in without_ocr] == [(e.id, e.glyph_map) for e in iter_all_elements(off.document)]
 
 
+@pytest.mark.corpus
 def test_req_eng_008_canonical_stays_valid_and_records_the_ocr_engine() -> None:
     conversion, ocr = read_with_fixed_ocr()
     canonical = conversion.canonical
@@ -118,12 +123,14 @@ def test_req_eng_008_canonical_stays_valid_and_records_the_ocr_engine() -> None:
     assert len(ids) == len(set(ids))
 
 
+@pytest.mark.corpus
 def test_req_eng_008_streamed_pages_already_hold_the_picture_text() -> None:
     emitted = []
     final = convert(SAMPLE.read_bytes(), emit_page=emitted.append, load_ocr=FixedOcr).canonical
     assert list(final.pages or ()) == emitted
 
 
+@pytest.mark.corpus
 def test_req_eng_008_same_picture_element_is_read_only_once_per_image_bytes() -> None:
     conversion, ocr = read_with_fixed_ocr()
     assert ocr.calls <= len(
@@ -150,6 +157,7 @@ def test_req_eng_008_cropped_picture_gives_its_shown_box() -> None:
     assert list(_images_with_shown_box((clip,))) == [(image, (10.0, 20.0, 60.0, 70.0))]
 
 
+@pytest.mark.corpus
 def test_req_eng_008_undecodable_picture_leaves_a_warning_and_converts(monkeypatch: pytest.MonkeyPatch) -> None:
     import PIL.Image
 
@@ -162,6 +170,7 @@ def test_req_eng_008_undecodable_picture_leaves_a_warning_and_converts(monkeypat
     assert [w for w in canonical.warnings if w.code is WarningCode.TEXT_LOSS and "풀지 못해" in w.message]
 
 
+@pytest.mark.corpus
 def test_req_eng_008_option_off_reads_nothing() -> None:
     ocr = FixedOcr()
     conversion = convert(SAMPLE.read_bytes(), ocr_images=False, load_ocr=lambda: ocr)
@@ -169,12 +178,14 @@ def test_req_eng_008_option_off_reads_nothing() -> None:
     assert ocr_elements(conversion) == []
 
 
+@pytest.mark.corpus
 def test_req_eng_008_option_reaches_the_engine_process_and_is_on_by_default() -> None:
     assert EngineOptions().ocr_images is True
     canonical = run(SAMPLE.read_bytes(), SAMPLE.name, EngineOptions(ocr_images=False)).result()
     assert WarningCode.TEXT_LOSS not in {w.code for w in canonical.warnings if "OCR" in w.message}
 
 
+@pytest.mark.corpus
 def test_req_eng_008_missing_model_leaves_one_warning_and_the_same_elements() -> None:
     def missing() -> FixedOcr:
         raise ParseError(ErrorCode.MISSING_COMPONENT, "모델이 없다")
@@ -187,6 +198,7 @@ def test_req_eng_008_missing_model_leaves_one_warning_and_the_same_elements() ->
     assert len(warned) == 1
 
 
+@pytest.mark.corpus
 def test_req_eng_008_other_model_failures_are_not_swallowed() -> None:
     def broken() -> FixedOcr:
         raise ParseError(ErrorCode.CORRUPT, "모델 파일이 깨졌다")

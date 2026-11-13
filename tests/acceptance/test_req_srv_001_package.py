@@ -3,18 +3,19 @@
 import hashlib
 import io
 import json
-import os
 import tarfile
 from functools import cache
-from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 
 from docengine.engines.hwp import Conversion, convert
 from docengine.errors import ErrorCode, ParseError
 from docengine.package import build_package, read_package, write_tar
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+pytestmark = pytest.mark.corpus
+
+CORPUS = corpus_root()
 TABLES = "oss/rhwp/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp"
 PICTURE = "oss/hwpjs/legacy__rust__crates__hwp-core__tests__fixtures__latex.hwp"
 

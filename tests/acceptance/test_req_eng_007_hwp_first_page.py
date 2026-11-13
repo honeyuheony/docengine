@@ -1,18 +1,19 @@
 """REQ-ENG-007: hwp5 엔진은 문서 전체를 조판하고 요소 트리를 다 만들기 전에 첫 쪽 모델을 넘긴다."""
 
-import os
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import Any
 
 import pytest
+from external_inputs import corpus_root
 from rea_hwp.render.layout import DocumentLayout
 
 from docengine.engines.hwp import convert
 from docengine.engines.hwp.document import TreeBuilder
 from docengine.model import Canonical, EngineLog, Page
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+pytestmark = pytest.mark.corpus
+
+CORPUS = corpus_root()
 #: 구역 하나, 242쪽, 각주·여러 쪽 표.
 LONG = "oss/rhwp/task1725__text_footnote_tail_overpagination.hwp"
 

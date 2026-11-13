@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 
 from docengine import api
 from docengine.engines.render import LibreOfficeBackend, RenderFailed
@@ -110,9 +111,10 @@ def test_req_font_003_without_font_folder_fontconfig_is_untouched(
     assert proof.read_text() == "none"
 
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 
 
+@pytest.mark.corpus
 def test_req_font_007_font_folder_does_not_move_hwp_glyph_origins(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -8,16 +8,20 @@
 
 | 형식 | 방식 |
 |---|---|
-| hwp 5.0, hwpx | [rea-hwp](https://github.com/honeyuheony/rea-hwp)로 조판한다. hwpx는 문서 모델만 읽는다 |
+| hwp 5.0 | [rea-hwp](https://github.com/honeyuheony/rea-hwp)로 조판한다 |
 | pdf | PDFium으로 글자와 선을 읽고 규칙으로 제목·표·읽는 차례를 복원한다 |
 | docx, pptx, xlsx, doc, ppt, xls, odt, odp, ods | 문서 구조는 직접 읽고, 쪽 보기는 LibreOffice로 조판한다 |
 | 이미지 | OCR 모델이 있으면 글을 읽는다 |
 | csv, md, txt, html | 직접 읽는다 |
 
+hwpx는 읽지 않는다. 파이썬 API, 명령줄, 변환 서버는 hwpx 파일의 형식을 알아보지만 `MISSING_COMPONENT`(서버는 501)로 끝낸다. hwpx 읽기 코드는 저장소에 있으나, 작은 파일 하나로 메모리를 3GiB 가까이 쓰게 하는 입력을 아직 막지 못해 엔진으로 등록하지 않았다.
+
+등록된 형식에도 작게 만든 입력 하나로 문서 하나의 처리가 메모리를 2GiB 넘게 쓰게 하는 길이 남아 있다(docx·odt·pptx·ods·xlsx·md·html에서 측정했고, 1,162바이트 docx 하나는 변환만으로 2GiB를 넘었다). 그러므로 믿을 수 없는 파일을 받는 변환 서버는 컨테이너나 운영체제의 메모리 상한 아래에서 돌려야 한다. 측정한 입력과 막은 길·막지 못한 길의 목록은 [docs/mission/table-guard.md](docs/mission/table-guard.md)에 있다.
+
 ## 구성
 
 - `src/docengine`: 엔진(파이썬 API와 명령줄 도구 `docengine`), 변환 서버, 점수판
-- `src/docparse`: 사내 라이브러리 docparse 0.4.0의 import 경로를 그대로 제공하는 호환 계층의 뼈대. 시그니처와 출력 형식은 아직 docparse 0.4.0과 대조하지 못했다. 대조 절차는 [docs/compat/README.md](docs/compat/README.md)에, 이름별 상태는 [docs/compat/mapping.md](docs/compat/mapping.md)에 있다
+- `src/docparse`: 사내 라이브러리 docparse 0.4.0의 import 경로를 그대로 제공하는 호환 계층의 뼈대. 시그니처·반환 형·오류 계층이 아직 docparse 0.4.0과 다르다. 이 배포물은 최상위 패키지 `docparse`를 함께 설치하므로 실제 docparse와 한 환경에 둘 수 없다. 대조 절차는 [docs/compat/README.md](docs/compat/README.md)에, 이름별 상태는 [docs/compat/mapping.md](docs/compat/mapping.md)에 있다
 - `viewer`: 브라우저 모듈과 기본 뷰어 화면
 - `docs/spec`: 요구사항 목록, 정본·청크·markdown·뷰 패키지 규격, HTTP API
 - `docs/api`: 파이썬 API와 명령줄 설명
@@ -34,7 +38,7 @@ cd docengine
 uv sync --all-extras
 ```
 
-rea-hwp는 GitHub의 고정된 커밋에서 설치된다. 오피스 형식의 쪽 보기에는 LibreOffice가 따로 필요하다.
+rea-hwp는 패키지 색인에 없고 GitHub의 고정된 커밋에서 설치된다. 인터넷이 막힌 환경에서는 rea-hwp wheel을 따로 만들어 가져가야 한다. 오피스 형식의 쪽 보기에는 LibreOffice가 따로 필요하다.
 
 ```bash
 uv run docengine --help
@@ -48,11 +52,11 @@ uv run pytest -q
 uv run ruff check src
 ```
 
-시험 가운데 상당수는 평가용 문서 말뭉치를 읽는다. 말뭉치 위치는 환경 변수 `REA_HWP_CORPUS`로 주며, 주지 않으면 개발 기계의 경로를 기본값으로 쓰므로 다른 기계에서는 그 시험들이 실패하거나 건너뛰어진다. 실제 LibreOffice로 도는 시험은 `DOCENGINE_TEST_LO_COMMAND`와 `DOCENGINE_TEST_LO_IMAGE`가 있을 때만 돈다. 뷰어 시험은 `viewer`에서 `npm ci && npm run build`를 먼저 해야 한다.
+시험 가운데 상당수는 평가용 문서 말뭉치와 그 정답 PDF를 읽는다. 말뭉치 위치는 환경 변수 `REA_HWP_CORPUS`로 주며, 주지 않았거나 그 폴더가 없으면 말뭉치를 읽는 시험은 사유를 밝히고 건너뛴다. 실제 LibreOffice로 도는 시험은 `DOCENGINE_TEST_LO_COMMAND`와 `DOCENGINE_TEST_LO_IMAGE`가 있을 때만 돈다. 뷰어 시험은 `npm`과 `viewer/node_modules`(`viewer`에서 `npm ci && npm run build`)가 없으면, 점수판의 브라우저 시험은 playwright chromium이 없으면 건너뛴다. 건너뛰는 조건은 `tests/external_inputs.py`에 모여 있다. `REA_HWP_CORPUS` 경로를 잘못 적어도 말뭉치 시험 400여 건이 실패 없이 건너뛰므로, 말뭉치로 검사할 때는 `pytest -rs`로 건너뜀 수와 사유를 확인한다.
 
 ## 지금 수준
 
-2026-11-12 개발 기계에서 측정한 값이다. 자세한 표와 측정 명령은 [docs/mission/baseline.md](docs/mission/baseline.md)에 있다.
+2026-11-13 개발 기계에서 커밋 49dcaeb로 측정한 값이고, 말뭉치가 없는 기계에서는 재현할 수 없다. 자세한 표와 측정 명령은 [docs/mission/together2.md](docs/mission/together2.md)에, 그 전 측정은 [docs/mission/together.md](docs/mission/together.md)와 [docs/mission/baseline.md](docs/mission/baseline.md)에 있다.
 
 | 항목 | 값 |
 |---|---|
@@ -62,9 +66,14 @@ uv run ruff check src
 | pptx 45건: 무결 | 39건 |
 | xlsx 인쇄 보기 6건: 무결 | 1건 |
 | hwp5 547건 markdown 본문 보존: 누락 / 초과 글자 | 0 / 448(약 388만 글자 중) |
+| hwp5 547건 청크: 절 경로가 채워진 청크 | 8,098 / 10,248(79.0%) |
 
 오피스 형식의 쪽 보기는 LibreOffice 조판이 Office와 달라 생기는 차이가 크다. 각주의 이어지는 줄은 4칸 들여쓰기로 내므로, 각주 확장이 없는 markdown 파서에서는 코드 블록으로 읽힌다.
 
+hwp 제목은 문단 모양의 개요 수준뿐 아니라 번호 체계(「1.」「가.」「제N장」 등), 문단 스타일 이름, 문서 제목 조건으로도 고른다. 기본값은 확신이 높은 강한 제목만 올리고, 기호로 시작하는 줄(「□ …」)이나 글자 크기·굵기만으로 고른 줄은 올리지 않는다. 위 표의 79.0%는 경로가 채워진 비율이고 맞는 비율이 아니다. 경로가 맞는지는 규칙을 다듬으며 읽은 표본 84건에서만 확인했다.
+
+변환 서버는 결과 보관·진행 중 요청을 공유하는 키에 비밀번호와 파일 이름을 넣어, 틀린 비밀번호나 다른 파일 이름의 요청이 남의 결과를 받지 않는다. 서명 비밀값을 주면 convert·render·locate 모두 HMAC 서명이 맞지 않는 요청을 거절하고, 요청 크기 상한은 길이를 알리지 않은 본문에도 적용된다.
+
 ## 라이선스
 
-MIT. 의존 라이브러리의 라이선스는 [THIRD_PARTY.md](THIRD_PARTY.md)와 [NOTICE](NOTICE)에 있다.
+MIT. 의존 라이브러리는 배포물에 넣지 않고 설치할 때 따로 받는다. 설치된 패키지 메타데이터에서 확인한 의존 라이브러리의 라이선스와, 확인하지 못한 것(OCR·VLM 모델 가중치 등)은 [THIRD_PARTY.md](THIRD_PARTY.md)에 있다. 고지문은 [NOTICE](NOTICE)에 있다.

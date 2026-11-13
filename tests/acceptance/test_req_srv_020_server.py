@@ -1,5 +1,6 @@
 """REQ-SRV-020~030, REQ-API-040·043: 저장하지 않는 변환 서버."""
 
+import asyncio
 import hashlib
 import hmac
 import io
@@ -13,7 +14,9 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
+from external_inputs import corpus_root
 from jsonschema import Draft202012Validator
 from starlette.testclient import TestClient
 
@@ -21,7 +24,7 @@ from docengine.model import Canonical, from_json
 from docengine.server import Gate, InFlight, ServerConfig, create_app
 from docengine.understand.markdown import to_markdown
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 TEXT = "oss/rhwp/143E433F503322BD33.hwp"
 REPO = Path(__file__).resolve().parents[2]
 
@@ -46,6 +49,7 @@ def tar_names(body: bytes) -> list[str]:
         return archive.getnames()
 
 
+@pytest.mark.corpus
 def test_req_srv_020_conversion_leaves_no_file_in_temp_or_memory_fs(tmp_path: Path, monkeypatch: Any) -> None:
     spool = tmp_path / "tmp"
     spool.mkdir()
@@ -60,6 +64,7 @@ def test_req_srv_020_conversion_leaves_no_file_in_temp_or_memory_fs(tmp_path: Pa
     assert left_in_shm == set()
 
 
+@pytest.mark.corpus
 def test_req_srv_021_response_does_not_carry_source_bytes() -> None:
     body = convert(client(), "package").content
     source = hwp_bytes()
@@ -67,6 +72,7 @@ def test_req_srv_021_response_does_not_carry_source_bytes() -> None:
         assert source[start : start + 64] not in body
 
 
+@pytest.mark.corpus
 def test_req_srv_022_one_request_returns_package_with_canonical() -> None:
     response = convert(client(), "package,canonical")
     assert response.status_code == 200 and response.headers["content-type"] == "application/x-tar"
@@ -74,12 +80,14 @@ def test_req_srv_022_one_request_returns_package_with_canonical() -> None:
     assert {"head.json", "pages/0001.svg", "canonical.json", "complete.json"} <= set(names)
 
 
+@pytest.mark.corpus
 def test_req_srv_022_canonical_alone_is_json() -> None:
     response = convert(client(), "canonical")
     assert response.headers["content-type"].startswith("application/json")
     assert response.json()["metadata"]["format"] == "hwp5"
 
 
+@pytest.mark.corpus
 def test_req_srv_022_package_with_understanding_output_is_missing_component() -> None:
     response = convert(client(), "package,markdown")
     assert (response.status_code, response.json()["error"]) == (501, "MISSING_COMPONENT")
@@ -89,6 +97,7 @@ def convert_json(test_client: TestClient) -> Canonical:
     return from_json(convert(test_client, "canonical").text)
 
 
+@pytest.mark.corpus
 def test_req_srv_022_markdown_output_is_the_public_function_result() -> None:
     response = convert(client(), "markdown")
     assert response.status_code == 200
@@ -96,12 +105,14 @@ def test_req_srv_022_markdown_output_is_the_public_function_result() -> None:
     assert response.text == to_markdown(convert_json(client()))
 
 
+@pytest.mark.corpus
 def test_req_srv_022_chunks_output_is_a_json_array_of_chunks() -> None:
     response = convert(client(), "chunks")
     assert response.status_code == 200
     assert response.json()[0]["chunk_id"]
 
 
+@pytest.mark.corpus
 def test_req_srv_022_several_outputs_come_from_one_conversion_keyed_by_name() -> None:
     response = convert(client(), "canonical,markdown,chunks")
     assert response.status_code == 200
@@ -110,11 +121,13 @@ def test_req_srv_022_several_outputs_come_from_one_conversion_keyed_by_name() ->
     assert body["canonical"]["metadata"]["format"] == "hwp5"
 
 
+@pytest.mark.corpus
 def test_req_srv_023_stream_sends_head_first_and_complete_last() -> None:
     names = tar_names(convert(client()).content)
     assert names[0] == "head.json" and names[1] == "pages/0001.svg" and names[-1] == "complete.json"
 
 
+@pytest.mark.corpus
 def test_req_srv_006_server_encrypts_with_caller_key() -> None:
     key = bytes(range(32))
     response = convert(client(), "package", key=key.hex())
@@ -125,6 +138,15 @@ def test_req_srv_006_server_encrypts_with_caller_key() -> None:
     verify_package(decrypt_package(sealed, key))
 
 
+@pytest.mark.corpus
+def test_req_srv_006_malformed_key_is_400() -> None:
+    test_client = TestClient(create_app(ServerConfig()), raise_server_exceptions=False)
+    responses = [convert(test_client, "package", key=key) for key in ("zz", "00" * 16)]
+    assert [response.status_code for response in responses] == [400, 400]
+    assert [response.json()["error"] for response in responses] == ["BAD_REQUEST", "BAD_REQUEST"]
+
+
+@pytest.mark.corpus
 def test_req_srv_024_full_queue_answers_503_with_retry_after() -> None:
     app = create_app(ServerConfig(max_active=1, max_waiting=0, retry_after_seconds=7))
     gate: Gate = app.state.gate
@@ -156,6 +178,7 @@ def test_req_srv_025_same_source_and_options_in_flight_converts_once() -> None:
     assert shared.pending() == 0
 
 
+@pytest.mark.corpus
 def test_req_srv_026_retention_is_off_by_default_and_memory_only_when_on() -> None:
     plain = create_app(ServerConfig())
     TestClient(plain).post("/v1/convert", files={"file": ("a.hwp", hwp_bytes())})
@@ -172,6 +195,7 @@ def test_req_srv_027_health_reports_versions_formats_and_backends() -> None:
     assert set(health) >= {"engines", "layout_backend", "vlm"}
 
 
+@pytest.mark.corpus
 def test_req_srv_027_metrics_are_prometheus_text() -> None:
     test_client = client()
     convert(test_client)
@@ -181,16 +205,58 @@ def test_req_srv_027_metrics_are_prometheus_text() -> None:
     assert "docengine_failures_total 0" in text
 
 
+@pytest.mark.corpus
 def test_req_srv_028_two_servers_give_the_same_answer() -> None:
     first = tar_names(convert(client()).content)
     assert first == tar_names(convert(client()).content)
 
 
+@pytest.mark.corpus
 def test_req_srv_029_too_large_request_is_413() -> None:
     response = client(max_request_bytes=1000).post("/v1/convert", files={"file": ("a.hwp", hwp_bytes())})
     assert (response.status_code, response.json()["error"]) == (413, "TOO_LARGE")
 
 
+def post_unsized_body(app: Any, piece_count: int, headers: dict[str, str]) -> tuple[int, int]:
+    """Content-Length 없이 1KiB 조각을 차례로 보내 (상태 코드, 서버가 가져간 조각 수)를 돌려준다."""
+    pulled = 0
+    statuses: list[int] = []
+
+    async def receive() -> dict[str, Any]:
+        nonlocal pulled
+        if pulled == piece_count:
+            return {"type": "http.disconnect"}
+        pulled += 1
+        return {"type": "http.request", "body": b"\0" * 1024, "more_body": pulled < piece_count}
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.start":
+            statuses.append(message["status"])
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+        "path": "/v1/convert", "raw_path": b"/v1/convert", "root_path": "", "query_string": b"",
+        "headers": [(name.encode(), value.encode()) for name, value in headers.items()],
+        "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 80),
+    }  # fmt: skip
+    asyncio.run(app(scope, receive, send))
+    return statuses[0], pulled
+
+
+MULTIPART = {"content-type": "multipart/form-data; boundary=x"}
+
+
+def test_req_srv_029_unsized_body_stops_at_the_limit() -> None:
+    app = create_app(ServerConfig(max_request_bytes=4 * 1024))
+    assert post_unsized_body(app, 1000, MULTIPART) == (413, 5)
+
+
+def test_req_srv_029_missing_signature_is_refused_before_reading_the_body() -> None:
+    app = create_app(ServerConfig(hmac_secret=b"shared-secret"))
+    assert post_unsized_body(app, 1000, MULTIPART) == (401, 0)
+
+
+@pytest.mark.corpus
 def test_req_srv_029_hmac_signed_requests_only_when_secret_is_set() -> None:
     secret = b"shared-secret"
     test_client = client(hmac_secret=secret)
@@ -205,6 +271,50 @@ def test_req_srv_029_hmac_signed_requests_only_when_secret_is_set() -> None:
     assert signed.status_code == 200
 
 
+def signed_post(test_client: TestClient, secret: bytes | None, path: str, **parts: Any) -> Any:
+    request = test_client.build_request("POST", path, **parts)
+    body = request.read()
+    headers = dict(request.headers)
+    if secret is not None:
+        headers["x-docengine-signature"] = hmac.new(secret, body, hashlib.sha256).hexdigest()
+    return test_client.post(path, content=body, headers=headers)
+
+
+RENDER_FIELDS = {"page": "1", "format": "svg"}
+LOCATE_FIELDS = {"query": json.dumps({"op": "find_text", "phrase": "연금"})}
+
+
+@pytest.mark.corpus
+def test_req_srv_029_render_and_locate_need_signature_when_secret_is_set() -> None:
+    secret = b"shared-secret"
+    canonical = convert(client(), "canonical").content
+    test_client = client(hmac_secret=secret)
+    files = {"canonical": ("c.json", canonical)}
+    statuses = {
+        (path, signer): signed_post(test_client, signer, path, files=files, data=fields).status_code
+        for path, fields in (("/v1/render", RENDER_FIELDS), ("/v1/locate", LOCATE_FIELDS))
+        for signer in (None, secret)
+    }
+    assert statuses == {
+        ("/v1/render", None): 401,
+        ("/v1/render", secret): 200,
+        ("/v1/locate", None): 401,
+        ("/v1/locate", secret): 200,
+    }
+
+
+@pytest.mark.corpus
+def test_req_srv_029_too_large_render_and_locate_requests_are_413() -> None:
+    canonical = convert(client(), "canonical").content
+    test_client = client(max_request_bytes=len(canonical) // 2)
+    files = {"canonical": ("c.json", canonical)}
+    render = test_client.post("/v1/render", files=files, data=RENDER_FIELDS)
+    locate = test_client.post("/v1/locate", files=files, data=LOCATE_FIELDS)
+    assert (render.status_code, locate.status_code) == (413, 413)
+    assert (render.json()["error"], locate.json()["error"]) == ("TOO_LARGE", "TOO_LARGE")
+
+
+@pytest.mark.corpus
 def test_req_srv_030_render_page_with_watermark_from_package() -> None:
     test_client = client()
     package = convert(test_client, "package").content
@@ -217,6 +327,7 @@ def test_req_srv_030_render_page_with_watermark_from_package() -> None:
     assert "열람자 A" in response.text and response.text.startswith("<svg")
 
 
+@pytest.mark.corpus
 def test_req_srv_030_locate_from_canonical() -> None:
     test_client = client()
     canonical = convert(test_client, "canonical").content
@@ -234,6 +345,7 @@ def test_req_api_040_server_has_the_five_endpoints() -> None:
     assert paths >= {"/v1/convert", "/v1/render", "/v1/locate", "/v1/health", "/metrics"}
 
 
+@pytest.mark.corpus
 def test_req_api_043_openapi_document_matches_routes_and_health_shape() -> None:
     document = yaml.safe_load((REPO / "docs" / "spec" / "openapi.yaml").read_text(encoding="utf-8"))
     assert document["openapi"].startswith("3.1")
@@ -259,3 +371,11 @@ def test_req_srv_020_large_upload_is_not_spooled_to_a_disk_file(monkeypatch: Any
     response = client().post("/v1/convert", files={"file": ("big.bin", big)})
     assert response.status_code >= 400
     assert opened == []
+
+
+def test_req_srv_020_spool_limit_stays_inside_the_server_app() -> None:
+    from starlette.formparsers import MultiPartParser
+
+    before = MultiPartParser.spool_max_size
+    create_app(ServerConfig(max_request_bytes=7 * 1024 * 1024))
+    assert MultiPartParser.spool_max_size == before

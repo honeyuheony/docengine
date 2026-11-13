@@ -1,17 +1,17 @@
 """REQ-VIEW-034: 깨짐 집계 명령은 형식·엔진·신호·글꼴 이름·컨트롤 종류별 빈도를 내고 문서 글을 내보내지 않는다."""
 
 import json
-import os
 from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 
 from docengine import cli
 from docengine.engines.hwp import convert
 from docengine.model import Canonical, GlyphRun, iter_all_elements, iter_draw_items, to_json
 from docengine.view.breakage import is_broken
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 TABLES = "oss/rhwp/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp"
 FIELDS = "oss/hwplib/sample_hwp__setting-fields.hwp"
 
@@ -28,6 +28,7 @@ def report_of(folder: Path, capsys: pytest.CaptureFixture[str], names: list[str]
     return json.loads(out), out, canonicals
 
 
+@pytest.mark.corpus
 def test_req_view_034_report_counts_formats_engines_signals_fonts_and_controls(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -52,6 +53,7 @@ def test_req_view_034_report_counts_formats_engines_signals_fonts_and_controls(
     assert sum(report["signals"].values()) >= sum(is_broken(s) for s in pages)
 
 
+@pytest.mark.corpus
 def test_req_view_034_output_has_no_document_text(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _, out, canonicals = report_of(tmp_path, capsys, [TABLES, FIELDS])
     # 숫자뿐인 칸은 빈도 값과 우연히 같을 수 있어 글자가 든 글만 본다.

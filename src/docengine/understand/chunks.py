@@ -24,6 +24,8 @@ _SEPARATOR = "\n\n"
 class _Section:
     path: tuple[str, ...]
     blocks: list[Block] = field(default_factory=list)
+    #: 본문 뒤에 모아 낸 각주·미주 정의 묶음. 어느 절에도 속하지 않아 절 경로가 없고 본문 절과 합치지 않는다.
+    notes: bool = False
 
 
 @dataclass
@@ -42,15 +44,18 @@ def _sections(blocks: Sequence[Block]) -> list[_Section]:
                 stack.pop()
             stack.append((block.heading_level, block.heading_text))
             sections.append(_Section(tuple(text for _, text in stack)))
+        elif block.kind == "note" and not sections[-1].notes:
+            sections.append(_Section((), notes=True))
         sections[-1].blocks.append(block)
     return [section for section in sections if section.blocks]
 
 
 def _hard_cut(text: str, limit: int) -> Iterator[str]:
-    """limit 글자 안의 마지막 공백에서 자른다. 공백이 없으면 그대로 자른다. 글자는 잃지 않는다."""
+    """limit 글자 안의 마지막 공백 뒤에서 자른다. 공백이 없으면 그대로 자른다. 글자는 잃지 않는다."""
     while len(text) > limit:
-        cut = text.rfind(" ", 1, limit + 1)
-        cut = limit if cut <= 0 else cut + 1
+        # 공백이 limit 위치(limit+1번째 글자)에 있으면 그 앞에서 자른다. 공백까지 붙이면 limit+1자가 된다.
+        cut = limit if text[limit] == " " else text.rfind(" ", 1, limit) + 1
+        cut = cut if cut > 0 else limit
         yield text[:cut]
         text = text[cut:]
     if text:
@@ -364,17 +369,18 @@ def chunk(
 
     current: list[_Piece] = []
     current_path: tuple[str, ...] = ()
+    current_notes = False
     # current를 구분자로 이은 글자 수. 조각마다 처음부터 다시 더하면 상한이 클 때 조각 수의 제곱에 비례한다.
     used = 0
     for section in _sections(blocks_of(canonical, Options())):
         pieces = [p for block in section.blocks for p in _pieces(block, room(section.path), table_format)]
         whole = sum(len(p.text) for p in pieces) + len(_SEPARATOR) * max(len(pieces) - 1, 0)
-        if current and used + len(_SEPARATOR) + whole <= room(current_path):
+        if current and section.notes == current_notes and used + len(_SEPARATOR) + whole <= room(current_path):
             current.extend(pieces)
             used += len(_SEPARATOR) + whole if pieces else 0
             continue
         flush(current_path, current)
-        current, current_path, used = [], section.path, 0
+        current, current_path, current_notes, used = [], section.path, section.notes, 0
         for piece in pieces:
             if current and used + len(_SEPARATOR) + len(piece.text) > room(current_path):
                 flush(current_path, current)

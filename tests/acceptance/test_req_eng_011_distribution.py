@@ -1,13 +1,15 @@
 """REQ-ENG-011: 배포용 문서(본문을 AES-128로 잠근 hwp5)를 풀어 읽는다."""
 
-import os
-from pathlib import Path
+import pytest
+from external_inputs import corpus_root
 
 from docengine.engines import EngineOptions, run
 from docengine.model import GlyphRun, iter_draw_items
 
-#: 이 기계의 H1 말뭉치. 다른 기계는 REA_HWP_CORPUS로 위치를 준다.
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+pytestmark = pytest.mark.corpus
+
+#: REA_HWP_CORPUS로 준 H1 말뭉치. 주지 않으면 corpus 표시가 있는 시험을 건너뛴다.
+CORPUS = corpus_root()
 DISTRIBUTION = "oss/hwplib/sample_hwp__distribution.hwp"
 
 

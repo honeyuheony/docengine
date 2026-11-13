@@ -1,6 +1,6 @@
 # 회사 기계에서 docparse 0.4.0과 대조하는 절차
 
-이 문서는 docparse 0.4.0이 설치된 회사 기계에서 호환 계층 `docparse`(이 저장소의 `src/docparse/`)를 대조하는 순서를 적는다. 호환 계층은 사내 서비스 agent-w가 의존 판만 바꿔 docengine으로 넘어가게 하려고, docparse와 같은 import 경로로 설치되는 패키지다. 개발 기계에는 docparse 0.4.0(develop `80c5683`)과 agent-w(develop `bb014da4`) 소스가 없다. 그래서 시그니처와 출력 형식은 아직 대조하지 못했고, 이 절차로 대조에 필요한 자료를 가져온다. 이름마다의 대응과 확인하지 못한 것은 `docs/compat/mapping.md`에 있다.
+이 문서는 docparse 0.4.0이 설치된 회사 기계에서 호환 계층 `docparse`(이 저장소의 `src/docparse/`)를 대조하는 순서를 적는다. 호환 계층은 사내 서비스 agent-w가 의존 판만 바꿔 docengine으로 넘어가게 하려고, docparse와 같은 import 경로로 설치되는 패키지다. 개발 기계에는 docparse 0.4.0과 agent-w 소스가 없다. 그래서 시그니처와 출력 형식은 아직 대조하지 못했고, 이 절차로 대조에 필요한 자료를 가져온다. 이름마다의 대응과 확인하지 못한 것은 `docs/compat/mapping.md`에 있다.
 
 가져올 것은 두 가지다.
 
@@ -21,7 +21,7 @@
 ```bash
 git clone https://github.com/honeyuheony/docengine docengine
 cd docengine
-# 받은 그대로(기본 브랜치)를 쓴다
+git switch main   # 호환 계층이 main에 합쳐지기 전이면 mission/compat-skeleton
 uv sync --all-extras
 uv run python tools/check_compat.py names
 ```
@@ -51,7 +51,8 @@ $DOCPARSE_PY -I tools/extract_docparse_contract.py --out docparse-0.4.0-contract
 - 이름마다 `names` 항목에 종류(`function`, `class`, `dataclass`, `enum`, `exception`, `constant`, `missing`, `error`)를 적는다. 시그니처는 매개변수마다 `name`, `kind`, `annotation`, `has_default`, `default`로 적고 반환 형은 `return`에 적는다. 형은 `{"origin": "Union", "args": ["str", "int"]}`처럼 형 이름을 나눠 적는다. 데이터 클래스는 `fields`(이름·형·기본값 유무)를, enum은 `members`(이름과 허용 모양의 값)를 적는다.
 - JSON의 `docparse_version`이 `"0.4.0"`인지 확인한다. `null`이면 docparse가 아닌 다른 패키지를 읽었다는 뜻이다.
 - JSON의 `python` 값을 양식에 적는다. 3절의 대조는 문자열이 아니라 위 구조를 비교하므로 파이썬 판의 표기 차이에 덜 흔들리지만, 같은 부 판(예: 3.12)을 1절의 `--python`으로 고르면 더 확실하다.
-- `--sample`을 주면 스크립트가 `source_kind_of`, `build_document`, `write_okf`, `chunk_document`, `render_text`, `build_rea_layout`, `render_rea_page_html`, `read_table_grid`, `read_hwp_view`, `extractor_for`, `read_grade_signals`, `read_table_shapes`를 후보 인자로 불러 본다. 어떤 호출이 성공했는지는 `sample.calls`, 출력 구조는 `sample.shapes`에 적힌다. 반환값은 모두 키 이름과 형으로만 적고, 값이나 repr은 적지 않는다. 실패한 후보는 예외 형만 적는다.
+- `--sample`을 주면 스크립트가 `source_kind_of`, `build_document`, `chunk_document`, `write_okf`, `render_text`, `read_table_grid`, `build_rea_layout`, `render_rea_page_html`, `read_hwp_view`, `extractor_for`, `read_grade_signals`, `read_table_shapes`를 불러 본다. 후보 인자는 docparse 0.4.0 계약 시그니처(예: `read_hwp_view(path, image_dir)`, `render_text(document.elements)`, `write_okf(chunks, out_dir)`, `render_rea_page_html(layout, image_url=…)`)를 먼저 쓰고, 옛 후보를 뒤에 둔다. `chunk_document(document, text_style='plain')`도 따로 부른다. 어떤 호출이 성공했는지는 `sample.calls`, 출력 구조는 `sample.shapes`에 적힌다. 반환값은 키 이름과 형으로만 적고, 글(평문 청크, `render_text`, `write_okf` 파일 본문)은 줄 수와 줄마다의 표지 문자(`|`, `#`, `*`, `-`, `>`, `$`, 탭)만 적는다. `write_okf` 파일은 수, 확장자, 머리말 키 이름만 적는다. 실패한 후보는 예외 형만 적는다.
+- 예외 클래스는 클래스 속성 `code`를 허용 모양으로 적고(없으면 `{"absent": true}`), 데이터 클래스는 `frozen` 여부를 적는다.
 
 반출 전에 JSON을 열어 확인한다. 스크립트가 이미 걸렀더라도 아래를 `grep -n`으로 한 번 더 찾아 하나도 없어야 한다. 표준 오류에 「값 N개를 <생략>으로 바꿨습니다」가 나왔다면 어느 자리가 `<생략>`이 되었는지도 본다.
 
@@ -72,13 +73,14 @@ uv run python tools/check_compat.py signatures --reference-json /저장소/밖/d
 
 - 종료 코드 0은 차이 없음, 1은 차이 있음, 2는 검사불가다. 출력 첫 줄은 `통과 N, 결함 M, 검사불가 K`이고, 차이가 난 이름마다 `이름 부분: 기준 … / 실제 …`를 출력한다. 부분은 `kind`, `parameters`(매개변수 이름·kind·has_default·형), `return`, `fields`, `members`(enum 구성원 이름)다. 기본값 자체는 비교하지 않는다.
 - 기준에서 `missing`이나 `error`인 이름(docparse 0.4.0에서 읽지 못한 이름)은 검사불가로 세고 `기준에 없음:`으로 출력한다.
-- `bases`(상위 클래스)와 클래스의 `methods`는 check_compat이 비교하지 않는다. 추출 JSON에서 눈으로 대조한다.
+- check_compat은 `bases`(상위 클래스), `defined_in`(정의 모듈), 매개변수 기본값의 값, enum 구성원의 값, 클래스의 공개 `methods`, 예외의 `code`, 데이터 클래스의 `frozen`도 비교한다. 기준 JSON에 그 부분이 없으면(옛 형식) 그 부분은 비교하지 않는다.
+- 출력 구조는 `uv run python tools/check_compat.py shapes --reference-json <회사 추출 JSON> --actual-json <호환 계층 추출 JSON>`으로 비교한다. 호환 계층 추출 JSON은 이 저장소에서 `uv run python -I tools/extract_docparse_contract.py --out <파일> --sample <공개 hwp>`로 뽑는다. 두 쪽 호출이 모두 성공한 항목만 「데이터 클래스.필드」 위치마다 비교하며, 표본 문서가 다르면 생기는 차이가 있으므로 출력을 읽고 판단한다.
 - 지금 호환 계층은 계약을 확인하지 못한 이름을 `(*args, **kwargs)`로 두었으므로 차이가 많이 나는 것이 정상이다. 차이 목록이 다음 작업의 입력이다.
 - `--reference-json`에는 파일 경로와 JSON 문자열을 모두 줄 수 있다. 어느 쪽이든 추출 JSON 모양(`names`가 있는 것)이어야 한다. 파일이 없거나 JSON이 깨졌거나 `names`가 없으면 「검사불가: 기준 계약을 읽지 못했습니다(이유)」를 출력하고 종료 코드 2로 끝난다.
 
 ## 4. 호환 계층으로 agent-w 시험 돌리기(REQ-CMP-005)
 
-agent-w develop `bb014da4`의 backend 시험을, docparse 0.4.0을 빼고 호환 계층을 넣은 환경에서 돌린다. agent-w 저장소는 바꾸지 않는다. docengine wheel은 Python 3.12 이상을 요구하므로(`Requires-Python >=3.12`) agent-w 가상환경도 3.12 이상이어야 한다.
+agent-w backend 시험을, docparse 0.4.0을 빼고 호환 계층을 넣은 환경에서 돌린다. agent-w 저장소는 바꾸지 않는다. docengine wheel은 Python 3.12 이상을 요구하므로(`Requires-Python >=3.12`) agent-w 가상환경도 3.12 이상이어야 한다.
 
 ```bash
 # docengine 저장소에서 wheel을 만든다. docengine과 docparse 호환 계층이 한 wheel에 들어 있다.
@@ -90,6 +92,7 @@ pip install "dist/docengine-0.0.1-py3-none-any.whl[hwp]" \
   "rea-hwp @ git+https://github.com/honeyuheony/rea-hwp@cb266bb02cbbcee75c334e4b0346b2f87e9e1cb5"
 python -c "import docparse, docengine; print(docparse.__file__)"   # 경로가 site-packages/docparse 아래여야 한다
 pip show docparse || true   # 「not found」가 나와야 한다(docparse 배포물이 남아 있지 않다는 뜻)
+python -c "import docparse, importlib.metadata as m; print(m.version('docparse'))"   # 1.0.0.dev0+docengine.<판>(import 때 호환 계층이 등록한다)
 
 # agent-w backend 시험(agent-w 저장소의 시험 명령을 그대로 쓴다)
 cd /path/to/agent-w/backend
@@ -97,7 +100,7 @@ python -m pytest -q -rf 2>&1 | tee /tmp/agent-w-compat.txt
 ```
 
 - docengine은 문서를 spawn 방식의 작업 프로세스에서 읽는다. 그래서 `build_document`를 모듈 최상위에서 부르는 스크립트는 `BrokenPipeError`로 실패한다. 직접 쓰는 스크립트는 호출을 `if __name__ == "__main__":` 아래에 둔다. agent-w 시험이 이 오류로 실패하면 원인을 「spawn」으로 분류한다.
-- 계약을 확인하지 못한 이름은 부르면 `docparse._gap.CompatGapError`(「docparse 호환 계층은 …의 동작을 아직 정하지 않았습니다」)를 낸다. 이 오류로 실패한 시험은 따로 센다.
+- 동작을 확인하지 못한 이름은 부르면 로거 `docparse.extractors.hwp.extract`에 WARNING을 남긴 뒤 `docparse._gap.CompatGapError`(「docparse 호환 계층은 …의 동작을 아직 정하지 않았습니다」)를 낸다. 이 오류로 실패한 시험은 따로 센다.
 - 비교를 위해 같은 시험을 docparse 0.4.0 환경에서도 한 번 돌려, 원래부터 실패하던 시험을 뺀다.
 
 ## 5. 결과를 적어 올 양식
@@ -124,7 +127,7 @@ python -m pytest -q -rf 2>&1 | tee /tmp/agent-w-compat.txt
 - 종료 코드:
 - 통과 / 결함 / 검사불가 수:
 
-[agent-w backend 시험, bb014da4]
+[agent-w backend 시험]
 - docparse 0.4.0 환경: 통과 / 실패 / 오류 / 건너뜀
 - 호환 계층 환경:      통과 / 실패 / 오류 / 건너뜀
 - 호환 계층에서만 실패한 시험, 원인별 수:

@@ -3,15 +3,15 @@
 구간 서식을 쪽 모델에 실제로 그려진 글자 조각(대응표로 이은 글자)의 크기·굵기·기울임·색과 대조한다.
 """
 
-import os
-from pathlib import Path
-
 import pytest
+from external_inputs import corpus_root
 
 from docengine.engines.hwp import convert
 from docengine.model import TEXT_BLOCK_KINDS, GlyphRun, iter_all_elements, iter_draw_items
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+pytestmark = pytest.mark.corpus
+
+CORPUS = corpus_root()
 SAMPLES = [
     "oss/rhwp/143E433F503322BD33.hwp",
     "_clones/hwpjs/legacy/rust/crates/hwp-core/tests/fixtures/charshape.hwp",

@@ -2,20 +2,20 @@
 
 import csv
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 import yaml  # type: ignore[import-untyped]
+from external_inputs import corpus_root
 
 from docengine import cli
 from docengine.bench import report
 
 REPO = Path(__file__).resolve().parents[2]
 REQUIREMENTS = REPO / "docs" / "spec" / "requirements.yaml"
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 
 
 def test_req_qa_001_requirements_list_has_every_id_with_acceptance_and_milestone() -> None:

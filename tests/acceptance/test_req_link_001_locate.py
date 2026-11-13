@@ -1,14 +1,17 @@
 """REQ-LINK-001~004: 정본만으로 locate·hit_test·find_text·locate_cell을 제공한다(REQ-LINK-006·007)."""
 
-import os
 from functools import cache
-from pathlib import Path
+
+import pytest
+from external_inputs import corpus_root
 
 from docengine.engines.hwp import convert
 from docengine.link import find_text, hit_test, locate, locate_cell
 from docengine.model import Canonical, GlyphRun, Kind, iter_all_elements, iter_draw_items
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+pytestmark = pytest.mark.corpus
+
+CORPUS = corpus_root()
 TABLES = "oss/rhwp/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp"
 
 

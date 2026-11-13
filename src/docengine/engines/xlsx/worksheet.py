@@ -3,6 +3,7 @@
 import re
 import zipfile
 
+from docengine.engines.grid_model import copied_cell_text, font_text
 from docengine.engines.limits import LimitGuard
 from docengine.engines.ooxml import corrupt, is_true, parse_part, require_entry_room
 from docengine.engines.xlsx.number_format import display_number, display_text
@@ -155,6 +156,9 @@ class WorksheetHandler:
             return
         display = self._display(value)
         self._guard.add_expanded(len(display))
+        # 공유 문자열 하나와 스타일의 글꼴 이름은 그것을 가리키는 칸마다 복제된다.
+        shared = copied_cell_text(value, display, None) if self._cell_type == "s" else 0
+        self._guard.grids.add_text(shared + font_text(self._cell_style.cell_format), "공유 문자열을 쓰는 시트 칸")
         self._extend_used_range()
         self.cells[(self._row, self._col)] = GridCell(
             address.cell_ref(self._row, self._col), value, display, self._cell_style.cell_format

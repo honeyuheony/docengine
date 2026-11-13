@@ -1,15 +1,19 @@
 """REQ-VIEW-012: 브라우저에 그린 글 층의 글자 상자는 쪽 모델의 글자 상자와 가로·세로 모두 1pt 안에 있다."""
 
-import os
 import tempfile
 from pathlib import Path
+
+import pytest
+from external_inputs import corpus_root
 
 from docengine.bench.browser import Browser
 from docengine.engines.hwp import convert
 from docengine.view.html import page_html
 from docengine.view.text_layer import page_spans, text_layer
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+pytestmark = pytest.mark.corpus
+
+CORPUS = corpus_root()
 TEXT = "oss/rhwp/143E433F503322BD33.hwp"
 #: 정의서 REQ-VIEW-012의 허용 오차(pt).
 TOLERANCE_PT = 1.0

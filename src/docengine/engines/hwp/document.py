@@ -18,6 +18,7 @@ from rea_hwp.render.styles import colorref
 from rea_hwp.structure import Paragraph
 
 from docengine.engines.hwp.equation import to_latex
+from docengine.engines.hwp.headings import ParagraphLook, look_headings
 from docengine.engines.hwp.markers import drawn_marker, is_layout_table, scheme_of, typed_list_marker, typed_number
 from docengine.engines.hwp.pages import LinePiece
 from docengine.engines.hwp.text import plain_paragraph_text
@@ -76,8 +77,10 @@ class Node:
     #: 문단 글에서 확장 컨트롤(각주·자동 번호·수식 등)이 놓인 글자 번호. 대응표가 그 자리에 그려진 글자를 허용한다.
     control_points: frozenset[int] = frozenset()
     runs: tuple[TextRun, ...] = ()
-    #: 머리 종류가 개요이고 글이 있는 문단의 제목 등급(1~9).
+    #: 제목 등급(1~9). 개요 문단이거나, 개요 없는 문서에서 겉모양으로 고른 문단이다.
     heading_level: int | None = None
+    heading_source: HeadingSource | None = None
+    style_name: str = ""
     latex: str | None = None
     #: 문단 모양의 머리 종류가 번호·글머리표·개요이면 그 종류와 문단 수준(0부터). 표지는 조판이 그린 글줄에서 얻는다.
     head: tuple[int, int] | None = None
@@ -120,7 +123,20 @@ class TreeBuilder:
         """앞서 element_of·cell_of가 만든 데 이어 나머지 요소를 만든다."""
         for step in self.progress:
             self.reached = step
+        self._promote_by_look()
         return DocumentTree(self.body, self.furniture, self.notes, self.located, self.cell_firsts)
+
+    def _promote_by_look(self) -> None:
+        """개요 제목이 하나도 없는 문서에서만 스타일 이름·글자 크기·굵기로 고른 문단을 제목으로 올린다."""
+        if any(node.heading_level for node in _all_nodes(self.body)):
+            return
+        promoted = look_headings(self.body, _look_of)
+        for node, level, source in promoted.headings:
+            node.kind, node.heading_level, node.heading_source = Kind.HEADING, level, source
+        # 제목이 든 상자를 md가 표로 내면 청크 나누기가 그 제목을 보지 못한다. 배치용 표는 md가 본문과 제목 줄로 낸다.
+        for box in promoted.boxes:
+            if box.table is not None:
+                box.table = dataclasses.replace(box.table, layout_table=True)
 
     def element_of(self, located: str) -> str | None:
         """원본 위치("구역:index")의 요소 id. 그 레코드를 담은 맨 위 문단까지만 요소를 만든다."""
@@ -191,6 +207,7 @@ class TreeBuilder:
             else address.hwp_inner_paragraph(container, number)
         )
         paragraph = _without_guide_text(self.document.paragraph(section, index), records)
+        styles = self.document.styles.styles
         self.located[record_id(section, index)] = paragraph_address
         # rea-hwp 문단 글에는 문단 끝 제어 문자(13)가 글자 그대로 남는다.
         text = paragraph.text.replace("\r", "")
@@ -206,6 +223,8 @@ class TreeBuilder:
                 parent_cell=parent_cell,
                 control_points=points,
                 heading_level=heading_level,
+                heading_source=HeadingSource.OUTLINE_LEVEL if heading_level is not None else None,
+                style_name=styles[paragraph.style_id].local_name if 0 <= paragraph.style_id < len(styles) else "",
                 head=self._head(paragraph.para_shape_id) if kind == Kind.PARAGRAPH and text.strip() else None,
                 runs=self._text_runs(paragraph, len(text)),
             )
@@ -469,6 +488,21 @@ _LINE_HYPHEN = "\x18"
 _ALIGNMENT_CELL_LIMIT = 1_000_000
 #: 정렬 표에서 닿을 수 없는 칸의 점수.
 _UNREACHABLE = -(2**62)
+
+
+def _all_nodes(nodes: Sequence[Node]) -> Iterator[Node]:
+    for node in nodes:
+        yield node
+        yield from _all_nodes(node.children)
+
+
+def _look_of(node: Node) -> ParagraphLook | None:
+    """공백 아닌 글자의 서식. 서식 구간이 글과 어긋나 비었으면 None."""
+    text = node.text or ""
+    styled = [run for run in node.runs if any(not char.isspace() for char in text[run.start : run.end])]
+    if not styled:
+        return None
+    return ParagraphLook(text, node.style_name, max(run.size for run in styled), all(run.bold for run in styled))
 
 
 def _all_text(node: Node) -> Iterator[str]:
@@ -760,7 +794,9 @@ def freeze(
         table=node.table,
         cell=node.cell,
         runs=node.runs,
-        heading=HeadingInfo(node.heading_level, HeadingSource.OUTLINE_LEVEL) if node.heading_level else None,
+        heading=HeadingInfo(node.heading_level, node.heading_source)
+        if node.heading_level and node.heading_source
+        else None,
         latex=node.latex,
         list_item=list_item,
         numbering=numbering,

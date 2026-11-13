@@ -1,16 +1,17 @@
 """REQ-SRV-009·REQ-VIEW-004: 래스터 함수를 주면 썸네일과 쪽 PNG만 담는 raster 방식 패키지를 만든다."""
 
 import json
-import os
-from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 
 from docengine.engines.hwp import convert
 from docengine.errors import ErrorCode, ParseError
 from docengine.package import build_package
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+pytestmark = pytest.mark.corpus
+
+CORPUS = corpus_root()
 TEXT = "oss/rhwp/143E433F503322BD33.hwp"
 PNG = b"\x89PNG\r\n\x1a\nfake"
 

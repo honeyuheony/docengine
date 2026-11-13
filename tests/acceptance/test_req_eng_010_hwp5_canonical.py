@@ -4,7 +4,6 @@
 """
 
 import json
-import os
 import re
 import xml.etree.ElementTree as ET
 from functools import cache
@@ -12,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from external_inputs import corpus_root
 from jsonschema import Draft202012Validator
 from rea_hwp import HwpDocument, RenderOptions, page_to_svg, render_pages
 from rea_hwp import Image as SceneImage
@@ -37,8 +37,8 @@ from docengine.model import (
 )
 from docengine.view.svg import page_svg
 
-#: 이 기계의 H1 말뭉치. 다른 기계는 REA_HWP_CORPUS로 위치를 준다.
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+#: REA_HWP_CORPUS로 준 H1 말뭉치. 주지 않으면 corpus 표시가 있는 시험을 건너뛴다.
+CORPUS = corpus_root()
 REPO = Path(__file__).resolve().parents[2]
 SCHEMA = Draft202012Validator(
     json.loads((REPO / "docs" / "spec" / "canonical.schema.json").read_text(encoding="utf-8"))
@@ -92,6 +92,7 @@ def test_req_eng_010_hwp5_main_engine_is_rea_hwp() -> None:
 
 
 @pytest.mark.parametrize("relative", SAMPLES)
+@pytest.mark.corpus
 def test_req_eng_010_canonical_passes_schema_and_invariants(relative: str) -> None:
     canonical = converted(relative).canonical
     errors = [
@@ -102,6 +103,7 @@ def test_req_eng_010_canonical_passes_schema_and_invariants(relative: str) -> No
 
 
 @pytest.mark.parametrize("relative", SAMPLES)
+@pytest.mark.corpus
 def test_req_eng_010_every_drawn_glyph_of_rea_hwp_is_kept_in_order(relative: str) -> None:
     expected = [
         (
@@ -119,6 +121,7 @@ def test_req_eng_010_every_drawn_glyph_of_rea_hwp_is_kept_in_order(relative: str
 
 
 @pytest.mark.parametrize("relative", SAMPLES)
+@pytest.mark.corpus
 def test_req_eng_010_pages_match_rea_hwp_page_sizes(relative: str) -> None:
     pages = converted(relative).canonical.pages or ()
     assert [(p.page, p.width, p.height) for p in pages] == [
@@ -126,6 +129,7 @@ def test_req_eng_010_pages_match_rea_hwp_page_sizes(relative: str) -> None:
     ]
 
 
+@pytest.mark.corpus
 def test_req_eng_010_pictures_keep_bytes_and_uncropped_boxes() -> None:
     conversion = converted(EQUATION_PICTURE)
     pages = conversion.canonical.pages or ()
@@ -137,12 +141,14 @@ def test_req_eng_010_pictures_keep_bytes_and_uncropped_boxes() -> None:
     assert images[0].box[:2] == (x, y)
 
 
+@pytest.mark.corpus
 def test_req_eng_010_element_ids_are_source_addresses() -> None:
     elements = list(iter_all_elements(converted(TABLES).canonical.document))
     assert all(address.is_hwp_address(e.id) and e.id == e.source_address for e in elements)
     assert [e.id for e in converted(TABLES).canonical.document.body] == ["s0"]
 
 
+@pytest.mark.corpus
 def test_req_eng_010_table_cells_are_addressed_by_row_and_col() -> None:
     elements = list(iter_all_elements(converted(TABLES).canonical.document))
     cells = [e for e in elements if e.kind is Kind.TABLE_CELL]
@@ -153,6 +159,7 @@ def test_req_eng_010_table_cells_are_addressed_by_row_and_col() -> None:
 
 
 @pytest.mark.parametrize("relative", SAMPLES)
+@pytest.mark.corpus
 def test_req_eng_010_every_paragraph_with_text_has_anchor_on_a_rendered_page(relative: str) -> None:
     canonical = converted(relative).canonical
     page_numbers = {page.page for page in canonical.pages or ()}
@@ -164,6 +171,7 @@ def test_req_eng_010_every_paragraph_with_text_has_anchor_on_a_rendered_page(rel
     assert unanchored == []
 
 
+@pytest.mark.corpus
 def test_req_eng_010_paragraph_glyphs_are_owned_by_their_paragraph() -> None:
     canonical = converted(TEXT).canonical
     texts = {e.id: e.text or "" for e in iter_all_elements(canonical.document)}
@@ -179,6 +187,7 @@ def test_req_eng_010_paragraph_glyphs_are_owned_by_their_paragraph() -> None:
         assert "\r" not in texts[element]
 
 
+@pytest.mark.corpus
 def test_req_eng_010_engine_run_streams_every_page_in_order() -> None:
     stream = run(corpus_bytes(TABLES), "a.hwp", EngineOptions())
     numbers = [page.page for page in stream]
@@ -192,6 +201,7 @@ def is_private_use(char: str) -> bool:
     return 0xE000 <= ord(char) <= 0xF8FF or ord(char) >= 0xF0000
 
 
+@pytest.mark.corpus
 def test_req_eng_010_equation_glyphs_are_drawn_as_unicode_and_keep_source() -> None:
     runs = [
         item
@@ -216,18 +226,22 @@ def owners_of(relative: str, kind: type) -> dict[Kind, int]:
     return counts
 
 
+@pytest.mark.corpus
 def test_req_eng_010_table_borders_are_owned_by_tables() -> None:
     assert owners_of(TABLES, Line).get(Kind.TABLE, 0) > 20
 
 
+@pytest.mark.corpus
 def test_req_eng_010_pictures_are_owned_by_picture_elements() -> None:
     assert owners_of(EQUATION_PICTURE, Image) == {Kind.PICTURE: 1}
 
 
+@pytest.mark.corpus
 def test_req_eng_010_equation_glyphs_are_owned_by_formula_elements() -> None:
     assert owners_of(EQUATION_PICTURE, GlyphRun).get(Kind.FORMULA, 0) > 50
 
 
+@pytest.mark.corpus
 def test_req_eng_010_cells_are_anchored_by_their_cell_boxes() -> None:
     canonical = converted(TABLES).canonical
     cells = [e for e in iter_all_elements(canonical.document) if e.kind is Kind.TABLE_CELL]
@@ -253,6 +267,7 @@ def has_text(element: Any) -> bool:
 
 
 @pytest.mark.parametrize("relative", SAMPLES)
+@pytest.mark.corpus
 def test_req_eng_010_every_element_with_something_to_draw_has_anchor(relative: str) -> None:
     canonical = converted(relative).canonical
     missing = [
@@ -263,6 +278,7 @@ def test_req_eng_010_every_element_with_something_to_draw_has_anchor(relative: s
     assert missing == []
 
 
+@pytest.mark.corpus
 def test_req_eng_010_engine_run_hands_over_picture_bytes_of_the_canonical() -> None:
     stream = run(corpus_bytes(EQUATION_PICTURE), "a.hwp", EngineOptions())
     result = stream.result()
@@ -280,6 +296,7 @@ def hatch_fills(relative: str) -> list[tuple[int, Fill]]:
     ]
 
 
+@pytest.mark.corpus
 def test_req_eng_010_hatch_rect_of_rea_hwp_is_kept_as_hatch_fill() -> None:
     # rea-hwp 장면 Rect(30514, 26637, 20227×2882 HU). 쪽 높이 841.88pt를 정수 pt로 자른 841을 4pt 칸으로 나눈 나머지가 격자 원점 y다.
     [(page, fill)] = hatch_fills(HATCHED)
@@ -291,6 +308,7 @@ def test_req_eng_010_hatch_rect_of_rea_hwp_is_kept_as_hatch_fill() -> None:
     )
 
 
+@pytest.mark.corpus
 def test_req_eng_010_canonical_with_hatch_passes_schema_and_round_trips() -> None:
     canonical = converted(HATCHED).canonical
     text = to_json(canonical)
@@ -307,6 +325,7 @@ def stroked_paths(svg: str, color: str) -> list[tuple[list[float], str | None]]:
     ]
 
 
+@pytest.mark.corpus
 def test_req_eng_010_page_svg_draws_hatch_where_rea_hwp_draws_it() -> None:
     conversion = converted(HATCHED)
     page = (conversion.canonical.pages or ())[0]

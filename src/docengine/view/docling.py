@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from docengine.model import Canonical, Element, Kind
+from docengine.model.grid import check_table_grids
 
 #: docling-core 2.90.0의 DoclingDocument 스키마 판.
 DOCLING_VERSION = "1.10.0"
@@ -120,6 +121,8 @@ def _text_item(element: Element, label: str | None) -> dict[str, Any]:
 
 
 def docling_document(canonical: Canonical) -> dict[str, Any]:
+    # num_rows·num_cols를 받은 쪽이 그 크기로 격자를 만든다. 엔진을 거치지 않은 정본도 여기서 막는다.
+    check_table_grids(canonical.document)
     exported = _Exported()
     document = canonical.document
     _export(document.body, exported, "body")

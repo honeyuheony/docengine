@@ -1,7 +1,6 @@
 """REQ-PAR-030~037, REQ-LINK-005: 검색용 청크. 글자 보존은 markdown-it으로 다시 읽어 원문 글자와 맞춰 본다."""
 
 import json
-import os
 import re
 import time
 from collections import Counter
@@ -11,17 +10,32 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from external_inputs import corpus_root
 from jsonschema import Draft202012Validator
 from markdown_it import MarkdownIt
 
 from docengine import api
 from docengine.engines.hwp import convert
 from docengine.link import locate
-from docengine.model import Canonical, Kind, iter_all_elements
+from docengine.model import (
+    SCHEMA_VERSION,
+    Canonical,
+    Document,
+    Element,
+    EngineLog,
+    HeadingInfo,
+    HeadingSource,
+    IdStability,
+    Kind,
+    Metadata,
+    Method,
+    ResultVersion,
+    iter_all_elements,
+)
 from docengine.understand.chunks import _pieces, _split_html_table, _split_lines, _top_level_rows
 from docengine.understand.markdown import Options, blocks_of
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 SPEC = Path(__file__).parents[2] / "docs" / "spec"
 SAMPLES = [
     "oss/rhwp/143E433F503322BD33.hwp",
@@ -127,6 +141,7 @@ def list_item_depths(markdown: str) -> list[tuple[int, str]]:
 
 @pytest.mark.parametrize("relative", SAMPLES)
 @pytest.mark.parametrize("ceiling", [1200, 300])
+@pytest.mark.corpus
 def test_req_par_030_every_chunk_is_within_the_ceiling(relative: str, ceiling: int) -> None:
     chunks = api.chunk(canonical_of(relative), ceiling=ceiling)
     assert chunks
@@ -207,6 +222,7 @@ def test_req_par_031_header_row_part_points_at_the_header_row_elements() -> None
     assert "둘째 행" not in texts
 
 
+@pytest.mark.corpus
 def test_req_par_031_real_table_whose_first_row_exceeds_the_ceiling_keeps_that_row() -> None:
     chunks = api.chunk(canonical_of("oss/rhwp/aift.hwp"), context_header=False)
     text = "".join(str(c["text"]) for c in chunks)
@@ -265,7 +281,42 @@ def test_req_par_032_context_header_has_title_and_section_path_and_can_be_turned
     assert not str(without[0]["text"]).startswith("큰 제목 >")
 
 
+def canonical_with_endnote(note_kind: Kind) -> Canonical:
+    def element(kind: Kind, element_id: str, text: str | None = None, **fields: Any) -> Element:
+        return Element(element_id, kind, element_id, Method.SOURCE_STRUCTURE, (), text=text, **fields)
+
+    body = (
+        element(Kind.HEADING, "s0.p0", "기하", heading=HeadingInfo(1, HeadingSource.OUTLINE_LEVEL)),
+        element(Kind.PARAGRAPH, "s0.p1", "기하 문항의 짧은 본문"),
+    )
+    note = element(note_kind, "s0.p1.c0", children=(element(Kind.PARAGRAPH, "s0.p1.c0/p0", "공통 문항의 풀이"),))
+    return Canonical(
+        SCHEMA_VERSION,
+        ResultVersion(1, 1),
+        Metadata(),
+        Document(body, (), (note,), (), 0.0),
+        (),
+        EngineLog((), False, ()),
+        IdStability.SOURCE,
+        (),
+        pages=(),
+    )
+
+
+@pytest.mark.parametrize("note_kind", [Kind.FOOTNOTE, Kind.ENDNOTE])
+def test_req_par_034_note_definitions_after_body_do_not_inherit_last_section_path(note_kind: Kind) -> None:
+    # 형식에 기대지 않고 정본을 직접 만든다. 작은 절끼리 합치는 상한 안이어도 각주·미주 묶음은 본문 절과 합치지 않는다.
+    chunks = api.chunk(canonical_with_endnote(note_kind), context_header=False)
+
+    assert [(c["role"], c["section_path"], c["heading_text"]) for c in chunks] == [
+        ("body", ["기하"], "기하"),
+        ("note", [], ""),
+    ]
+    assert "공통 문항의 풀이" in str(chunks[1]["text"]) and "공통 문항의 풀이" not in str(chunks[0]["text"])
+
+
 @pytest.mark.parametrize("relative", [*SAMPLES, *FIDELITY_SAMPLES])
+@pytest.mark.corpus
 def test_req_par_033_body_letters_are_in_exactly_one_chunk(relative: str) -> None:
     canonical = canonical_of(relative)
     chunks = api.chunk(canonical, context_header=False)
@@ -277,6 +328,7 @@ def test_req_par_033_body_letters_are_in_exactly_one_chunk(relative: str) -> Non
     assert (found - wanted) == Counter()
 
 
+@pytest.mark.corpus
 def test_req_par_034_chunks_pass_the_published_schema_and_have_unique_ids() -> None:
     validator = Draft202012Validator(json.loads((SPEC / "chunk.schema.json").read_text(encoding="utf-8")))
     for relative in SAMPLES:
@@ -288,6 +340,7 @@ def test_req_par_034_chunks_pass_the_published_schema_and_have_unique_ids() -> N
         assert all(c["source_kind"] == "hwp5" and c["source_name"] == "표본" for c in chunks)
 
 
+@pytest.mark.corpus
 def test_req_par_034_pages_and_reading_order_come_from_the_elements() -> None:
     canonical = canonical_of(SAMPLES[2])
     chunks = api.chunk(canonical)
@@ -325,6 +378,7 @@ def test_req_par_037_spec_and_schema_are_published_with_a_version() -> None:
 
 
 @pytest.mark.parametrize("relative", SAMPLES)
+@pytest.mark.corpus
 def test_req_link_005_every_chunk_has_boxes_through_locate(relative: str) -> None:
     canonical = canonical_of(relative)
     chunks = api.chunk(canonical)

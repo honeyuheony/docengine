@@ -1,16 +1,17 @@
 """REQ-MOD-009: hwp5·hwpx 문단 모양의 머리 종류가 「개요」인 문단은 개요 수준을 등급으로 가진 제목 요소다."""
 
-import os
-from pathlib import Path
+import pytest
+from external_inputs import corpus_root
 
 from docengine.engines.hwp import convert
 from docengine.engines.hwpx import read_tree
 from docengine.model import TEXT_BLOCK_KINDS, HeadingSource, Kind, iter_all_elements
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 OUTLINE = CORPUS / "_clones/hwpjs/legacy/rust/crates/hwp-core/tests/fixtures/outline"
 
 
+@pytest.mark.corpus
 def test_outline_paragraphs_become_headings_with_levels() -> None:
     path = OUTLINE.with_suffix(".hwp")
     assert path.is_file(), f"쌍 표본 {path}이 없다. REA_HWP_CORPUS에 rea-hwp 말뭉치 폴더를 준다."
@@ -25,6 +26,7 @@ def test_outline_paragraphs_become_headings_with_levels() -> None:
     assert all((e.text or "").strip() for e in headings)
 
 
+@pytest.mark.corpus
 def test_hwpx_outline_paragraphs_are_headings_too() -> None:
     tree = read_tree(OUTLINE.with_suffix(".hwpx").read_bytes())
 

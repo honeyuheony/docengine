@@ -1,21 +1,21 @@
 """비교 대상 「docengine」: 정본에서 만든 엔진 결과가 rea-hwp 단독 러너와 같은 채점 입력을 내는지 본다."""
 
 import json
-import os
 from functools import cache
 from pathlib import Path
 from typing import Any
 
 import pytest
 import rea_hwp
+from external_inputs import corpus_root
 from rea_hwp import HwpDocument, RenderOptions, render_pages
 
 from docengine import cli
 from docengine.bench import canonical_result, rea_hwp_runner
 from docengine.engines.hwp import Conversion, convert
 
-#: 이 기계의 H1 말뭉치. 다른 기계는 REA_HWP_CORPUS로 위치를 준다.
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+#: REA_HWP_CORPUS로 준 H1 말뭉치. 주지 않으면 corpus 표시가 있는 시험을 건너뛴다.
+CORPUS = corpus_root()
 TEXT = "oss/rhwp/143E433F503322BD33.hwp"
 TABLES = "oss/rhwp/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp"
 EQUATION_PICTURE = "oss/hwpjs/legacy__rust__crates__hwp-core__tests__fixtures__latex.hwp"
@@ -65,6 +65,7 @@ def close(left: Any, right: Any) -> bool:
 
 
 @pytest.mark.parametrize("relative", SAMPLES)
+@pytest.mark.corpus
 def test_docengine_glyph_rows_match_rea_hwp_runner(relative: str) -> None:
     expected = [glyph_rows(page) for page in runner_pages(relative)]
     actual = [glyph_rows(page) for page in docengine_pages(relative)]
@@ -75,6 +76,7 @@ def test_docengine_glyph_rows_match_rea_hwp_runner(relative: str) -> None:
 
 
 @pytest.mark.parametrize("relative", SAMPLES)
+@pytest.mark.corpus
 def test_docengine_page_sizes_and_image_boxes_match_rea_hwp_runner(relative: str) -> None:
     def shape(page: dict[str, Any]) -> list[Any]:
         return [round(page["width"], 3), round(page["height"], 3), page["images"]]
@@ -102,6 +104,7 @@ def line_groups(page: dict[str, Any], kept: set[int]) -> set[frozenset[int]]:
 
 
 @pytest.mark.parametrize("relative", [TEXT, SUPERSCRIPT, HANCOM_SYMBOLS])
+@pytest.mark.corpus
 def test_docengine_line_groups_match_rea_hwp_runner_on_paragraph_lines(relative: str) -> None:
     # 쪽 번호·바탕쪽 글줄은 rea-hwp가 문단 없이 내고 정본에 아직 소유 요소가 없어 비교에서 뺀다.
     # 글자처럼 놓인 수식 글자는 정본 글줄 상자에 기준선이 없어 러너의 기준선 규칙을 옮길 수 없다(수식 문서는 표본에서 뺌).
@@ -114,6 +117,7 @@ def test_docengine_line_groups_match_rea_hwp_runner_on_paragraph_lines(relative:
     assert differing == []
 
 
+@pytest.mark.corpus
 def test_bench_command_scores_first_h1_document_with_docengine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("REA_HWP_CORPUS", str(CORPUS))
     out = tmp_path / "h1"
@@ -154,6 +158,7 @@ def test_failed_docengine_render_is_predicted_broken(tmp_path: Path) -> None:
     assert (result.rendered, result.broken) == (False, True)
 
 
+@pytest.mark.corpus
 def test_glyph_map_coverage_counts_letters_of_laid_out_paragraphs() -> None:
     mapped, letters = canonical_result.glyph_map_coverage(converted(TABLES).canonical.document)
     assert letters > 1000

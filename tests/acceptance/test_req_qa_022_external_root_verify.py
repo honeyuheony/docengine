@@ -2,13 +2,13 @@
 
 import csv
 import hashlib
-import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 
 REPO = Path(__file__).resolve().parents[2]
 FETCH = REPO / "tools" / "fetch_corpus.py"
@@ -107,13 +107,9 @@ def test_req_qa_022_verify_all_match_exits_zero(tmp_path: Path) -> None:
     assert match and match.groups() == ("1", "0", "0")
 
 
+@pytest.mark.corpus
 def test_req_qa_022_h1_external_root_all_match() -> None:
-    root = os.environ.get("REA_HWP_CORPUS")
-    if not root:
-        reason = "REA_HWP_CORPUS가 없어 저장소 밖 H1 폴더 대조를 건너뛴다"
-        print(reason)
-        pytest.skip(reason)
-    result = _run("--verify", "--bundle", "h1", "--root", root)
+    result = _run("--verify", "--bundle", "h1", "--root", str(corpus_root()))
     assert result.returncode == 0, result.stdout[-2000:]
     match = SUMMARY.search(result.stdout)
     assert match and match.groups() == ("548", "0", "0"), result.stdout[-2000:]

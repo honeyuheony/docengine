@@ -2,17 +2,16 @@
 
 import dataclasses
 import json
-import os
-from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 
 from docengine import api
 from docengine.errors import WarningCode
 from docengine.model import Canonical, FormatCode, WarningRecord
 from docengine.package import VIEW_OUTPUT_VERSION, build_package, stream_files, stream_head, verify_package
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 
 
 def degraded(content: bytes, name: str) -> Canonical:
@@ -52,6 +51,7 @@ def test_req_view_006_csv_package_flow_view_is_the_grid() -> None:
     assert "data-sheet" in files["flow.html"].decode("utf-8")
 
 
+@pytest.mark.corpus
 def test_req_eng_047_document_with_pages_has_no_flow_view() -> None:
     canonical = api.parse(CORPUS / "oss/rhwp/143E433F503322BD33.hwp")
     assert "flow.html" not in dict(build_package(canonical, {}))

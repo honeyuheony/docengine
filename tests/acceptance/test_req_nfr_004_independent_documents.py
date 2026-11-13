@@ -4,9 +4,12 @@ import os
 import subprocess
 import sys
 
+import pytest
 from test_req_api_001_public_api import CORPUS, TEXT, without_timings
 
 from docengine import api
+
+pytestmark = pytest.mark.corpus
 
 OTHERS = [
     CORPUS / "oss/rhwp/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp",

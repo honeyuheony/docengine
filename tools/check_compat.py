@@ -7,11 +7,12 @@ import argparse
 import importlib
 import json
 import logging
+import re
 import sys
 from pathlib import Path
 from typing import Any
 
-from extract_docparse_contract import CONTRACT_LOGGERS, CONTRACT_NAMES, describe_name
+from extract_docparse_contract import CONTRACT_LOGGERS, CONTRACT_NAMES, OMITTED_KEY, describe_name
 
 EXIT_OK = 0
 EXIT_DEFECT = 1
@@ -85,8 +86,12 @@ def check_names() -> int:
 
 
 def comparable(description: dict[str, Any]) -> dict[str, Any]:
-    """비교할 부분만 남긴다: 종류, 매개변수(이름·kind·has_default·형)와 반환 형, 필드, enum 구성원 이름."""
+    """비교할 부분만 남긴다: 종류, 상위 클래스, 정의 모듈, 매개변수(이름·kind·has_default·형)와 반환 형, 기본값의 값,
+    필드, frozen 여부, 공개 메서드, enum 구성원 이름과 값, 예외의 code 속성. 기준에 없는 부분은 비교하지 않는다."""
     view: dict[str, Any] = {"kind": description["kind"]}
+    for part in ("bases", "defined_in", "code", "frozen", "methods"):
+        if part in description:
+            view[part] = description[part]
     signature = description.get("signature") or {}
     if "parameters" in signature:
         view["parameters"] = [
@@ -94,10 +99,16 @@ def comparable(description: dict[str, Any]) -> dict[str, Any]:
             for parameter in signature["parameters"]
         ]
         view["return"] = signature["return"]
+        view["defaults"] = [
+            [parameter["name"], parameter.get("default")]
+            for parameter in signature["parameters"]
+            if parameter["has_default"]
+        ]
     if "fields" in description:
         view["fields"] = description["fields"]
     if "members" in description:
         view["members"] = [member["name"] for member in description["members"]]
+        view["member_values"] = [[member["name"], member.get("value")] for member in description["members"]]
     return view
 
 
@@ -141,16 +152,146 @@ def check_signatures(reference: dict[str, Any]) -> int:
     return EXIT_DEFECT if mismatches else EXIT_OK
 
 
+def _pattern_kind(pattern: str) -> str:
+    """str_pattern의 숫자·글자 자리 수를 지워 구분 부호 모양만 남긴다(9:99와 9:999를 같게 본다)."""
+    return "str:" + re.sub(r"a+", "a", re.sub(r"9+", "9", pattern))
+
+
+def shape_kinds(shape: Any, path: str, found: dict[str, set[str]]) -> None:
+    """표본 출력 구조를 「위치 → 그 위치에서 본 형 이름들」로 편다. 위치는 데이터 클래스.필드와 컨테이너 안([])이다."""
+    kinds = found.setdefault(path, set())
+    if shape is None:
+        return
+    if isinstance(shape, str):
+        kinds.add(shape)
+        return
+    if isinstance(shape, list):
+        for item in shape:
+            shape_kinds(item, path, found)
+        return
+    if not isinstance(shape, dict):
+        kinds.add(type(shape).__name__)
+        return
+    if "one_of" in shape:
+        for item in shape["one_of"]:
+            shape_kinds(item, path, found)
+    elif "str_pattern" in shape:
+        kinds.add(_pattern_kind(shape["str_pattern"]))
+    elif "enum" in shape:
+        kinds.add(f"enum:{shape['enum']}")
+    elif "dataclass" in shape or "namedtuple" in shape or "object" in shape:
+        label = shape.get("dataclass") or shape.get("namedtuple") or shape["object"]
+        kinds.add(label)
+        inner = shape.get("fields") or shape.get("attributes") or {}
+        for name, value in (inner.get("dict") or {}).items():
+            shape_kinds(value, f"{label}.{name}", found)
+    elif "dict" in shape:
+        kinds.add("dict")
+        for name, value in shape["dict"].items():
+            shape_kinds(value, f"{path}.{name}", found)
+        if OMITTED_KEY in shape:
+            shape_kinds(shape[OMITTED_KEY].get("value"), f"{path}.{OMITTED_KEY}", found)
+    else:
+        containers = [key for key in ("list", "tuple", "set", "frozenset") if key in shape]
+        if containers:
+            kinds.add(containers[0])
+            shape_kinds(shape[containers[0]], f"{path}[]", found)
+        else:
+            for name, value in shape.items():
+                shape_kinds(value, f"{path}.{name}", found)
+
+
+#: 표본 출력 항목 이름 → 그 값을 낸 호출 이름(sample.calls의 열쇠). 나머지는 항목 이름과 같다.
+_SHAPE_CALLS = {"write_okf_return": "write_okf", "write_okf_files": "write_okf"}
+
+
+def comparable_shapes(contract: dict[str, Any]) -> dict[str, Any]:
+    """호출이 성공한 표본 출력 항목. extractor_for의 methods는 출력이 아니라 시그니처라서 뺀다."""
+    sample = contract.get("sample") or {}
+    calls = sample.get("calls") or {}
+    shapes = {}
+    for name, shape in (sample.get("shapes") or {}).items():
+        call = calls.get(_SHAPE_CALLS.get(name, name)) or {}
+        if call.get("call") is None:
+            continue
+        shapes[name] = (
+            {key: value for key, value in shape.items() if key != "methods"} if name == "extractor_for" else shape
+        )
+    return shapes
+
+
+def shape_differences(reference: dict[str, Any], actual: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """두 추출 JSON에서 호출이 모두 성공한 표본 출력 구조를 위치마다 비교한다. 실제 쪽에 기준에 없던 형이 나오거나
+    한쪽에만 있는 위치를 차이로 낸다. 형은 표본 문서마다 다를 수 있으므로 사람이 읽고 판단한다.
+    두 번째 값은 한쪽이라도 호출이 실패해 비교하지 못한 항목이다."""
+    expected_shapes, actual_shapes = comparable_shapes(reference), comparable_shapes(actual)
+    names = ((reference.get("sample") or {}).get("shapes") or {}).keys() | (
+        (actual.get("sample") or {}).get("shapes") or {}
+    ).keys()
+    both = expected_shapes.keys() & actual_shapes.keys()
+    expected_kinds: dict[str, set[str]] = {}
+    actual_kinds: dict[str, set[str]] = {}
+    for name in both:
+        shape_kinds(expected_shapes[name], name, expected_kinds)
+        shape_kinds(actual_shapes[name], name, actual_kinds)
+    lines = []
+    for path in sorted(set(expected_kinds) | set(actual_kinds)):
+        expected = expected_kinds.get(path)
+        found = actual_kinds.get(path)
+        if expected is None:
+            lines.append(f"{path}: 기준에 없음 / 실제 {sorted(found or ())}")
+        elif found is None:
+            lines.append(f"{path}: 기준 {sorted(expected)} / 실제에 없음")
+        elif found - expected:
+            lines.append(f"{path}: 기준 {sorted(expected)} / 실제 {sorted(found)}")
+    return lines, sorted(names - both)
+
+
+def check_shapes(reference_argument: str, actual_argument: str) -> int:
+    try:
+        reference, actual = (_load_contract(argument) for argument in (reference_argument, actual_argument))
+    except UnreadableReference as error:
+        print(f"검사불가: 추출 JSON을 읽지 못했습니다({error}).")
+        return EXIT_UNCHECKABLE
+    if not (reference.get("sample") and actual.get("sample")):
+        print("검사불가: 두 추출 JSON 모두 --sample로 뽑은 sample이 있어야 합니다.")
+        return EXIT_UNCHECKABLE
+    lines, unchecked = shape_differences(reference, actual)
+    print(f"표본 구조 차이 {len(lines)}, 비교하지 못한 항목 {len(unchecked)}")
+    for line in lines:
+        print(f"  {line}")
+    if unchecked:
+        print(f"  비교하지 못함(한쪽 호출 실패나 한쪽에만 있는 항목): {', '.join(unchecked)}")
+    return EXIT_DEFECT if lines else EXIT_OK
+
+
+def _load_contract(argument: str) -> dict[str, Any]:
+    try:
+        text = argument if argument.lstrip().startswith("{") else Path(argument).read_text(encoding="utf-8")
+        loaded = json.loads(text)
+    except (OSError, UnicodeDecodeError, ValueError) as error:
+        raise UnreadableReference(type(error).__name__) from error
+    if not isinstance(loaded, dict):
+        raise UnreadableReference("JSON이 객체가 아님")
+    return loaded
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("check", choices=("names", "signatures"))
+    parser.add_argument("check", choices=("names", "signatures", "shapes"))
     parser.add_argument(
         "--reference-json",
         help="기준 계약: tools/extract_docparse_contract.py가 쓴 파일 경로나 그 JSON 문자열. 주지 않으면 REFERENCE_CONTRACT",
     )
+    parser.add_argument("--actual-json", help="shapes: 호환 계층에서 --sample로 뽑은 추출 JSON 파일 경로나 JSON 문자열")
     args = parser.parse_args(argv)
     if args.check == "names":
         return check_names()
+    if args.check == "shapes":
+        if args.reference_json is None or args.actual_json is None:
+            print("검사불가: shapes는 --reference-json과 --actual-json이 모두 있어야 합니다.")
+            return EXIT_UNCHECKABLE
+        return check_shapes(args.reference_json, args.actual_json)
     if args.reference_json is None:
         return check_signatures(REFERENCE_CONTRACT)
     try:

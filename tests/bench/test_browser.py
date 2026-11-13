@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from docengine.bench.browser import Browser
 from docengine.bench.ink import svg_ink_mask
 
@@ -17,6 +19,7 @@ HTML = (
 )
 
 
+@pytest.mark.browser
 def test_browser_draws_svg_and_html_at_ink_resolution(tmp_path: Path) -> None:
     (tmp_path / "a.svg").write_text(SVG, encoding="utf-8")
     (tmp_path / "a.html").write_text(HTML, encoding="utf-8")
@@ -32,6 +35,7 @@ def test_browser_draws_svg_and_html_at_ink_resolution(tmp_path: Path) -> None:
     assert (reference.width, reference.height) == (svg_mask.width, svg_mask.height)
 
 
+@pytest.mark.browser
 def test_browser_select_all_copies_text_layer_not_visible_glyphs(tmp_path: Path) -> None:
     (tmp_path / "a.html").write_text(HTML, encoding="utf-8")
     with Browser() as browser:

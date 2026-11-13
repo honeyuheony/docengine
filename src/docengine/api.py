@@ -14,8 +14,10 @@ from docengine import link, package
 from docengine.engines import Detection, EngineOptions, run
 from docengine.engines import detect as _detect
 from docengine.errors import ErrorCode, ParseError
-from docengine.model import RESULT_VERSION, SCHEMA_VERSION, Box, Canonical, from_json
+from docengine.model import Box, Canonical, from_json
 from docengine.model import to_json as _to_json
+from docengine.model.versions import Reprocess
+from docengine.model.versions import needs_reprocess as _needs_reprocess
 from docengine.understand.chunks import chunk as _chunk
 from docengine.understand.markdown import to_markdown as _to_markdown
 from docengine.view.docling import docling_document
@@ -172,5 +174,6 @@ def locate_cell(canonical: Canonical, table_id: str, row: int, col: int) -> list
 
 
 def needs_reprocess(canonical: Canonical) -> bool:
-    """지금 판의 스키마·결과 판과 다르게 만든 정본이면 다시 만들어야 한다(REQ-VER-009)."""
-    return canonical.schema_version != SCHEMA_VERSION or canonical.result_version != RESULT_VERSION
+    """스키마·결과 판이 지금 판보다 뒤처진 정본이면 참이다. 더 새 판은 다시 만들지 않는다(REQ-VER-009)."""
+    advice = _needs_reprocess(canonical.schema_version, canonical.result_version)
+    return any(level is not Reprocess.NONE for level in (advice.schema, advice.document_model, advice.page_model))

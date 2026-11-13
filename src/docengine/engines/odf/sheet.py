@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 
+from docengine.engines.grid_model import check_sheet_grid, copied_cell_text, font_text
 from docengine.engines.limits import LimitGuard
 from docengine.engines.odf.blocks import SHAPE_NODES, plain_text, table_rows
 from docengine.engines.odf.styles import Styles, length_points
@@ -104,7 +105,7 @@ def _columns(table: Node, styles: Styles) -> tuple[list[tuple[int, int, str | No
     return ranges, widths
 
 
-def read_sheet(table: Node, styles: Styles, guard: LimitGuard) -> OdsSheet:
+def read_sheet(name: str, table: Node, styles: Styles, guard: LimitGuard) -> OdsSheet:
     sheet = OdsSheet()
     columns, widths = _columns(table, styles)
     formats = _Formats(styles)
@@ -123,6 +124,10 @@ def read_sheet(table: Node, styles: Styles, guard: LimitGuard) -> OdsSheet:
         sheet.first_col = min(position[1] for position in sheet.cells)
         sheet.last_row = max(position[0] for position in sheet.cells)
         sheet.last_col = max(position[1] for position in sheet.cells)
+    # 범위가 정해지면 행 높이를 펼치거나 칸 요소를 만들기 전에 막는다. 범위의 빈 자리도 칸 요소가 되므로 값 칸처럼 센다.
+    check_sheet_grid(name, sheet, guard)
+    area = (sheet.last_row - sheet.first_row + 1) * (sheet.last_col - sheet.first_col + 1)
+    guard.add_records(CELL_RECORD_WEIGHT * (area - len(sheet.cells)))
     # 정본의 ColumnWidth.col·RowHeight.row는 xlsx 원본처럼 1부터 센다(docs/spec/canonical.md). 셀 위치는 0부터다.
     for first, repeat, width in widths:
         for col in range(max(first, sheet.first_col), min(first + repeat, sheet.last_col + 1)):
@@ -163,6 +168,10 @@ def _read_row(
             value = _cell_value(cell, display)
             style = cell.get("style-name") or row_style or _column_style(columns, col)
             cell_format = formats.of(style)
+            copies = (min(row_index + row_repeat, _MAX_ROWS) - row_index) * (min(col + col_repeat, _MAX_COLS) - col)
+            # 반복 표기는 글 하나를 칸마다 복제하고, 스타일의 글꼴 이름은 칸마다 따라간다. 칸을 만들기 전에 센다.
+            shared = copied_cell_text(value, display, cell_format) if copies > 1 else font_text(cell_format)
+            guard.grids.add_text(copies * shared, "반복한 시트 칸")
             # 반복 칸은 값이 있을 때만 늘린다. 빈 칸 반복은 시트 끝까지 이어지는 것이 보통이다.
             for repeated_row in range(row_index, min(row_index + row_repeat, _MAX_ROWS)):
                 for repeated_col in range(col, min(col + col_repeat, _MAX_COLS)):

@@ -1,19 +1,14 @@
-import os
 from pathlib import Path
 
 import pymupdf
 import pytest
+from external_inputs import corpus_root
 
 from docengine.bench.reference import read_reference
 
 
 def reference_pdf(relative: str) -> Path:
-    root = os.environ.get("REA_HWP_CORPUS")
-    if not root:
-        reason = "REA_HWP_CORPUS가 없어 실제 정답 PDF 읽기를 건너뛴다"
-        print(reason)
-        pytest.skip(reason)
-    return Path(root) / "ref2022" / relative
+    return corpus_root() / "ref2022" / relative
 
 
 def _add_image(document: pymupdf.Document, width: int, height: int, rgb: bytes) -> int:
@@ -95,6 +90,7 @@ def pattern_pdf(path: Path, page_image: bool = False) -> Path:
     return path
 
 
+@pytest.mark.corpus
 def test_read_reference_marks_invisible_bitmap_in_table_cell_as_blank() -> None:
     pages = read_reference(reference_pdf("public/kr_156369107_189358975.pdf"))
     first = pages[0]
@@ -102,12 +98,14 @@ def test_read_reference_marks_invisible_bitmap_in_table_cell_as_blank() -> None:
     assert any(abs(x - 246) < 1 and abs(y - 470) < 1 and w < 4 for x, y, w, _ in blank)
 
 
+@pytest.mark.corpus
 def test_read_reference_keeps_visible_vertical_text_bitmaps_not_blank() -> None:
     pages = read_reference(reference_pdf("oss/rhwp/table-004.pdf"))
     assert len(pages[0].images) == 6
     assert pages[0].blank_images == frozenset()
 
 
+@pytest.mark.corpus
 def test_read_reference_keeps_light_gray_photo_not_blank() -> None:
     pages = read_reference(reference_pdf("oss/hwp-rs/crates__hwp__tests__integration__project__files__image_fill.pdf"))
     assert len(pages[0].images) == 1
@@ -127,6 +125,7 @@ def test_read_reference_keeps_page_bitmap_beside_pattern_as_picture(tmp_path: Pa
     assert pattern == [image for image in pages[0].images if image[2] < 10]
 
 
+@pytest.mark.corpus
 def test_read_reference_marks_hancom_tiling_pattern_bitmap_as_pattern_fill() -> None:
     pages = read_reference(reference_pdf("oss/pyhwp/tests__hwp5_tests__fixtures__shaperect.pdf"))
     assert pages[0].pattern_images == frozenset({0})
@@ -144,6 +143,7 @@ def test_read_reference_falls_back_to_size_lookup_when_draw_count_differs(tmp_pa
     assert pages[0].blank_images == frozenset()
 
 
+@pytest.mark.corpus
 def test_read_reference_marks_blank_circle_bitmaps_in_market_survey_by_drawn_xref() -> None:
     pages = read_reference(
         reference_pdf("oss/rhwp/task2070__1130000-201900011_D0150004-1-002_2017년기준 시장구조조사.pdf")

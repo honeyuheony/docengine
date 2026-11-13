@@ -11,11 +11,12 @@ import contextlib
 import hashlib
 import hmac
 import json
+import os
 import tarfile
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterator
 from concurrent.futures import Future
 from dataclasses import dataclass
 from importlib.metadata import version
@@ -24,7 +25,9 @@ from typing import Any, TypeVar
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
-from starlette.formparsers import MultiPartParser
+from starlette.datastructures import FormData
+from starlette.exceptions import HTTPException
+from starlette.formparsers import FormParser, MultiPartException, MultiPartParser
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
@@ -199,6 +202,38 @@ def _error(error: ParseError, retry_after: int | None = None) -> JSONResponse:
     headers = {"Retry-After": str(retry_after)} if retry_after is not None else None
     status = ERROR_CODES[error.code].http_status
     return JSONResponse({"error": error.code.value, "message": error.message}, status, headers=headers)
+
+
+def _result_key(process_secret: bytes, data: bytes, filename: str, password: str | None) -> str:
+    """보관·진행 중 공유의 키. 원본·파일 이름·비밀번호가 모두 같은 요청만 결과를 나눠 쓴다(REQ-SRV-025·026)."""
+    # 비밀번호는 프로세스마다 새로 뽑은 비밀값을 씌운 HMAC 안에만 들어가 키에서 거꾸로 맞춰 볼 수 없다.
+    material = json.dumps([hashlib.sha256(data).hexdigest(), filename, password]).encode("utf-8")
+    return hmac.new(process_secret, material, hashlib.sha256).hexdigest()
+
+
+async def _single_chunk(body: bytes) -> AsyncGenerator[bytes, None]:
+    yield body
+
+
+def _unauthorized(error: PermissionError) -> JSONResponse:
+    return JSONResponse({"error": "UNAUTHORIZED", "message": str(error)}, 401)
+
+
+class _BadField(Exception):
+    """폼 필드 값의 형식이 틀렸다. 400(BAD_REQUEST)으로 알린다."""
+
+
+def _package_key(form: Any) -> bytes | None:
+    text = str(form.get("key") or "")
+    if not text:
+        return None
+    try:
+        key = bytes.fromhex(text)
+    except ValueError:
+        key = b""
+    if len(key) != 32:
+        raise _BadField("key는 64자리 16진 문자열(AES-256 키)이어야 한다")
+    return key
 
 
 class _ClientGone(Exception):
@@ -407,19 +442,42 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
     shared = InFlight()
     retained = Retained(config.retention_seconds)
     metrics = _Metrics(Counter())
-    # 업로드 파일이 임시 디스크 파일로 넘어가지 않도록 요청 상한까지 메모리에 둔다(REQ-SRV-020).
-    MultiPartParser.spool_max_size = config.max_request_bytes
+    result_key_secret = os.urandom(32)
+    request_limit = config.max_request_bytes
+
+    class InMemoryMultiPartParser(MultiPartParser):
+        #: 업로드 파일이 임시 디스크 파일로 넘어가지 않도록 요청 상한까지 메모리에 둔다(REQ-SRV-020).
+        spool_max_size = request_limit
+
+    async def read_form(request: Request, body: bytes) -> FormData:
+        """request.form()과 같게 읽되 spool 크기는 이 앱의 파서에만 둔다(Starlette 전역을 바꾸지 않음)."""
+        content_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+        try:
+            if content_type == "multipart/form-data":
+                return await InMemoryMultiPartParser(request.headers, _single_chunk(body)).parse()
+            if content_type == "application/x-www-form-urlencoded":
+                return await FormParser(request.headers, _single_chunk(body)).parse()
+        except MultiPartException as error:
+            raise HTTPException(status_code=400, detail=error.message) from error
+        return FormData()
 
     async def read_checked(request: Request) -> bytes:
-        declared = int(request.headers.get("content-length") or 0)
-        if declared > config.max_request_bytes:
-            raise ParseError(ErrorCode.TOO_LARGE, f"요청 크기가 상한 {config.max_request_bytes}바이트를 넘었다")
-        body = await request.body()
-        if len(body) > config.max_request_bytes:
-            raise ParseError(ErrorCode.TOO_LARGE, f"요청 크기가 상한 {config.max_request_bytes}바이트를 넘었다")
+        """길이를 알리지 않은 본문도 상한을 넘는 조각에서 읽기를 멈춘다. 서명 머리글이 없으면 본문을 읽지 않는다."""
+        too_large = ParseError(ErrorCode.TOO_LARGE, f"요청 크기가 상한 {config.max_request_bytes}바이트를 넘었다")
+        if int(request.headers.get("content-length") or 0) > config.max_request_bytes:
+            raise too_large
+        signature = request.headers.get(SIGNATURE_HEADER, "")
+        if config.hmac_secret is not None and len(signature) != hashlib.sha256().digest_size * 2:
+            raise PermissionError("서명이 없거나 맞지 않는다")
+        received = bytearray()
+        async for piece in request.stream():
+            received += piece
+            if len(received) > config.max_request_bytes:
+                raise too_large
+        body = bytes(received)
         if config.hmac_secret is not None:
             expected = hmac.new(config.hmac_secret, body, hashlib.sha256).hexdigest()
-            if not hmac.compare_digest(expected, request.headers.get(SIGNATURE_HEADER, "")):
+            if not hmac.compare_digest(expected, signature):
                 raise PermissionError("서명이 없거나 맞지 않는다")
         return body
 
@@ -482,8 +540,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             return canonical
 
         try:
-            await read_checked(request)
-            form = await request.form()
+            form = await read_form(request, await read_checked(request))
             outputs = {item.strip() for item in str(form.get("outputs") or "package").split(",") if item.strip()}
             unknown = outputs - KNOWN_OUTPUTS
             if unknown:
@@ -498,8 +555,9 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             data = await upload.read()
             filename = upload.filename or ""
             password = str(form["password"]) if form.get("password") else None
-            seal = file_sealer(bytes.fromhex(str(form["key"]))) if form.get("key") else None
-            cache_key = hashlib.sha256(data + json.dumps([password is not None]).encode()).hexdigest()
+            package_key = _package_key(form)
+            seal = file_sealer(package_key) if package_key is not None else None
+            cache_key = _result_key(result_key_secret, data, filename, password)
             timeout_error = ParseError(ErrorCode.TIMEOUT, f"처리 시간 상한 {config.timeout_seconds}초를 넘었다")
             timer = asyncio.get_running_loop().call_later(config.timeout_seconds, work.stop, timeout_error)
             watcher = asyncio.create_task(_stop_on_disconnect(request.receive, work))
@@ -527,7 +585,9 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             # 받을 쪽이 없는 응답이다. 상태 코드는 기록용으로만 남는다.
             return Response(status_code=499)
         except PermissionError as error:
-            return JSONResponse({"error": "UNAUTHORIZED", "message": str(error)}, 401)
+            return _unauthorized(error)
+        except _BadField as error:
+            return JSONResponse({"error": "BAD_REQUEST", "message": str(error)}, 400)
         except ParseError as error:
             metrics.failures += 1
             if flight is not None:
@@ -539,7 +599,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
 
     async def render_endpoint(request: Request) -> Response:
         try:
-            form = await request.form()
+            form = await read_form(request, await read_checked(request))
             text, images = await _canonical_text_input(form)
             number = int(str(form.get("page") or "1"))
             output = str(form.get("format") or "svg")
@@ -569,12 +629,14 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             raise ParseError(
                 ErrorCode.MISSING_COMPONENT, f"{output} 출력에는 래스터 백엔드가 필요하다(아직 정하지 않음)"
             )
+        except PermissionError as error:
+            return _unauthorized(error)
         except ParseError as error:
             return _error(error)
 
     async def locate_endpoint(request: Request) -> Response:
         try:
-            form = await request.form()
+            form = await read_form(request, await read_checked(request))
             canonical, _ = await _document_input(form)
             query = json.loads(str(form.get("query") or "{}"))
             operation = query.get("op")
@@ -590,6 +652,8 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             else:
                 raise ParseError(ErrorCode.CORRUPT, f"모르는 조회 {operation}")
             return JSONResponse({"results": [list(item) for item in results]})
+        except PermissionError as error:
+            return _unauthorized(error)
         except ParseError as error:
             return _error(error)
 

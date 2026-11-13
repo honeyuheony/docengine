@@ -5,7 +5,7 @@ import io
 import zipfile
 
 from docengine.engines.base import Engine, EngineContext, EngineOptions
-from docengine.engines.grid_model import grid_sheet, sheet_element
+from docengine.engines.grid_model import check_sheet_grid, check_sheet_name, grid_sheet, sheet_element
 from docengine.engines.limits import LimitGuard
 from docengine.engines.ooxml import corrupt
 from docengine.engines.render import with_rendered_pages
@@ -69,7 +69,9 @@ def _read_sheets(data: bytes, guard: LimitGuard) -> tuple[tuple[Sheet, ...], tup
         grids: list[Sheet] = []
         elements: list[Element] = []
         for entry in workbook.sheets:
+            check_sheet_name(entry.name)
             sheet = read_worksheet(archive, entry.part, guard, shared_strings, styles, workbook.date1904)
+            check_sheet_grid(entry.name, sheet, guard)
             grids.append(grid_sheet(entry.name, sheet))
             elements.append(sheet_element(entry.name, entry.hidden, sheet, guard))
     return tuple(grids), tuple(elements), workbook.has_print_area

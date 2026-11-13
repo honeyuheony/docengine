@@ -1,14 +1,15 @@
 """REQ-ENG-008의 PDF 부분: ocr_images가 그림 속 글 OCR을 켜고 끈다."""
 
-import os
-from pathlib import Path
 from typing import Any
 
 import pytest
+from external_inputs import corpus_root
 
 from docengine.engines.pdf.engine import convert
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/nonexistent"))
+pytestmark = pytest.mark.corpus
+
+CORPUS = corpus_root()
 PDF_WITH_PICTURES = CORPUS / "ref2022/oss/rhwp/143E433F503322BD33.pdf"
 
 

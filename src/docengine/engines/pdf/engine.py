@@ -54,6 +54,7 @@ from docengine.model import (
     WarningRecord,
     id_stability_for,
 )
+from docengine.model.grid import check_table_grids
 from docengine.view.breakage import page_signals
 
 ENGINE_NAME = "pdfium"
@@ -284,6 +285,8 @@ def convert(
     page_heights = {page.page: page.height for page in pages}
     body, furniture = split_furniture(merge_stitched(elements), page_heights)
     body = merge_split_tables(body, page_heights)
+    # 쪽마다 격자 자리를 막아도, 쪽을 넘어 이은 표는 쪽 수만큼 자리가 늘어난다.
+    check_table_grids(Document(tuple(body), tuple(furniture), (), (), 0.0), guard.grids if guard is not None else None)
     hidden_total = sum(read_letters.values()) - drawn_total
     text_loss = _text_loss_ratio(read_letters, drawn_total, (*body, *furniture), hidden_total)
     layout_done = time.monotonic()

@@ -1,16 +1,15 @@
 """REQ-MOD-023: 그려지는 요소는 위치 근거를 가진다. 여러 쪽에 걸치면 쪽마다 상자를 두고, 쪽 모델이 없는 보기는 시트·블록을 쓴다."""
 
-import os
 from functools import cache
-from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 
 from docengine.engines import EngineOptions, run
 from docengine.engines.hwp import Conversion, convert
 from docengine.model import DECORATION, Canonical, Element, iter_all_elements, iter_draw_items
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 SAMPLES = [
     "oss/rhwp/143E433F503322BD33.hwp",
     "oss/rhwp/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp",
@@ -42,6 +41,7 @@ def elements_of(canonical: Canonical) -> dict[str, Element]:
 
 
 @pytest.mark.parametrize("relative", SAMPLES)
+@pytest.mark.corpus
 def test_req_mod_023_every_drawn_element_has_boxes_on_every_drawn_page(relative: str) -> None:
     canonical = converted(relative).canonical
     elements = elements_of(canonical)
@@ -57,6 +57,7 @@ def test_req_mod_023_every_drawn_element_has_boxes_on_every_drawn_page(relative:
 
 
 @pytest.mark.parametrize("relative", SAMPLES)
+@pytest.mark.corpus
 def test_req_mod_023_boxes_are_ordered_pt_boxes_on_existing_pages(relative: str) -> None:
     canonical = converted(relative).canonical
     numbers = {p.page for p in canonical.pages or ()}

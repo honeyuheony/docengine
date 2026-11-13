@@ -1,13 +1,14 @@
-import os
 from functools import cache
-from pathlib import Path
+
+import pytest
+from external_inputs import corpus_root
 
 from docengine.bench.phrases import PHRASES_PER_DOCUMENT, phrase_hits, phrase_records, sample_phrases
 from docengine.bench.reference import ReferenceChar, ReferencePage, read_reference
 from docengine.engines.hwp import Conversion, convert
 from docengine.link import find_text
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 TEXT = "oss/rhwp/143E433F503322BD33"
 
 
@@ -26,6 +27,7 @@ def reference_page(text: str, x0: float = 100.0, y0: float = 200.0) -> Reference
     return ReferencePage(595.0, 842.0, chars, ())
 
 
+@pytest.mark.corpus
 def test_sampled_phrases_are_deterministic_and_unique_in_document() -> None:
     canonical = converted().canonical
 
@@ -40,6 +42,7 @@ def test_sampled_phrases_are_deterministic_and_unique_in_document() -> None:
         assert letters <= len(phrase), phrase
 
 
+@pytest.mark.corpus
 def test_phrase_records_have_located_boxes_per_page() -> None:
     records = phrase_records(converted().canonical, "doc-a")
 
@@ -78,6 +81,7 @@ def test_phrase_absent_or_repeated_in_reference_is_unchecked() -> None:
     assert phrase_hits(phrases, reference) == (0, 0, 2)
 
 
+@pytest.mark.corpus
 def test_real_document_phrases_are_checked_against_answer_pdf() -> None:
     reference = read_reference(CORPUS / f"{TEXT}.pdf")
 

@@ -16,8 +16,7 @@ sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 import check_compat
 
-#: 요구사항 정의서 rev 146 부록 B 표를 그대로 옮긴 것. docparse develop 80c5683의 __all__과
-#: agent-w develop bb014da4 backend의 import를 모은 목록이다.
+#: 요구사항 정의서 rev 146 부록 B 표를 그대로 옮긴 것. docparse 0.4.0의 __all__과 agent-w backend의 import를 모은 목록이다.
 APPENDIX_B: dict[str, tuple[str, ...]] = {
     "docparse": (
         "OUTPUT_VERSION",

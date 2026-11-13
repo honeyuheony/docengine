@@ -47,6 +47,7 @@ from docengine.model import (
     WarningRecord,
     iter_all_elements,
 )
+from docengine.model.grid import check_table_grids
 from docengine.view.breakage import page_signals
 
 ENGINE_NAME = "rea-hwp"
@@ -158,6 +159,8 @@ def convert(
         key_values=(),
         text_loss_ratio=0.0,
     )
+    # 표 레코드의 행·열 수와 칸 병합 크기는 파일에 적힌 UINT16 그대로라, 뒤에서 격자를 만들기 전에 막는다.
+    check_table_grids(body, guard.grids if guard is not None else None)
     warnings.extend(_unmapped_pua(body))
     if pictures.skipped_for_no_model:
         message = f"OCR 모델이나 [image] 묶음이 없어 그림 {len(pictures.skipped_for_no_model)}개 속의 글을 읽지 못했다"

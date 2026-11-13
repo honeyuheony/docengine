@@ -8,6 +8,8 @@ from test_req_srv_020_server import client, convert, hwp_bytes
 from docengine.engines.hwp import convert as convert_hwp
 from docengine.model import TEXT_BLOCK_KINDS, iter_all_elements
 
+pytestmark = pytest.mark.corpus
+
 
 def document_phrases() -> list[str]:
     elements = iter_all_elements(convert_hwp(hwp_bytes()).canonical.document)

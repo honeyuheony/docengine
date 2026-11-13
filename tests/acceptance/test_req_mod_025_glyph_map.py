@@ -1,15 +1,16 @@
 """REQ-MOD-025: 글을 가진 요소는 자기 글의 글자 번호가 쪽 모델의 어느 글자 조각·몇 번째 글자에 그려지는지 대응표를 가진다."""
 
-import os
 from functools import cache
-from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 
 from docengine.engines.hwp import Conversion, convert
 from docengine.model import TEXT_BLOCK_KINDS, GlyphRun, Kind, iter_all_elements, iter_draw_items
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+pytestmark = pytest.mark.corpus
+
+CORPUS = corpus_root()
 TEXT = "oss/rhwp/143E433F503322BD33.hwp"
 TABLES = "oss/rhwp/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp"
 #: 그려진 문단 글자 가운데 대응표가 있는 비율의 하한. 결과를 보기 전에 정했다(TH-42 hwp5 목표는 100%).

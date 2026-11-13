@@ -1,19 +1,21 @@
 """REQ-PAR-002~014: 공통 규격 md. 실제 hwp5·md·html 표본과 작은 정본을 markdown-it으로 다시 읽어 판정한다."""
 
-import os
 import re
 from dataclasses import replace
-from pathlib import Path
 from typing import Any
 
 import pytest
+from external_inputs import corpus_root
 from markdown_it import MarkdownIt
 
 from docengine import api, cli
 from docengine.engines.hwp import convert
 from docengine.model import (
     SCHEMA_VERSION,
+    Border,
+    Borders,
     Canonical,
+    CellInfo,
     Document,
     Element,
     EngineLog,
@@ -28,11 +30,12 @@ from docengine.model import (
     Metadata,
     Method,
     ResultVersion,
+    TableInfo,
     iter_all_elements,
 )
 from docengine.understand.markdown import escape_inline
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 TEXT = CORPUS / "oss/rhwp/143E433F503322BD33.hwp"
 TABLES = CORPUS / "oss/rhwp/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp"
 HEADINGS = CORPUS / "oss/rhwp/hwpctl_API_v2.4.hwp"
@@ -74,6 +77,31 @@ def test_req_par_002_headings_compress_missing_levels_and_overflow_to_bold() -> 
     assert lines == ["# 제목1", "## 제목3", "### 제목5", "#### 제목6", "##### 제목7", "###### 제목8", "**제목9**"]
 
 
+def test_req_par_002_overflow_heading_with_trailing_space_stays_bold() -> None:
+    headings = [heading(f"제목{level}", level) for level in range(1, 7)] + [heading("제목7 ", 7)]
+
+    lines = body_of(api.to_markdown(canonical_of(*headings))).split("\n\n")
+
+    assert lines[-1] == "**제목7**"
+
+
+def test_req_par_002_overflow_headings_seven_to_nine_with_surrounding_spaces_parse_as_bold() -> None:
+    # 형식에 기대지 않고 정본을 직접 만든다. 공백이 굵게 표시 안쪽에 남으면 CommonMark가 `*`를 글자로 읽는다.
+    headings = [heading(f"제목{level}", level) for level in range(1, 7)]
+    headings += [heading(f" 제목{level}  ", level) for level in (7, 8, 9)]
+
+    lines = body_of(api.to_markdown(canonical_of(*headings))).split("\n\n")
+    strong = [
+        "".join(child.content for child in token.children or [] if child.type == "text")
+        for token in PARSER.parse("\n\n".join(lines[-3:]))
+        if token.type == "inline" and any(child.type == "strong_open" for child in token.children or [])
+    ]
+
+    assert lines[-3:] == ["**제목7**", "**제목8**", "**제목9**"]
+    assert strong == ["제목7", "제목8", "제목9"]
+
+
+@pytest.mark.corpus
 def test_req_par_002_real_document_headings_parse_as_headings_with_their_numbers() -> None:
     canonical = convert(HEADINGS.read_bytes()).canonical
     tokens = PARSER.parse(body_of(api.to_markdown(canonical)))
@@ -100,6 +128,7 @@ def test_req_par_003_list_items_nest_two_spaces_and_parse_as_nested_lists() -> N
     assert [t.type for t in PARSER.parse(text)].count("bullet_list_open") == 2
 
 
+@pytest.mark.corpus
 def test_req_par_003_numbered_paragraphs_show_hierarchy_without_a_code_block() -> None:
     canonical = convert((CORPUS / "public/law_18543285.hwp").read_bytes()).canonical
     tokens = PARSER.parse(api.to_markdown(canonical))
@@ -119,6 +148,7 @@ def test_req_par_003_number_after_a_typed_dash_stays_text() -> None:
     assert "".join(c.content for c in inline.children or []) == "2019. 12. 31. 자  -"
 
 
+@pytest.mark.corpus
 def test_req_par_004_tables_use_gfm_without_merges_and_html_with_merges() -> None:
     canonical = convert(TABLES.read_bytes()).canonical
     markdown = api.to_markdown(canonical)
@@ -127,6 +157,7 @@ def test_req_par_004_tables_use_gfm_without_merges_and_html_with_merges() -> Non
     assert "colspan" in markdown or "rowspan" in markdown
 
 
+@pytest.mark.corpus
 def test_req_par_004_flatten_option_writes_only_gfm_tables() -> None:
     canonical = convert(TABLES.read_bytes()).canonical
     flattened = api.to_markdown(canonical, table_style="flatten")
@@ -154,6 +185,52 @@ def _with_layout_flag(canonical: Canonical) -> Canonical:
     )
 
 
+_NO_BORDER = Border("none", 0.0, "#000000")
+_NO_BORDERS = Borders(_NO_BORDER, _NO_BORDER, _NO_BORDER, _NO_BORDER)
+
+
+def title_box(marker: str, title: Element) -> Element:
+    """「붙임 1」|「제목」 1×2 배치용 상자."""
+    cells = (
+        element(
+            Kind.TABLE_CELL,
+            "t/c0",
+            cell=CellInfo(0, 0, 1, 1, False, _NO_BORDERS),
+            children=(element(Kind.PARAGRAPH, "t/c0/p0", marker),),
+        ),
+        element(Kind.TABLE_CELL, "t/c1", cell=CellInfo(0, 1, 1, 1, False, _NO_BORDERS), children=(title,)),
+    )
+    return element(Kind.TABLE, "t", table=TableInfo(1, 2, layout_table=True), children=cells)
+
+
+def test_req_par_005_title_box_with_one_look_heading_is_one_heading_line() -> None:
+    title = element(
+        Kind.HEADING, "t/c1/p0", "코로나19 예방접종 현황", heading=HeadingInfo(1, HeadingSource.FONT_EMPHASIS)
+    )
+    before = element(Kind.PARAGRAPH, "p0", "앞 절의 본문이다.")
+    after = element(Kind.PARAGRAPH, "p1", "붙임 절의 본문이다.")
+    canonical = canonical_of(before, title_box("붙임 1", title), after)
+
+    lines = body_of(api.to_markdown(canonical)).split("\n\n")
+    chunks = api.chunk(canonical, ceiling=20, context_header=False)
+
+    assert lines == ["앞 절의 본문이다.", "# 붙임 1 코로나19 예방접종 현황", "붙임 절의 본문이다."]
+    assert [(chunk["section_path"], chunk["text"]) for chunk in chunks] == [
+        ([], "앞 절의 본문이다."),
+        (["코로나19 예방접종 현황"], "# 붙임 1 코로나19 예방접종 현황"),
+        (["코로나19 예방접종 현황"], "붙임 절의 본문이다."),
+    ]
+
+
+def test_req_par_005_title_box_with_outline_heading_keeps_marker_as_its_own_line() -> None:
+    title = element(Kind.HEADING, "t/c1/p0", "개요 제목", heading=HeadingInfo(1, HeadingSource.OUTLINE_LEVEL))
+
+    lines = body_of(api.to_markdown(canonical_of(title_box("붙임 1", title)))).split("\n\n")
+
+    assert lines == ["붙임 1", "# 개요 제목"]
+
+
+@pytest.mark.corpus
 def test_req_par_006_picture_uses_caption_then_alt_with_the_package_path() -> None:
     canonical = convert((CORPUS / "oss/rhwp/draw-group.hwp").read_bytes()).canonical
     text = body_of(api.to_markdown(canonical))
@@ -161,6 +238,7 @@ def test_req_par_006_picture_uses_caption_then_alt_with_the_package_path() -> No
     assert body_of(api.to_markdown(canonical_of(element(Kind.PICTURE, "p", "대체")))) == "![대체]()"
 
 
+@pytest.mark.corpus
 def test_req_par_007_note_reference_and_definition_are_paired() -> None:
     canonical = convert((CORPUS / "oss/pyhwp/tests__hwp5_tests__fixtures__footnote-endnote.hwp").read_bytes()).canonical
     markdown = api.to_markdown(canonical)
@@ -169,6 +247,7 @@ def test_req_par_007_note_reference_and_definition_are_paired() -> None:
     assert definitions and definitions == references
 
 
+@pytest.mark.corpus
 def test_req_par_007_formula_is_a_block_with_latex_and_link_is_inline() -> None:
     canonical = convert(FORMULAS.read_bytes()).canonical
     formula = next(e for e in iter_all_elements(canonical.document) if e.kind is Kind.FORMULA)
@@ -177,6 +256,7 @@ def test_req_par_007_formula_is_a_block_with_latex_and_link_is_inline() -> None:
     assert "[글자](https://example.com/a) 뒤" in api.to_markdown(linked)
 
 
+@pytest.mark.corpus
 def test_req_par_008_front_matter_and_furniture_option() -> None:
     canonical = convert((CORPUS / "oss/rhwp/pic-in-head-01.hwp").read_bytes()).canonical
     markdown = api.to_markdown(canonical)
@@ -188,6 +268,7 @@ def test_req_par_008_front_matter_and_furniture_option() -> None:
     assert "머리말 글" in api.to_markdown(small, furniture=True)
 
 
+@pytest.mark.corpus
 def test_req_par_009_every_block_has_an_id_comment_that_exists_in_the_canonical() -> None:
     canonical = convert(TEXT.read_bytes()).canonical
     markdown = api.to_markdown(canonical, anchors=True)
@@ -275,6 +356,7 @@ def test_req_par_001_special_characters_stay_literal_after_parsing(text: str) ->
     assert "".join(c.content for c in tokens[1].children or []) == text
 
 
+@pytest.mark.corpus
 def test_req_api_020_md_and_chunks_commands_print_results(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["md", str(TEXT), "--anchors"]) == 0
     assert "<!-- id:" in capsys.readouterr().out

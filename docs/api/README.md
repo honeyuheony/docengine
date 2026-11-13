@@ -10,7 +10,7 @@
 | `render_page(canonical, page, format, images)` | 쪽 SVG(`svg`) 또는 글 층을 얹은 쪽 HTML(`html`) |
 | `build_package(canonical, images)`, `open_package(data, key)` | 뷰 패키지 만들기, 읽고 검증하기(키를 주면 풀기) |
 | `locate`, `hit_test`, `find_text`, `locate_cell` | 연결 조회 |
-| `needs_reprocess(canonical)` | 지금 판과 스키마·결과 판이 다르면 True |
+| `needs_reprocess(canonical)` | 스키마·결과 판이 지금 판보다 뒤처졌으면 True. 더 새 판의 정본은 False(`docengine.model.versions.needs_reprocess`와 같은 판정) |
 | `to_markdown`, `chunk`, `export_docling`, `render_sheet`, `render_thumbnail` | 아직 만들지 않아 `MISSING_COMPONENT`를 올린다(썸네일은 래스터 함수를 주면 만든다) |
 
 ## 정본 만들기와 저장

@@ -108,6 +108,7 @@ def _register_installed_engines() -> None:
         # [hwp] 설치 묶음이 없으면 hwp5는 MISSING_COMPONENT로 남는다(REQ-ENG-001).
     else:
         REGISTRY.register(HwpEngine())
+    # HwpxEngine은 작은 파일로 메모리를 3GiB 가까이 쓰는 길이 남아 등록하지 않는다(hwpx는 MISSING_COMPONENT). docs/mission/review-fixes.md D3.
     if _image_extra_installed():
         # [image] 설치 묶음이 없으면 image는 MISSING_COMPONENT로 남는다(REQ-ENG-001).
         from docengine.engines.image import ImageEngine
