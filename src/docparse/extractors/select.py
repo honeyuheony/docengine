@@ -1,9 +1,10 @@
 """docparse.extractors.select. 오류의 상위 클래스와 시그니처는 docparse 0.4.0 계약 JSON 그대로다."""
 
+import os
 from pathlib import PurePath
 
 from docengine.errors import ErrorCode, ParseError
-from docparse._gap import CONTRACT_SOURCE, logged_gap
+from docparse._gap import CONTRACT_SOURCE, log_empty_fields, logged_gap
 from docparse.errors import DocumentParseError, EncryptedDocumentError, UnsupportedFormatError
 from docparse.extractors import Extractor
 
@@ -33,8 +34,11 @@ _KINDS_BY_SUFFIX: dict[str, str] = {
 }
 
 
-def translate_parse_error(error: ParseError) -> DocumentParseError:
+def translate_parse_error(error: ParseError, path: str | os.PathLike[str] | None = None) -> DocumentParseError:
+    """path의 확장자가 아는 형식이면 서명이 맞지 않아도 parse_error다(docparse는 확장자로 추출기를 고른다)."""
     if error.code is ErrorCode.UNSUPPORTED_FORMAT:
+        if path is not None and PurePath(path).suffix.lower() in _KINDS_BY_SUFFIX:
+            return DocumentParseError(str(error))
         return UnknownFormatError(error.message)
     if error.code is ErrorCode.MISSING_COMPONENT:
         return FormatNotInstalledError(error.message)
@@ -53,8 +57,15 @@ def source_kind_of(path) -> str:  # type: ignore[no-untyped-def]  # 계약의 pa
 
 
 def extractor_for(path, *, image_dir=None) -> Extractor:  # type: ignore[no-untyped-def]  # 계약 모양 그대로다
-    raise logged_gap(
-        "docparse.extractor_for",
-        "돌려주는 HwpExtractor의 strict·visible_tables 값과 메서드 출력",
-        f"{CONTRACT_SOURCE}의 extractor_for 항목",
-    )
+    """strict·visible_tables는 뜻을 몰라 bool의 빈 값(False)이다. 추출기 메서드는 아직 미완성이다(mapping.md)."""
+    from docparse.extractors.hwp.extract import HwpExtractor
+
+    kind = source_kind_of(path)
+    if kind != "hwp":
+        raise logged_gap(
+            "docparse.extractor_for",
+            f"{kind} 형식에 돌려주는 추출기 클래스와 필드",
+            f"{CONTRACT_SOURCE}의 extractor_for 항목(hwp 밖 표본)",
+        )
+    log_empty_fields("docparse.extractor_for", "HwpExtractor.strict·visible_tables")
+    return HwpExtractor(image_dir=image_dir, strict=False, visible_tables=False)

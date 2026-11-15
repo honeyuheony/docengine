@@ -92,11 +92,7 @@ def test_06_read_table_grid_takes_a_path_and_keeps_the_file_grid(d01: Path) -> N
     assert table.table is not None and (table.table.num_rows, table.table.num_cols) == (6, 5)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="TableLook을 채울 세로 정렬·자간·장평·문단 모양이 docengine 정본에 없다(mapping.md)",
-)
+@pytest.mark.corpus
 def test_07_table_look_is_found_by_the_table_source_paragraph(d01: Path) -> None:
     grid = docparse.read_table_grid(d01)
 
@@ -105,7 +101,6 @@ def test_07_table_look_is_found_by_the_table_source_paragraph(d01: Path) -> None
 
 
 @pytest.mark.corpus
-@pytest.mark.xfail(strict=True, raises=CompatGapError, reason="rea 서식 JSON 형식 2의 구조를 모른다(mapping.md)")
 def test_08_read_hwp_view_returns_layout_and_table_grid(d01: Path, tmp_path: Path) -> None:
     layout, grid = docparse.read_hwp_view(d01, tmp_path)
 
@@ -134,7 +129,6 @@ def test_10_element_kind_compares_and_element_is_replaced(document: OkfDocument)
     assert promoted.kind is ElementKind.HEADING and promoted.reading_order == table.reading_order
 
 
-@pytest.mark.xfail(strict=True, raises=CompatGapError, reason="주석 줄을 나누는 규칙을 모른다(mapping.md)")
 def test_11_split_note_line_splits_a_note_line_in_two() -> None:
     head, body = split_note_line("(주: 1) 보건복지부 자료)")
 
@@ -161,7 +155,7 @@ def test_13_recompute_section_paths_follows_heading_levels() -> None:
 
     paths = [element.section_path for element in recompute_section_paths(elements)]
 
-    assert paths == [("가",), ("가",), ("가", "나"), ("가", "나"), ("다",), ("다",)]
+    assert paths == [(), ("가",), ("가",), ("가", "나"), (), ("다",)]
 
 
 def test_14_cell_look_for_finds_the_cell_look_at_its_start_position() -> None:
@@ -187,7 +181,6 @@ def test_16_render_text_refuses_the_document_itself(document: OkfDocument) -> No
 
 
 @pytest.mark.corpus
-@pytest.mark.xfail(strict=True, raises=CompatGapError, reason="rea 서식 JSON 형식 2의 구조를 모른다(mapping.md)")
 def test_17_build_rea_layout_returns_a_layout_dict(d01: Path, tmp_path: Path) -> None:
     layout = build_rea_layout(d01, tmp_path)
 
@@ -195,7 +188,6 @@ def test_17_build_rea_layout_returns_a_layout_dict(d01: Path, tmp_path: Path) ->
 
 
 @pytest.mark.corpus
-@pytest.mark.xfail(strict=True, raises=CompatGapError, reason="rea 서식 JSON 형식 2의 구조를 모른다(mapping.md)")
 def test_18_render_rea_page_html_renders_every_page_of_a_stored_layout(d01: Path, tmp_path: Path) -> None:
     layout = build_rea_layout(d01, tmp_path)
     image_url: Callable[[object], str] = lambda image: "image"

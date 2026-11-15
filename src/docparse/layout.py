@@ -1,12 +1,12 @@
-"""docparse.layout. CellLook·TableLook·cell_look_for는 계약 JSON 그대로이고, Border·Run·ParagraphStyle은 표본 출력의
-필드 이름과 형만 알아 필드 순서와 기본값을 몰라서 키워드 전용으로 두었다. Layout은 모양을 몰라 만들면 오류가 난다."""
+"""docparse.layout. CellLook·TableLook·cell_look_for는 계약 JSON 그대로다. Border 필드 순서는 회사 d01 출력의 repr,
+Run·ParagraphStyle은 가운데 필드 순서를 몰라 키워드 전용이다. Layout은 모양을 몰라 만들면 오류가 난다."""
 
 from dataclasses import dataclass
 
 from docparse._gap import CONTRACT_SOURCE, UnconfirmedClass
 
 
-@dataclass(kw_only=True)
+@dataclass
 class Border:
     kind: str
     width_pt: float
@@ -41,7 +41,7 @@ class ParagraphStyle:
     line_spacing: int
 
 
-@dataclass
+@dataclass(frozen=True)
 class CellLook:
     text: str
     left: Border | None
@@ -56,7 +56,7 @@ class CellLook:
     style: ParagraphStyle | None = None
 
 
-@dataclass
+@dataclass(frozen=True)
 class TableLook:
     #: 열쇠는 칸의 (시작 행, 시작 열)이다(회사 출력 비교의 TableGrid 대응표).
     cells: dict[tuple[int, int], CellLook]

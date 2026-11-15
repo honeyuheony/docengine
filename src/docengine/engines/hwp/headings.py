@@ -9,7 +9,7 @@ import bisect
 import re
 from collections import Counter
 from collections.abc import Callable, Collection, Iterator, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from typing import Protocol, Self
 
@@ -148,6 +148,8 @@ class LookHeadings[N]:
     headings: list[tuple[N, int, HeadingSource]]
     #: 고른 제목이 든 상자 표(제목 상자, 문서 글 대부분을 담은 본문 상자). md가 표 대신 본문과 제목 줄로 내도록 배치용 표로 표시해야 한다.
     boxes: list[N]
+    #: 목차로 보고 판정에서 뺀 문단. docparse 호환 계층이 목차 줄을 제목으로 올리지 않도록 읽는다.
+    toc: list[N] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -192,8 +194,10 @@ class _Rank:
     weak: bool = False
 
 
-def look_headings[N: TreeNode](sections: Sequence[N], look_of: Callable[[N], ParagraphLook | None]) -> LookHeadings[N]:
-    """본문 구역 트리에서 제목으로 올릴 문단과 등급·출처. look_of가 None이면 그 문단은 판정에서 뺀다."""
+def look_headings[N: TreeNode](
+    sections: Sequence[N], look_of: Callable[[N], ParagraphLook | None], *, weak: bool | None = None
+) -> LookHeadings[N]:
+    """본문 구역 트리에서 제목으로 올릴 문단과 등급·출처. look_of가 None이면 그 문단은 판정에서 뺀다. weak가 None이면 WEAK_HEADINGS를 따른다."""
     looks: dict[int, ParagraphLook | None] = {}
 
     def cached_look(node: N) -> ParagraphLook | None:
@@ -250,7 +254,7 @@ def look_headings[N: TreeNode](sections: Sequence[N], look_of: Callable[[N], Par
     title = _document_title(seen, found, body_size)
     if title is not None:
         strong.add(title)
-    if not WEAK_HEADINGS:
+    if not (WEAK_HEADINGS if weak is None else weak):
         found = {index: source for index, source in found.items() if index in strong}
     levels = _levels(seen, sorted(found), strong)
     while dropped := set(_empty_headings(seen, levels)) | _unconfirmed_weak(seen, levels, strong, trailing_gap):
@@ -259,7 +263,11 @@ def look_headings[N: TreeNode](sections: Sequence[N], look_of: Callable[[N], Par
         levels = _levels(seen, sorted(found), strong)
     chosen = sorted(found)
     boxes = list({id(seen[i].box): seen[i].box for i in chosen if seen[i].box is not None}.values())
-    return LookHeadings([(seen[i].node, levels[i], found[i]) for i in chosen], [b for b in boxes if b is not None])
+    return LookHeadings(
+        [(seen[i].node, levels[i], found[i]) for i in chosen],
+        [b for b in boxes if b is not None],
+        [seen[i].node for i in sorted(toc)],
+    )
 
 
 def _body_flow[N: TreeNode](

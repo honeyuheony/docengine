@@ -5,9 +5,11 @@
 추출 JSON은 허용한 모양만 담아야 하므로, 경로·사용자 이름·문서 글을 곳곳에 심은 가짜 docparse로 0건을 확인한다.
 """
 
+import ast
 import getpass
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -529,9 +531,36 @@ def test_constants_and_top_level_names_match_the_company_contract() -> None:
 
 #: 호환 계층 표본(d01)과 회사 표본(법령 서식 한 건)의 출력 구조가 다를 수밖에 없는 위치와 이유. 이 밖의 차이는 실패다.
 KNOWN_SHAPE_DIFFERENCES = {
-    "docparse.document.Element.caption": "표본 문서 차이: d01 표에는 캡션이 있고 회사 표본에는 없었다",
     "docparse.document.OkfDocument.metadata.<키 생략>": "표본 문서 차이: d01에는 머리말이 있고 회사 표본에는 없었다",
-    "docparse.assemble.TableGrid.tables.<키 생략>": "미완성: read_table_grid는 tables(표 서식)를 비워 둔다",
+    "docparse.layout.CellLook.fill": "표본 문서 차이: d01 표 칸에는 채움이 있고 회사 표본 표의 칸 29개는 모두 None이었다",
+    "docparse.layout.CellLook.style": "구현 차이: docengine 정본에 칸 문단 모양이 없어 계약 기본값 None을 둔다",
+    # 표본 차이(아래 law 시험이 뒷받침): d01 그림의 image·href·preserveAspectRatio.
+    # 구현 차이: 쪽 SVG 글꼴의 style(@font-face), 장평을 그리는 transform. 뜻을 모르는 data-band·data-end는 내지 않는다.
+    "render_rea_page_html.tags": "표본 차이(image)와 구현 차이(style): docengine 쪽 SVG를 그대로 넣는다",
+    "render_rea_page_html.attributes": "표본 차이(href·preserveAspectRatio)와 구현 차이(transform): docengine 쪽 SVG",
+    # 줄 표지는 글 속 기호와 표 칸 경계(|)의 수만 남기므로 표 열 수(회사 표본 3열, d01 5열, law_17649223 24열)와
+    # 원문 기호(회사 표본 「>」, d01 「-」, law의 「<개정 …>」「*」)가 다르면 달라진다. 머리 행 구분 줄은 두 쪽 모두 있다.
+    "render_text.layout.line_marks.marks": "표본 문서 차이: 표 열 수와 원문 기호가 회사 표본과 다르다",
+    "chunk_document_plain.line_marks.marks": "표본 문서 차이: 표 열 수와 원문 기호가 회사 표본과 다르다",
+    "write_okf_files.body.line_marks.marks": "표본 문서 차이: 표 열 수, 원문 기호, d01 제목 줄의 「#」",
+}
+KNOWN_SHAPE_DIFFERENCES |= {
+    f"docparse.layout.ParagraphStyle.{field}": "구현 차이: docengine 정본에 칸 문단 모양이 없어 style이 None이다"
+    for field in (
+        "align",
+        "indent_pt",
+        "line_spacing",
+        "line_spacing_kind",
+        "margin_left_pt",
+        "margin_right_pt",
+        "space_after_pt",
+        "space_before_pt",
+    )
+}
+#: 표본 차이로 허용한 쪽 HTML 항목. 회사 표본과 같은 종류(그림 없는 법령 서식)에서는 나오지 않아야 한다.
+PICTURE_ONLY_KINDS = {
+    "render_rea_page_html.tags": {"image"},
+    "render_rea_page_html.attributes": {"href", "preserveAspectRatio"},
 }
 #: 제목 판정으로 d01에 제목이 생겨 값이 들어가는 위치. 회사 표본(법령 서식)은 제목이 0개다. 아래 제목 0개 문서 시험이 형이 같음을 본다.
 HEADING_POSITIONS = (
@@ -544,8 +573,6 @@ KNOWN_SHAPE_DIFFERENCES |= {
     position: "표본 문서 차이: 호환 계층 표본 d01에는 제목이 있고 회사 표본(법령 서식)에는 없었다"
     for position in HEADING_POSITIONS
 }
-#: tables를 비워 두어 TableLook 아래 서식 형(TableLook·CellLook·Border·Run·ParagraphStyle)이 나오지 않는다.
-TABLE_LOOK_GAP = "docparse.layout."
 D01 = CORPUS / "oss" / "rhwp" / "143E433F503322BD33.hwp"
 #: 회사 표본과 같은 종류(법령 서식)이고 지금 제목 판정으로도 제목이 0개인 문서.
 NO_HEADINGS = CORPUS / "public" / "law_17649223.hwp"
@@ -565,12 +592,26 @@ def test_sample_output_shapes_differ_from_the_company_sample_only_where_known(tm
     assert D01.is_file(), f"표본 {D01}이 없다. REA_HWP_CORPUS에 rea-hwp 말뭉치 폴더를 준다."
     differences, stdout = shape_differences(D01, tmp_path)
 
-    unknown = [
-        line
-        for line in differences
-        if line.split(": ")[0] not in KNOWN_SHAPE_DIFFERENCES and not line.startswith(TABLE_LOOK_GAP)
-    ]
+    unknown = [line for line in differences if line.split(": ")[0] not in KNOWN_SHAPE_DIFFERENCES]
     assert unknown == [], stdout
+
+
+def extra_kinds(line: str) -> set[str]:
+    """「위치: 기준 [...] / 실제 [...]」 줄에서 실제에만 있는 형 이름."""
+    expected, found = re.match(r".*?: 기준 (\[.*\]) / 실제 (\[.*\])$", line).groups()  # type: ignore[union-attr]
+    return set(ast.literal_eval(found)) - set(ast.literal_eval(expected))
+
+
+@pytest.mark.corpus
+@needs_company_contract
+def test_page_html_picture_kinds_do_not_appear_for_a_document_without_pictures(tmp_path: Path) -> None:
+    assert NO_HEADINGS.is_file(), f"표본 {NO_HEADINGS}이 없다. REA_HWP_CORPUS에 rea-hwp 말뭉치 폴더를 준다."
+    differences, stdout = shape_differences(NO_HEADINGS, tmp_path)
+
+    by_position = {line.split(": ")[0]: line for line in differences}
+    for position, picture_kinds in PICTURE_ONLY_KINDS.items():
+        assert position in by_position, stdout
+        assert extra_kinds(by_position[position]) & picture_kinds == set(), stdout
 
 
 @pytest.mark.corpus

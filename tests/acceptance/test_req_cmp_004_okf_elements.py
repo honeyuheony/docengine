@@ -75,19 +75,33 @@ def test_reading_order_counts_from_one_without_gaps(d01: OkfDocument) -> None:
 
 
 @pytest.mark.corpus
-def test_footnote_follows_its_paragraph_as_a_note_line(d01: OkfDocument) -> None:
-    owner = d01.elements.index(by_text(d01, "※ 연금 재정 전망"))
+def test_footnote_rides_in_its_owner_paragraph_or_follows_its_owner_heading(d01: OkfDocument) -> None:
+    # 2차 대조: docparse는 각주를 주인 문단 글에 줄바꿈 뒤로 붙이고 참조 번호(「…1)」)를 남긴다.
+    # 주인이 제목이면(docparse d01의 제목 「※ 연금 재정 전망1)」) 바로 뒤 따로 된 문단이고 위치는 주인 기록(0:54)이다.
+    note = "(주: 1) 보건복지부(Ministry of Health and Welfare) 자료\u3000제공)"
+    owner = next(element for element in d01.elements if element.text.startswith("※ 연금 재정 전망"))
+    texts = okf_texts(d01)
 
-    assert d01.elements[owner + 1].text.startswith("(주: 1) 보건복지부(Ministry of Health and Welfare)")
-    assert d01.elements[owner + 1].text.endswith(")")
+    if owner.kind == ElementKind.PARAGRAPH:
+        assert owner.text == f"※ 연금 재정 전망1)\n{note}"
+        assert [element.text for element in d01.elements if element.text.startswith("(주:")] == []
+        assert owner.source_paragraph == "0:54"
+    else:
+        follower = d01.elements[d01.elements.index(owner) + 1]
+        assert owner.text == "※ 연금 재정 전망1)"
+        assert (follower.kind, follower.text, follower.source_paragraph) == (ElementKind.PARAGRAPH, note, "0:54")
+    assert sum(text.count(note) for text in texts) == 1
+    assert sum(text.count("전망1)") for text in texts) == 1
 
 
 @pytest.mark.corpus
-def test_table_caption_rides_on_the_table_and_not_as_a_paragraph(d01: OkfDocument) -> None:
-    tables = [element for element in d01.elements if element.kind == ElementKind.TABLE]
+def test_table_caption_is_the_paragraph_right_before_the_table(d01: OkfDocument) -> None:
+    # 2차 대조: docparse는 표 캡션·단위 줄을 표 caption 칸이 아니라 표 앞 문단으로 낸다.
+    tables = [number for number, element in enumerate(d01.elements) if element.kind == ElementKind.TABLE]
 
-    assert [table.caption for table in tables] == ["(단위: 조 원)"]
-    assert all(element.text != "(단위: 조 원)" for element in d01.elements)
+    assert [d01.elements[number].caption for number in tables] == [None]
+    before = [d01.elements[number - 1] for number in tables]
+    assert [(element.kind, element.text) for element in before] == [(ElementKind.PARAGRAPH, "(단위: 조 원)")]
 
 
 @pytest.mark.corpus
@@ -153,24 +167,53 @@ def test_table_grid_also_holds_tables_inside_headers(d09: OkfDocument) -> None:
 
 
 @pytest.mark.corpus
-def test_heading_section_path_includes_the_heading_itself(headed: OkfDocument) -> None:
-    headings = [element for element in headed.elements if element.kind == ElementKind.HEADING]
+def test_heading_section_path_leaves_the_heading_out_and_chunk_path_keeps_it(headed: OkfDocument) -> None:
+    # 2차 대조: docparse 제목 요소의 경로에는 자신이 없고, 청크의 경로에는 그 절의 제목 자신이 든다.
+    elements = headed.elements
+    headings = [number for number, element in enumerate(elements) if element.kind == ElementKind.HEADING]
+    followed = [
+        number for number in headings if number + 1 < len(elements) and elements[number + 1].kind != ElementKind.HEADING
+    ]
+    full_paths = {(*elements[number].section_path, elements[number].text) for number in headings}
 
     assert len(headings) == 47
-    assert all(heading.section_path[-1] == heading.text for heading in headings)
+    assert followed
+    for number in followed:
+        heading = elements[number]
+        assert elements[number + 1].section_path == (*heading.section_path, heading.text)
+    chunk_paths = [chunk.section_path for chunk in docparse.chunk_document(headed) if chunk.section_path]
+    assert chunk_paths
+    assert [path for path in chunk_paths if path not in full_paths] == []
+
+
+def table_blocks(lines: list[str]) -> list[list[str]]:
+    blocks: list[list[str]] = []
+    for number, line in enumerate(lines):
+        if line.startswith("| "):
+            if number == 0 or not lines[number - 1].startswith("| "):
+                blocks.append([])
+            blocks[-1].append(line)
+    return blocks
 
 
 @pytest.mark.corpus
-def test_plain_chunks_drop_heading_marks_and_table_rules(headed: OkfDocument) -> None:
+def test_plain_chunks_drop_heading_marks_and_blank_lines_and_keep_one_rule_per_table(headed: OkfDocument) -> None:
+    # 2차 대조 계약 JSON: docparse plain 청크는 빈 줄이 0이고, 표는 머리 행 다음에 구분 줄 하나를 둔다.
     markdown = docparse.chunk_document(headed)
     plain = docparse.chunk_document(headed, text_style="plain")
 
     markdown_lines = [line for chunk in markdown for line in chunk.text.split("\n")]
     plain_lines = [line for chunk in plain for line in chunk.text.split("\n")]
+    blocks = [block for chunk in plain for block in table_blocks(chunk.text.split("\n"))]
     assert any(line.startswith("#") for line in markdown_lines)
-    assert not any(line.startswith(("#", "|---")) or "| --- |" in line for line in plain_lines)
-    assert any(line.startswith("| ") and line.endswith(" |") for line in plain_lines)
+    assert not any(line.startswith("#") for line in plain_lines)
+    assert [line for line in plain_lines if not line.strip()] == []
     assert not any("<table>" in line or "<td" in line for line in plain_lines)
+    assert blocks
+    for block in blocks:
+        assert len(block) >= 2
+        assert block[1] == "|" + " --- |" * block[0].count(" | ") + " --- |"
+        assert not any(line.startswith("| --- |") for line in block[2:])
 
 
 def test_chunk_page_is_null_when_any_member_page_is_unknown() -> None:

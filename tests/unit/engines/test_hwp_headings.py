@@ -1059,3 +1059,28 @@ def test_weak_headings_off_keeps_only_strong_headings(monkeypatch: pytest.Monkey
     found = headings(*nodes)
 
     assert [text for text, _, _ in found] == ["문서 제목", "1. 첫 절"]
+
+
+def test_weak_argument_overrides_the_module_switch_for_one_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    # docparse 호환 계층은 엔진 기본값(끔)을 그대로 두고 한 번의 호출에서만 약한 제목을 켠다.
+    monkeypatch.setattr(look_headings_module, "WEAK_HEADINGS", False)
+    section = FakeNode(
+        Kind.SECTION,
+        [para(BODY), para("□ 추진 배경", size=13), para(BODY), para("□ 추진 계획", size=13), para(BODY)],
+    )
+
+    default = look_headings([section], lambda node: node.look).headings
+    weak = look_headings([section], lambda node: node.look, weak=True).headings
+
+    assert default == []
+    assert [node.look.text for node, _, _ in weak if node.look] == ["□ 추진 배경", "□ 추진 계획"]
+
+
+def test_table_of_contents_lines_are_reported_apart_from_headings() -> None:
+    toc = [para("목    차", size=20), para("제1장 총칙", bold=True), para("제2장 보칙", bold=True)]
+    body = [para("제1장 총칙", bold=True), para(BODY), para("제2장 보칙", bold=True), para(BODY)]
+
+    judged = look_headings([FakeNode(Kind.SECTION, [*toc, *body])], lambda node: node.look)
+
+    assert [node.look.text for node in judged.toc if node.look] == ["목    차", "제1장 총칙", "제2장 보칙"]
+    assert [node for node, _, _ in judged.headings] == [body[0], body[2]]

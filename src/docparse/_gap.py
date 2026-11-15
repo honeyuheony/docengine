@@ -31,6 +31,11 @@ def logged_gap(name: str, unknown: str, needed: str) -> CompatGapError:
     return error
 
 
+def log_empty_fields(name: str, fields: str) -> None:
+    """뜻을 모르거나 정본에 없어 빈 값으로 채운 칸을 미완성 호출과 같은 로거에 남긴다. 결과는 그대로 돌려준다."""
+    GAP_LOGGER.warning("docparse 호환 계층의 빈 값 칸: %s(%s)", name, fields)
+
+
 class UnconfirmedClass:
     """만들면 CompatGapError를 낸다. 하위 클래스는 _unknown·_needed를 채운다."""
 

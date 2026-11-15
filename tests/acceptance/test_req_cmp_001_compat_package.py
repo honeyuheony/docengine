@@ -17,13 +17,11 @@ import docparse
 from docparse._gap import CompatGapError
 from docparse.document import OkfDocument
 from docparse.errors import DocumentParseError, EncryptedDocumentError, VersionMismatchError
-from docparse.eval.hwp_source import read_grade_signals, read_table_shapes
 from docparse.extractors.hwp import HwpExtractor
 from docparse.extractors.select import FormatNotInstalledError, UnknownFormatError, source_kind_of
 from docparse.layout import Layout
-from docparse.outline import release_orphan_cell_pictures, split_note_line
+from docparse.outline import release_orphan_cell_pictures
 from docparse.render import render_text
-from docparse.render_rea import build_rea_layout, render_rea_page_html
 
 CORPUS = corpus_root()
 SAMPLE = CORPUS / "public" / "kr_156489675_196610490.hwp"
@@ -32,15 +30,8 @@ MAPPING = REPO_ROOT / "docs" / "compat" / "mapping.md"
 EXTRACTOR = HwpExtractor(image_dir=None, strict=False, visible_tables=True)
 
 UNCONFIRMED_CALLS: dict[str, Callable[[], object]] = {
-    "docparse.extractor_for": lambda: docparse.extractor_for("a.hwp"),
-    "docparse.read_hwp_view": lambda: docparse.read_hwp_view("a.hwp", "images"),
-    "docparse.write_okf": lambda: docparse.write_okf([], "out"),
-    "docparse.render_rea.build_rea_layout": lambda: build_rea_layout("a.hwp", Path("images")),
-    "docparse.render_rea.render_rea_page_html": lambda: render_rea_page_html({"format": 2}),
-    "docparse.outline.split_note_line": lambda: split_note_line("(주: 1) 글)"),
+    "docparse.extractor_for": lambda: docparse.extractor_for("a.pdf"),
     "docparse.outline.release_orphan_cell_pictures": lambda: release_orphan_cell_pictures([]),
-    "docparse.eval.hwp_source.read_grade_signals": lambda: read_grade_signals("a.hwp"),
-    "docparse.eval.hwp_source.read_table_shapes": lambda: read_table_shapes("a.hwp"),
     "docparse.layout.Layout": lambda: Layout(),
     "docparse.extractors.hwp.extract.HwpExtractor.extract": lambda: EXTRACTOR.extract("a.hwp"),
     "docparse.extractors.hwp.extract.HwpExtractor.extract_with_layout": lambda: EXTRACTOR.extract_with_layout("a.hwp"),

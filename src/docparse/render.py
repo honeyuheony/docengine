@@ -1,5 +1,5 @@
 """docparse.render. render_text는 요소 목록을 원문 모양의 평문으로 잇는다.
-규칙은 회사 출력 비교의 docparse 본문 글 예(요소마다 한 줄, 표는 「| 칸 | 칸 |」 행)에서 추론했다."""
+규칙은 회사 출력 비교의 docparse 본문 글 예(요소마다 한 줄, 표는 「| 칸 | 칸 |」 행과 머리 행 뒤 구분 줄)에서 가져왔다."""
 
 from collections.abc import Sequence
 
@@ -22,8 +22,10 @@ def _table_rows(table: Table, budget: GridBudget) -> list[str]:
     grid = [[""] * table.num_cols for _ in range(table.num_rows)]
     for cell in table.cells:
         if cell.start_row < table.num_rows and cell.start_col < table.num_cols:
-            grid[cell.start_row][cell.start_col] = cell.text.replace("\n", " ")
-    return ["| " + " | ".join(row) + " |" for row in grid]
+            grid[cell.start_row][cell.start_col] = " ".join(cell.text.split())
+    rows = ["| " + " | ".join(row) + " |" for row in grid]
+    # 근거: 2차 대조의 docparse 줄 모양(머리 행 다음 구분 줄, 칸 안 이어진 공백은 하나).
+    return rows[:1] + ["|" + " --- |" * table.num_cols] + rows[1:] if rows else rows
 
 
 def render_text(blocks: list[Element]) -> str:

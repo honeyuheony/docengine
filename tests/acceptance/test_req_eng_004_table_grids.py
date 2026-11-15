@@ -476,7 +476,7 @@ def test_docparse_render_text_of_wide_table_is_parse_error() -> None:
 def test_docparse_render_text_of_small_table_keeps_rows() -> None:
     small = OkfElement(ElementKind.TABLE, 1, table=Table(2, 2, [Cell("a", 0, 0), Cell("b", 1, 1)]))
 
-    assert render_text([small]) == "| a |  |\n|  | b |"
+    assert render_text([small]) == "| a |  |\n| --- | --- |\n|  | b |"
 
 
 #: 격자에 되풀이해 넣는 글자 수의 문서 상한(3,200만)을 넉넉히 넘기는 곱.

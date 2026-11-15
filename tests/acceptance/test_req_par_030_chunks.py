@@ -32,7 +32,7 @@ from docengine.model import (
     ResultVersion,
     iter_all_elements,
 )
-from docengine.understand.chunks import _pieces, _split_html_table, _split_lines, _top_level_rows
+from docengine.understand.chunks import _pieces, _split_gfm_table, _split_html_table, _split_lines, _top_level_rows
 from docengine.understand.markdown import Options, blocks_of
 
 CORPUS = corpus_root()
@@ -228,6 +228,80 @@ def test_req_par_031_real_table_whose_first_row_exceeds_the_ceiling_keeps_that_r
     text = "".join(str(c["text"]) for c in chunks)
     assert "진공폄프 설치" in text
     assert "1차 시제품 가공 및 평가" in text
+
+
+def test_req_par_031_head_row_is_kept_when_no_data_row_fits_beside_it() -> None:
+    rows = "\n".join(f"| {'가나다 ' * 60}{number} | 값{number} |" for number in range(3))
+    canonical = api.parse(f"| 머리 하나 | 머리 둘 |\n| --- | --- |\n{rows}\n".encode(), filename="a.md")
+    text = "\n".join(str(c["text"]) for c in api.chunk(canonical, ceiling=200, context_header=False))
+    assert "머리 하나" in text
+    assert "머리 둘" in text
+
+
+def test_req_par_031_head_row_longer_than_the_ceiling_is_cut_within_the_ceiling_without_a_rule_only_part() -> None:
+    head = "| " + "머리 " * 60 + "| 둘 |"
+    table = "\n".join([head, "| --- | --- |", "| " + "값 " * 80 + "| 끝 |"])
+    parts = [text for text, _ in _split_gfm_table(table, 100)]
+    assert [len(part) for part in parts if len(part) > 100] == []
+    assert [part for part in parts if not re.search(r"[^\s|\-]", part)] == []
+    assert "".join(parts).count("머리") == 60
+
+
+def test_req_par_031_head_row_is_written_once_when_only_the_first_data_row_exceeds_the_ceiling() -> None:
+    long_row = "| " + "가" * 150 + " | 끝 |"
+    canonical = api.parse(
+        f"| 머리 | 둘 |\n| --- | --- |\n{long_row}\n| 짧다 | 1 |\n| 짧다 | 2 |\n".encode(), filename="a.md"
+    )
+    chunks = api.chunk(canonical, ceiling=100, context_header=False)
+    assert sum(str(c["text"]).count("| 머리 | 둘 |") for c in chunks) == 1
+    assert "".join(str(c["text"]) for c in chunks).count("가") == 150
+
+
+@pytest.mark.corpus
+def test_req_par_031_real_table_whose_first_data_row_is_long_writes_its_head_row_only_beside_data_rows() -> None:
+    # 「수출 현황」 표는 첫 데이터 행만 상한 300을 넘고, 그 뒤 행은 머리 행과 함께 들어간다.
+    canonical = canonical_of("_clones/rhwp/samples/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp")
+    texts = [str(c["text"]) for c in api.chunk(canonical, ceiling=300)]
+    with_head = [text for text in texts if "| 구분 | ’23년 | ’23.5 |" in text]
+    assert len(with_head) == 1
+    assert "| 무선통신기기 |" in with_head[0]
+
+
+def test_req_par_031_no_chunk_is_only_the_closing_border_of_a_long_head_row_and_the_rule() -> None:
+    head = "| " + "머리" * 40 + " | 둘 |"
+    rows = "\n".join("| " + "값 " * 60 + f"| 끝{number} |" for number in range(2))
+    canonical = api.parse(f"{head}\n| --- | --- |\n{rows}\n".encode(), filename="a.md")
+    chunks = [str(c["text"]) for c in api.chunk(canonical, ceiling=100, context_header=False)]
+    assert [text for text in chunks if not re.search(r"[^\s|\-:]", text)] == []
+    assert "".join(chunks).count("머리") == 40
+    assert "".join(chunks).count("둘") == 1
+
+
+@pytest.mark.parametrize(
+    ("head", "rule"),
+    [
+        # 상한 100이면 머리 행을 자를 몫은 74자이고, _hard_cut만 쓰면 끝 조각이 빈 칸 「|  |」뿐이다.
+        ("| " + "머리" * 32 + " | 둘 |  |  |", "| --- | --- | --- | --- |"),
+        # 상한 100이면 몫은 86자이고, _hard_cut만 쓰면 닫는 「|」 바로 앞에서 잘려 끝 조각이 「|」뿐이다.
+        ("| " + "머리" * 38 + " | 둘둘둘둘 |", "| --- | --- |"),
+    ],
+    ids=["head-row-ends-in-empty-cells", "cut-before-the-closing-border"],
+)
+def test_req_par_031_head_row_parts_all_carry_content_within_the_ceiling(head: str, rule: str) -> None:
+    columns = rule.count("---")
+    rows = ["| " + "값 " * 60 + "|" + " 끝 |" * (columns - 1) for _ in range(2)]
+    parts = [text for text, _ in _split_gfm_table("\n".join([head, rule, *rows]), 100)]
+    assert [len(part) for part in parts if len(part) > 100] == []
+    assert [part for part in parts if not re.search(r"[^\s|\-:]", part)] == []
+    head_parts = parts[: next(number for number, part in enumerate(parts) if rule in part) + 1]
+    assert "".join(head_parts) == f"{head}\n{rule}"
+
+
+def test_req_par_031_head_row_of_only_empty_cells_is_not_written_apart_when_no_data_row_fits_beside_it() -> None:
+    rows = ["| " + "값 " * 60 + f"| 끝{number} |" for number in range(2)]
+    parts = [text for text, _ in _split_gfm_table("\n".join(["|  |  |", "| --- | --- |", *rows]), 100)]
+    assert [part for part in parts if not re.search(r"[^\s|\-:]", part)] == []
+    assert "".join(parts).count("값") == 120
 
 
 def test_req_par_031_long_row_is_not_cut_inside_a_tag() -> None:

@@ -21,7 +21,7 @@ hwpx는 읽지 않는다. 파이썬 API, 명령줄, 변환 서버는 hwpx 파일
 ## 구성
 
 - `src/docengine`: 엔진(파이썬 API와 명령줄 도구 `docengine`), 변환 서버, 점수판
-- `src/docparse`: 사내 라이브러리 docparse 0.4.0의 import 경로를 그대로 제공하는 호환 계층의 뼈대. 시그니처·반환 형·오류 계층이 아직 docparse 0.4.0과 다르다. 이 배포물은 최상위 패키지 `docparse`를 함께 설치하므로 실제 docparse와 한 환경에 둘 수 없다. 대조 절차는 [docs/compat/README.md](docs/compat/README.md)에, 이름별 상태는 [docs/compat/mapping.md](docs/compat/mapping.md)에 있다
+- `src/docparse`: 사내 라이브러리 docparse 0.4.0의 import 경로를 그대로 제공하는 호환 계층. 회사에서 docparse 0.4.0으로 뽑은 계약 JSON(2026-11-13) 기준으로 이름 30개의 시그니처·반환 형·예외 `code`·`frozen` 여부가 모두 맞는다. 표·각주·캡션·수식의 출력 모양, 표 서식(`read_table_grid`의 `tables`), 한글 제목 판정은 2차 대조 결과에 맞췄지만 docparse의 규칙을 직접 확인하지는 못했다. 표 칸의 세로 정렬·문단 모양·자간처럼 docengine 정본에 없는 값은 빈 값으로 두고 경고를 남기며, 규칙을 모르는 호출(`release_orphan_cell_pictures`, `HwpExtractor`의 메서드, `Layout()` 등)은 경고를 남기고 오류를 낸다. 이 배포물은 최상위 패키지 `docparse`를 함께 설치하므로 실제 docparse와 한 환경에 둘 수 없다. 대조 절차는 [docs/compat/README.md](docs/compat/README.md)에, 이름별 상태는 [docs/compat/mapping.md](docs/compat/mapping.md)에 있다
 - `viewer`: 브라우저 모듈과 기본 뷰어 화면
 - `docs/spec`: 요구사항 목록, 정본·청크·markdown·뷰 패키지 규격, HTTP API
 - `docs/api`: 파이썬 API와 명령줄 설명
@@ -56,7 +56,7 @@ uv run ruff check src
 
 ## 지금 수준
 
-2026-11-13 개발 기계에서 커밋 49dcaeb로 측정한 값이고, 말뭉치가 없는 기계에서는 재현할 수 없다. 자세한 표와 측정 명령은 [docs/mission/together2.md](docs/mission/together2.md)에, 그 전 측정은 [docs/mission/together.md](docs/mission/together.md)와 [docs/mission/baseline.md](docs/mission/baseline.md)에 있다.
+2026-11-16 개발 기계에서 커밋 a90e5e7로 측정한 값이고, 말뭉치가 없는 기계에서는 재현할 수 없다. 자세한 표와 측정 명령은 [docs/mission/together3.md](docs/mission/together3.md)에, 그 전 측정은 [docs/mission/together2.md](docs/mission/together2.md), [docs/mission/together.md](docs/mission/together.md), [docs/mission/baseline.md](docs/mission/baseline.md)에 있다. 표의 값은 together2와 같다. 오피스 pptx의 글자 원점처럼 실행마다 흔들리는 문서가 있는 값은 together3.md에 그 사실과 함께 적었다.
 
 | 항목 | 값 |
 |---|---|

@@ -17,6 +17,8 @@ TableFormat = Literal["md", "key_value"]
 _MAX_HEADER_SHARE = 4
 _SENTENCE_END = re.compile(r"(?<=[.!?。…])\s+|(?<=[다요음함임됨])\.(?=\s|$)")
 _TABLE_TAG = re.compile(r"</?table>|<tr>|</tr>")
+#: 표 조각의 내용 글자. 공백·칸 경계·구분 줄 글자뿐인 조각은 내용이 없다.
+_HEAD_CONTENT = re.compile(r"[^\s|\-:]")
 _SEPARATOR = "\n\n"
 
 
@@ -161,6 +163,10 @@ def _split_gfm_table(text: str, limit: int) -> Iterator[tuple[str, int]]:
     """(조각 글, 조각에 든 데이터 행 수). 긴 행을 글 조각으로 나누면 뒤 조각의 행 수는 0이다."""
     lines = text.split("\n")
     head = "\n".join(lines[:2])
+    no_row_fits_beside_head = len(lines) > 2 and all(len(head) + 1 + len(row) > limit for row in lines[2:])
+    if no_row_fits_beside_head and _HEAD_CONTENT.search(lines[0]):
+        # 머리글이 어느 조각에도 들지 않으므로 먼저 따로 낸다. 빈 칸뿐인 머리글은 내용 없는 조각만 되어 내지 않는다.
+        yield from ((part, 0) for part in _gfm_head_parts(lines[0], lines[1], limit))
     current = head
     rows = 0
     for row in lines[2:]:
@@ -179,6 +185,41 @@ def _split_gfm_table(text: str, limit: int) -> Iterator[tuple[str, int]]:
         rows += 1
     if rows or len(lines) <= 2:
         yield current, rows
+
+
+def _gfm_head_parts(head_row: str, rule: str, limit: int) -> Iterator[str]:
+    """머리 행과 구분 줄. 상한을 넘으면 머리 행만 나누고 구분 줄은 내용 글자가 든 끝 조각에 붙여 내용 없는 조각을 만들지 않는다."""
+    if len(head_row) + 1 + len(rule) <= limit:
+        yield f"{head_row}\n{rule}"
+        return
+    room = limit - 1 - len(rule)
+    if room <= 0:
+        # 구분 줄 하나가 상한을 채우는 표(상한 1,200자면 200칸 안팎)는 구분 줄도 잘라야 해서 그대로 자른다.
+        yield from _hard_cut(f"{head_row}\n{rule}", limit)
+        return
+    *parts, last = _hard_cut(head_row, room)
+    if not _HEAD_CONTENT.search(last):
+        parts, last = _head_parts_with_content_tail(head_row, parts, last, room, limit)
+    yield from parts
+    yield f"{last}\n{rule}"
+
+
+def _head_parts_with_content_tail(
+    head_row: str, parts: list[str], last: str, room: int, limit: int
+) -> tuple[list[str], str]:
+    """구분 줄과 함께 낼 끝 조각(room 이하)이 내용 글자를 갖도록 바로 앞 조각을 더 앞에서 자른다."""
+    last_content = max((match.start() for match in _HEAD_CONTENT.finditer(head_row)), default=-1)
+    earliest = len(head_row) - room
+    if last_content < earliest:
+        # 끝의 빈 칸만으로 room을 넘는 머리 행은 내용 없는 끝 조각을 피할 수 없어 그대로 낸다.
+        return parts, last
+    cut = max(earliest, head_row.rfind(" ", 0, last_content) + 1)
+    # _hard_cut이 앞 조각과 끝 조각을 나눈 것은 둘을 합치면 room을 넘어서이므로 start < earliest <= cut이다.
+    start = len(head_row) - len(parts[-1]) - len(last)
+    front = [*parts[:-1], head_row[start:cut]]
+    if not _HEAD_CONTENT.search(front[-1]) and len(front) > 1 and len(front[-2]) + len(front[-1]) <= limit:
+        front[-2:] = [front[-2] + front[-1]]
+    return front, head_row[cut:]
 
 
 def _top_level_rows(table: str) -> list[str]:
