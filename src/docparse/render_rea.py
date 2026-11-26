@@ -1,7 +1,8 @@
 """docparse.render_rea. 시그니처와 REA_LAYOUT_FORMAT은 계약 JSON 그대로다. 형식 2 dict의 키와 형은 계약 표본 출력을 따르고,
 값은 docengine 쪽 모델(쪽 SVG·글 층·글자 조각)에서 채운다. 키마다의 근거와 비운 값: docs/compat/mapping.md"""
 
-import mimetypes
+import hashlib
+import html
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -19,6 +20,17 @@ from docparse._okf import hwp_source
 from docparse.extractors.select import translate_parse_error
 
 REA_LAYOUT_FORMAT = 2
+#: 그림 파일 확장자(3차 대조의 docparse 규칙). docparse는 BMP를 PNG로 바꿀 수 있으면 .png로 쓰지만 호환 계층은 바꾸지 않는다.
+_IMAGE_EXTENSIONS = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/gif": ".gif",
+    "image/svg+xml": ".svg",
+    "image/bmp": ".bmp",
+}
+_UNKNOWN_EXTENSION = ".bin"
+#: 쪽 SVG의 그림 참조. href 값은 image_dir 안 파일 이름을 HTML 이스케이프한 것이다.
+_IMAGE_HREF = re.compile(r'(<image\b[^>]*?\bhref=")([^"]*)(")')
 #: 정본 엔진 기록에서 rea-hwp 판을 찾는 엔진 이름(docengine hwp 엔진의 ENGINE_NAME).
 _REA_HWP_ENGINE = "rea-hwp"
 
@@ -65,11 +77,11 @@ def rea_layout(data: bytes, canonical: Canonical, images: Mapping[str, tuple[byt
 
 
 def _write_images(images: Mapping[str, tuple[bytes, str]], image_dir: Path) -> dict[str, str]:
-    """그림 참조 → image_dir 안 파일 이름. 이름 규칙은 docparse 규칙을 몰라 정본 참조를 파일 이름에 쓸 수 있게 바꾼 것이다."""
+    """그림 참조 → image_dir 안 파일 이름(그림 바이트 SHA-256 앞 16자 + 확장자, 3차 대조의 docparse 규칙). 같은 그림은 파일 하나다."""
     image_dir.mkdir(parents=True, exist_ok=True)
     files: dict[str, str] = {}
     for ref, (content, media_type) in images.items():
-        name = re.sub(r"[^A-Za-z0-9._-]", "_", ref) + (mimetypes.guess_extension(media_type) or "")
+        name = hashlib.sha256(content).hexdigest()[:16] + _IMAGE_EXTENSIONS.get(media_type, _UNKNOWN_EXTENSION)
         (image_dir / name).write_bytes(content)
         files[ref] = name
     return files
@@ -142,14 +154,20 @@ def _last_advance(run: GlyphRun) -> float:
 def render_rea_page_html(
     layout: dict,  # type: ignore[type-arg]
     *,
-    image_url: Callable[[dict[str, object]], str] | None = None,
+    image_url: Callable[[str], str] | None = None,
 ) -> list[str]:
-    """쪽마다 쪽 SVG 위에 투명 글줄 층을 얹는다. image_url은 받는 dict의 모양을 몰라 부르지 않는다(mapping.md)."""
-    log_empty_fields("docparse.render_rea.render_rea_page_html", "data-band·data-end 속성, image_url을 부르지 않음")
-    return [_page_html(page_number, page) for page_number, page in enumerate(layout["pages"], 1)]
+    """쪽마다 쪽 SVG 위에 투명 글줄 층을 얹는다. image_url은 그림 파일 이름을 받아 그림 href에 넣을 값을 돌려준다(3차 대조)."""
+    log_empty_fields("docparse.render_rea.render_rea_page_html", "data-band·data-end 속성")
+    return [_page_html(page_number, page, image_url) for page_number, page in enumerate(layout["pages"], 1)]
 
 
-def _page_html(page_number: int, page: dict) -> str:  # type: ignore[type-arg]
+def _with_image_urls(svg: str, image_url: Callable[[str], str]) -> str:
+    return _IMAGE_HREF.sub(
+        lambda found: found[1] + escape(image_url(html.unescape(found[2])), {'"': "&quot;"}) + found[3], svg
+    )
+
+
+def _page_html(page_number: int, page: dict, image_url: Callable[[str], str] | None) -> str:  # type: ignore[type-arg]
     width, height = number(page["width_pt"]), number(page["height_pt"])
     lines = "".join(
         f'<text x="{number(line["x_pt"])}" y="{number(line["baseline_pt"])}" font-size="{number(line["size_pt"])}" '
@@ -158,7 +176,7 @@ def _page_html(page_number: int, page: dict) -> str:  # type: ignore[type-arg]
     )
     return (
         f'<div class="page" data-page="{page_number}" style="position:relative;width:{width}pt;height:{height}pt">'
-        f"{page['svg']}"
+        f"{page['svg'] if image_url is None else _with_image_urls(page['svg'], image_url)}"
         f'<svg class="text-lines" xmlns="{SVG_NS}" width="{width}pt" height="{height}pt" viewBox="0 0 {width} {height}" '
         f'fill="transparent" style="position:absolute;left:0;top:0">{lines}</svg>'
         "</div>"

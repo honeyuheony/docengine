@@ -10,7 +10,8 @@ from docengine.model import Canonical, FormatCode, Kind
 from docengine.model import Element as CanonicalElement
 from docengine.model.traverse import iter_draw_items
 from docengine.model.types import NOTE_KINDS, Image
-from docparse._headings import compat_heading_levels
+from docparse._headings import compat_heading_levels, raise_list_headings
+from docparse._unfold import RowBlock, is_text_box_table, normalize, row_blocks
 from docparse.document import Cell, Element, ElementKind, Table
 
 #: docparse source_kind 값(회사 리뷰 2.4절: hwp·pdf·pptx·xlsx·image). 나머지 형식은 docengine 값을 그대로 쓴다.
@@ -62,6 +63,8 @@ class HwpSource:
     inlines: dict[str, tuple[str, tuple[Inline, ...]]] = field(default_factory=dict)
     #: 각주·미주 요소 id → 참조 표지(앞 장식 문자, 번호, 뒤 장식 문자. 예: 「4)」「문1）」).
     note_labels: dict[str, str] = field(default_factory=dict)
+    #: 문단 요소 id → 문단 스타일 이름(rea-hwp 스타일의 local_name). docparse 0.4.0은 이 이름으로 제목을 정한다.
+    styles: dict[str, str] = field(default_factory=dict)
 
 
 def section_paths(elements: Sequence[Element]) -> list[tuple[str, ...]]:
@@ -84,6 +87,10 @@ def element_section_paths(elements: Sequence[Element]) -> list[tuple[str, ...]]:
         path[:-1] if element.kind == ElementKind.HEADING else path
         for element, path in zip(elements, section_paths(elements), strict=True)
     ]
+
+
+def _is_note_line(line: str) -> bool:
+    return line.startswith(NOTE_OPEN) and line.endswith(NOTE_CLOSE)
 
 
 def _descendants(element: CanonicalElement) -> Iterator[CanonicalElement]:
@@ -125,9 +132,17 @@ def picture_files(
 
 
 class _Flattener:
-    def __init__(self, canonical: Canonical, source: HwpSource, pictures: Mapping[str, Path | None] | None) -> None:
+    def __init__(
+        self,
+        canonical: Canonical,
+        source: HwpSource,
+        pictures: Mapping[str, Path | None] | None,
+        visible_tables: bool = False,
+    ) -> None:
         self.source = source
         self.pictures = pictures
+        #: 참이면 docparse 기본 출력처럼 칸 선으로 표를 나누고 선 없는 행을 푼다. 거짓이면 파일 격자 그대로다.
+        self.visible_tables = visible_tables
         self.elements: list[Element] = []
         #: 정본 문단 id → 그 문단에서 만든 OKF 요소. 자리를 모르는 수식을 같은 문단 글에 덧붙일 때 찾는다.
         self.by_source: dict[str, Element] = {}
@@ -156,25 +171,36 @@ class _Flattener:
         for note in notes:
             self.notes_of.setdefault(self.note_owner[note.id], []).append(note)
         self.emitted_notes: set[str] = set()
-        self.heading_levels = compat_heading_levels(canonical)
+        self.heading_levels = compat_heading_levels(canonical, source.styles)
 
-    def run(self, body: Sequence[CanonicalElement]) -> list[Element]:
+    def run(self, body: Sequence[CanonicalElement], furniture: Sequence[CanonicalElement] = ()) -> list[Element]:
+        """차례는 docparse 0.4.0과 같다(3차 대조 부록 A 1.5·2.12와 4절). 단계 순서를 바꾸면 칸 그림 자리와 제목이 달라진다."""
+        # docparse.outline이 이 모듈을 import하므로 모듈 위에서 가져오면 순환 import가 된다.
+        from docparse.outline import release_orphan_cell_pictures
+
         for element in body:
             self.walk(element, None)
-        leftover = [note for notes in self.notes_of.values() for note in notes if note.id not in self.emitted_notes]
-        for note in leftover:
-            self.emit_note(note)
+        self.emit_notes_of(list(self.notes_of))
+        if self.visible_tables:
+            # 1) 요소 내기: 머리말·꼬리말 안 표도 머리말 제어 자리에서 본문 표 요소로 낸다(부록 A 1.5).
+            self.elements = insert_blocks_in_record_order(self.elements, self.furniture_table_blocks(furniture))
+            # 2) 공용 정리 단계: 1열 표·ruled=False 표 펴기. 3) 그 끝에서 표 뒤가 아닌 칸 그림의 칸 자리 비우기(부록 A 2.12).
+            self.elements = release_orphan_cell_pictures(normalize(self.elements))
+            # 4) 빈 문단 빼기: 글이 빈 문단은 add_text_element와 normalize가 처음부터 내지 않아 따로 걸러 낼 것이 없다.
+        if self.heading_levels is not None:
+            # 5) 개조식 묶음 승격은 공용 층이라 풀린 문단과 펴진 문단도 대상이다(4절). 6) 경로는 그 뒤에 센다.
+            self.elements = raise_list_headings(self.elements, _is_note_line)
         for order, (okf, path) in enumerate(zip(self.elements, element_section_paths(self.elements), strict=True), 1):
             okf.reading_order = order
             okf.section_path = path
         return self.elements
 
-    def emit(self, source: CanonicalElement, kind: ElementKind, **fields: object) -> Element:
+    def emit(self, source: CanonicalElement, kind: ElementKind, *, numbered: bool = True, **fields: object) -> Element:
         element = Element(
             kind,
             0,
             page=first_page(source),
-            source_paragraph=self.source.paragraphs.get(source.id),
+            source_paragraph=self.source.paragraphs.get(source.id) if numbered else None,
             **fields,  # type: ignore[arg-type]
         )
         self.elements.append(element)
@@ -182,7 +208,9 @@ class _Flattener:
         return element
 
     def label(self, note: CanonicalElement) -> str:
-        return self.source.note_labels.get(note.id) or f"{self.note_numbers[note.id]})"
+        """원본 표지가 빈 글(아라비아 숫자가 아닌 번호 모양)이면 번호를 지어내지 않는다. 원본 기록이 없는 형식만 차례 번호다."""
+        found = self.source.note_labels.get(note.id)
+        return found if found is not None else f"{self.note_numbers[note.id]})"
 
     def composed(self, element: CanonicalElement) -> str:
         """정본 글 제자리에 자동 번호·수식·각주 참조 표지를 넣는다. 자리를 모르는 수식은 끝에, 참조 표지는 글 끝에 붙인다."""
@@ -214,17 +242,31 @@ class _Flattener:
         parts.append(text[last:])
         return " ".join(part for part in ("".join(parts), *trailing) if part) if trailing else "".join(parts)
 
-    def with_notes(self, element: CanonicalElement) -> str:
-        """각주는 주인 문단 글 안에 줄바꿈 뒤로 붙인다(2차 대조의 docparse 모양 「…국가4)⏎(주: 4) …)」)."""
-        lines = [self.composed(element)]
-        for note in self.notes_of.get(element.id, ()):
-            if note.id not in self.emitted_notes:
-                lines.append(self.note_line(note))
-        return "\n".join(lines)
+    def with_notes(self, element: CanonicalElement, *, in_cell: bool = False) -> str:
+        """각주는 주인 문단 글 뒤 줄에 둔다. 표 밖은 각주 줄 하나로 묶고, 칸 안은 각주 문단 글만 표지 없이 줄마다 둔다(3차 대조)."""
+        notes = self.pending_notes(element.id)
+        if in_cell:
+            note_lines = [line for note in notes for line in self.cell_note_lines(note)]
+        else:
+            note_lines = [self.note_line(notes)] if notes else []
+        return "\n".join([self.composed(element), *note_lines])
 
-    def note_line(self, note: CanonicalElement) -> str:
+    def cell_note_lines(self, note: CanonicalElement) -> list[str]:
         self.emitted_notes.add(note.id)
-        return f"{NOTE_OPEN}{self.label(note)} {' '.join(self.note_parts(note))}{NOTE_CLOSE}"
+        return list(self.note_parts(note))
+
+    def pending_notes(self, owner_id: str) -> list[CanonicalElement]:
+        return [note for note in self.notes_of.get(owner_id, ()) if note.id not in self.emitted_notes]
+
+    def note_line(self, notes: Sequence[CanonicalElement]) -> str:
+        """「(주: 1) 가; 2) 나)」. 표지가 빈 글인 각주는 글만 넣는다."""
+        parts: list[str] = []
+        for note in notes:
+            self.emitted_notes.add(note.id)
+            label = self.label(note)
+            body = " ".join(self.note_parts(note))
+            parts.append(f"{label} {body}" if label else body)
+        return f"{NOTE_OPEN}{'; '.join(parts)}{NOTE_CLOSE}"
 
     def note_parts(self, note: CanonicalElement) -> Iterator[str]:
         for part in _descendants(note):
@@ -240,24 +282,31 @@ class _Flattener:
             elif part.text and part.text.strip():
                 yield part.text.strip()
 
-    def emit_note(self, note: CanonicalElement) -> None:
-        """주인 문단 글에 넣지 못한 각주(주인이 제목이거나 글이 없을 때)는 따로 된 문단이다. 위치는 주인 문단 기록이다(d01 실측)."""
-        first = next((child for child in note.children if child.kind is Kind.PARAGRAPH), note)
-        owner = self.note_owner[note.id]
+    def emit_note(self, owner: str, notes: Sequence[CanonicalElement]) -> None:
+        """주인 문단 글에 넣지 못한 각주(주인이 제목이거나 글이 없을 때)는 주인마다 각주 줄 하나인 문단이다. 위치는 주인 문단 기록이다(d01 실측)."""
+        first = next((child for child in notes[0].children if child.kind is Kind.PARAGRAPH), notes[0])
         element = Element(
             ElementKind.PARAGRAPH,
             0,
-            text=self.note_line(note),
-            page=first_page(first) or first_page(note),
+            text=self.note_line(notes),
+            page=first_page(first) or first_page(notes[0]),
             source_paragraph=self.source.paragraphs.get(owner) or self.source.paragraphs.get(first.id),
         )
         self.elements.append(element)
 
-    def emit_notes_of(self, element_ids: Sequence[str]) -> None:
+    def emit_notes_of(self, element_ids: Sequence[str], *, in_cell: bool = False) -> None:
         for element_id in element_ids:
-            for note in self.notes_of.get(element_id, ()):
-                if note.id not in self.emitted_notes:
-                    self.emit_note(note)
+            if notes := self.pending_notes(element_id):
+                if in_cell:
+                    self.emit_cell_note(element_id, notes)
+                else:
+                    self.emit_note(element_id, notes)
+
+    def emit_cell_note(self, owner: str, notes: Sequence[CanonicalElement]) -> None:
+        """풀린 칸의 제목이 거느린 각주: 칸 글 규칙대로 표지 없는 각주 글 줄만 든 번호 없는 문단이다(추론)."""
+        lines = [line for note in notes for line in self.cell_note_lines(note)]
+        if lines:
+            self.elements.append(Element(ElementKind.PARAGRAPH, 0, text="\n".join(lines), page=first_page(notes[0])))
 
     def walk(self, element: CanonicalElement, cell: tuple[int, int] | None) -> None:
         if element.hidden:
@@ -287,23 +336,23 @@ class _Flattener:
             return None
         return element.heading.level if element.heading is not None else 1
 
-    def add_text_element(self, element: CanonicalElement) -> None:
+    def add_text_element(self, element: CanonicalElement, *, numbered: bool = True, in_cell: bool = False) -> None:
         """종류를 먼저 정해야 각주 자리가 맞는다. 제목이면 각주를 walk 끝의 emit_notes_of가 뒤 문단으로 내고, 문단이면 글 안에 넣는다."""
         level = self.heading_level(element)
         if level is not None:
             # 제목 글에는 참조 표지만 넣는다(d01 실측 「※ 연금 재정 전망1)」).
             text = self.composed(element)
             if text.strip():
-                self.emit(element, ElementKind.HEADING, text=text, level=level)
+                self.emit(element, ElementKind.HEADING, numbered=numbered, text=text, level=level)
             return
-        text = self.with_notes(element)
+        text = self.with_notes(element, in_cell=in_cell)
         if not text.strip():
             return
         # 정본 제목이 호환 계층에서 문단이 되면 목록 표지를 붙이지 않는다(OKF 제목에는 표지가 없다).
         item = element.list_item if element.kind is not Kind.HEADING else None
         marker = item.marker if item is not None else None
         depth = item.depth + 1 if item is not None else None
-        self.emit(element, ElementKind.PARAGRAPH, text=text, list_marker=marker, list_level=depth)
+        self.emit(element, ElementKind.PARAGRAPH, numbered=numbered, text=text, list_marker=marker, list_level=depth)
 
     def add_formula(self, formula: CanonicalElement) -> None:
         text = _formula_text(formula)
@@ -317,16 +366,29 @@ class _Flattener:
 
     def cell_lines(self, element: CanonicalElement) -> Iterator[str]:
         """칸 문단마다 한 줄. 빈 문단과 공백뿐인 문단은 빈 줄로 남긴다(2차 대조: docparse는 빈 문단만 있는 칸을 「\\n」으로 남긴다)."""
+        if self.visible_tables and element.kind is Kind.TABLE_CELL and (box := _sole_text_box(element)) is not None:
+            # 1×1 상자만 담은 칸은 그 상자를 담은 빈 줄 자리를 상자 글로 바꾼다(docparse 0.4.0 규칙).
+            yield from self.text_box_lines(box)
+            return
         for part in element.children:
-            if part.hidden or part.kind is Kind.TABLE or part.id in self.attached_captions:
+            if part.hidden or part.id in self.attached_captions:
+                continue
+            if part.kind is Kind.TABLE:
+                if self.visible_tables and is_text_box_table(part):
+                    yield from self.text_box_lines(part)
                 continue
             if part.kind is Kind.FORMULA:
                 if part.id not in self.placed_formulas and part.text:
                     yield _formula_text(part)
             elif part.kind in _CELL_TEXT_KINDS:
-                line = self.with_notes(part)
+                line = self.with_notes(part, in_cell=True)
                 yield line if line.strip() else ""
             yield from self.cell_lines(part)
+
+    def text_box_lines(self, box: CanonicalElement) -> Iterator[str]:
+        """칸 안 상자 같은 깊은 개체의 문단은 글이 있을 때만 줄이 된다(docparse 0.4.0 규칙)."""
+        for cell in box.children:
+            yield from (line for line in self.cell_lines(cell) if line.strip())
 
     def add_table(self, table: CanonicalElement) -> None:
         """표 캡션은 표 caption 칸이 아니라 표 앞 문단이다(2차 대조: docparse는 캡션이 있는 표가 0개)."""
@@ -334,6 +396,9 @@ class _Flattener:
             text = self.with_notes(caption)
             if text.strip():
                 self.emit(caption, ElementKind.PARAGRAPH, text=text)
+        if self.visible_tables:
+            self.add_visible_table(table)
+            return
         info = table.table
         cells = [child for child in table.children if child.kind is Kind.TABLE_CELL and child.cell is not None]
         self.emit(
@@ -364,6 +429,126 @@ class _Flattener:
                     self.add_picture(inner, (cell.cell.row, cell.cell.col))
         self.emit_notes_of([table.id, *(inner.id for inner in _descendants(table))])
 
+    def add_visible_table(self, table: CanonicalElement) -> None:
+        """docparse 기본 출력: 이어진 표 행 묶음은 표 조각(번호에 「:첫 행」), 선 없는 행은 문단·배치용 틀로 원래 표 자리에 섞여 나온다."""
+        info = table.table
+        rows, cols = (info.rows, info.cols) if info else (0, 0)
+        cells = [child for child in table.children if child.kind is Kind.TABLE_CELL and child.cell is not None]
+        blocks = row_blocks([cell.cell for cell in cells if cell.cell is not None], rows, cols)
+        number = self.source.paragraphs.get(table.id)
+        if blocks is None or blocks == [RowBlock(0, rows, True)]:
+            self.add_table_piece(table, cells, Table(rows, cols, ruled=None if blocks is None else True), 0, number)
+        else:
+            for block in blocks:
+                in_block = [
+                    cell for cell in cells if cell.cell is not None and block.start <= cell.cell.row < block.stop
+                ]
+                if block.ruled:
+                    piece = Table(block.stop - block.start, cols, ruled=True)
+                    self.add_table_piece(
+                        table, in_block, piece, block.start, f"{number}:{block.start}" if number else None
+                    )
+                    continue
+                for row in range(block.start, block.stop):
+                    self.add_unruled_row(
+                        table, [cell for cell in in_block if cell.cell is not None and cell.cell.row == row], cols
+                    )
+        self.emit_notes_of([table.id, *(inner.id for inner in _descendants(table))])
+
+    def add_table_piece(
+        self,
+        table: CanonicalElement,
+        cells: Sequence[CanonicalElement],
+        piece: Table,
+        first_row: int,
+        number: str | None,
+    ) -> None:
+        """표나 표 조각 하나를 내고, 그 칸들의 그림을 모두 낸 뒤 겹 표를 낸다(docparse 0.4.0의 중첩 차례)."""
+        piece.cells = [
+            Cell(
+                "\n".join(self.cell_lines(cell)),
+                cell.cell.row - first_row,
+                cell.cell.col,
+                cell.cell.row_span,
+                cell.cell.col_span,
+            )
+            for cell in cells
+            if cell.cell is not None
+        ]
+        element = Element(
+            ElementKind.TABLE, 0, page=_first_page_of(cells) or first_page(table), table=piece, source_paragraph=number
+        )
+        self.elements.append(element)
+        self.by_source.setdefault(table.id, element)
+        self.add_cell_objects(cells, first_row)
+
+    def add_unruled_row(self, table: CanonicalElement, cells: Sequence[CanonicalElement], cols: int) -> None:
+        """칸이 하나면 칸 안 차례대로 풀고, 둘 이상이면 1행 배치용 틀(ruled=False)로 낸 뒤 칸의 그림과 겹 표를 낸다."""
+        if len(cells) == 1:
+            self.add_cell_flow(cells[0])
+            return
+        if not cells:
+            return
+        frame = Table(1, cols, ruled=False)
+        frame.cells = [
+            Cell("\n".join(self.cell_lines(cell)), 0, cell.cell.col, 1, cell.cell.col_span)
+            for cell in cells
+            if cell.cell is not None
+        ]
+        self.elements.append(
+            Element(ElementKind.TABLE, 0, page=_first_page_of(cells) or first_page(table), table=frame)
+        )
+        self.add_cell_objects(cells, cells[0].cell.row if cells[0].cell is not None else 0)
+
+    def add_cell_objects(self, cells: Sequence[CanonicalElement], first_row: int) -> None:
+        """그림은 내는 표(조각·배치용 틀) 안 칸 자리를 지닌다. 틀이 문단으로 펴지면 release_orphan_cell_pictures가 비운다."""
+        objects = [(cell, inner) for cell in cells for inner in _cell_objects(cell) if cell.cell is not None]
+        for cell, inner in objects:
+            if inner.kind is Kind.PICTURE and cell.cell is not None:
+                self.add_picture(inner, (cell.cell.row - first_row, cell.cell.col))
+        for _, inner in objects:
+            if inner.kind is Kind.TABLE and not is_text_box_table(inner):
+                self.add_table(inner)
+
+    def add_cell_flow(self, cell: CanonicalElement) -> None:
+        """칸 하나뿐인 선 없는 행: 칸 안 문단·그림·겹 표를 칸 안 차례대로 내고, 문단에는 원본 번호를 붙이지 않는다.
+        풀린 문단의 각주는 칸 글 규칙(표지 없는 각주 글 줄)이다. docparse d10의 「(주:」 210이 표 밖 문단 수와 같다(3차 대조 1.9)."""
+        for part in cell.children:
+            self.flow(part)
+
+    def flow(self, element: CanonicalElement) -> None:
+        if element.hidden or element.id in self.attached_captions:
+            return
+        kind = element.kind
+        if kind is Kind.TABLE:
+            if is_text_box_table(element):
+                for box_cell in element.children:
+                    self.add_cell_flow(box_cell)
+            else:
+                self.add_table(element)
+            return
+        if kind is Kind.HEADING or kind in _PARAGRAPH_KINDS:
+            self.add_text_element(element, numbered=False, in_cell=True)
+        elif kind is Kind.FORMULA:
+            if element.id not in self.placed_formulas:
+                self.add_formula(element)
+        elif kind is Kind.PICTURE:
+            self.add_picture(element, None)
+        for child in element.children:
+            self.flow(child)
+        self.emit_notes_of([element.id], in_cell=True)
+
+    def furniture_table_blocks(self, furniture: Sequence[CanonicalElement]) -> list[tuple[str | None, list[Element]]]:
+        """머리말·꼬리말 안 표마다 (표 기록 위치, 그 표가 낸 요소들). 각주 안 표는 넣지 않는다(31건에 없어 미확인)."""
+        blocks: list[tuple[str | None, list[Element]]] = []
+        margins = [part for part in furniture if part.kind in FURNITURE_KEYS and not part.hidden]
+        for table in _top_tables(margins):
+            start = len(self.elements)
+            self.add_table(table)
+            blocks.append((self.source.paragraphs.get(table.id), self.elements[start:]))
+            del self.elements[start:]
+        return blocks
+
     def add_picture(self, picture: CanonicalElement, cell: tuple[int, int] | None) -> None:
         image_path: str | None = None
         image_error: str | None = None
@@ -384,6 +569,23 @@ class _Flattener:
         )
 
 
+def _first_page_of(elements: Sequence[CanonicalElement]) -> int | None:
+    return min((page for element in elements if (page := first_page(element)) is not None), default=None)
+
+
+def _sole_text_box(cell: CanonicalElement) -> CanonicalElement | None:
+    """칸에 1×1 상자 표 하나 말고는 글도 그림도 없으면 그 표."""
+    parts = [part for part in _descendants(cell) if not part.hidden]
+    tables = [part for part in parts if part.kind is Kind.TABLE]
+    if len(tables) != 1 or not is_text_box_table(tables[0]):
+        return None
+    inside = {part.id for part in _descendants(tables[0])} | {tables[0].id}
+    outside = [part for part in parts if part.id not in inside]
+    if any(part.kind is Kind.PICTURE or (part.text and part.text.strip()) for part in outside):
+        return None
+    return tables[0]
+
+
 def _cell_objects(cell: CanonicalElement) -> Iterator[CanonicalElement]:
     """칸 안의 그림과 중첩 표(중첩 표 안쪽은 그 표가 다시 낸다). 표는 바깥 표 뒤에 따로 낸다(차례는 추론)."""
     for child in cell.children:
@@ -394,6 +596,13 @@ def _cell_objects(cell: CanonicalElement) -> Iterator[CanonicalElement]:
             if child.kind is Kind.TABLE:
                 continue
         yield from _cell_objects(child)
+
+
+def _outside_tables(element: CanonicalElement) -> Iterator[CanonicalElement]:
+    for child in element.children:
+        if child.kind is not Kind.TABLE:
+            yield child
+            yield from _outside_tables(child)
 
 
 def _top_tables(elements: Sequence[CanonicalElement]) -> Iterator[CanonicalElement]:
@@ -417,18 +626,24 @@ def okf_elements(
     canonical: Canonical,
     source: HwpSource,
     pictures: Mapping[str, Path | None] | None = None,
+    *,
+    visible_tables: bool = False,
 ) -> list[Element]:
-    """pictures를 주면 그림 요소에 image_path나 image_error를 채운다."""
-    return _Flattener(canonical, source, pictures).run(canonical.document.body)
+    """pictures를 주면 그림 요소에 image_path나 image_error를 채운다. visible_tables는 docparse HwpExtractor의 같은 이름 필드다."""
+    return _Flattener(canonical, source, pictures, visible_tables).run(
+        canonical.document.body, canonical.document.furniture
+    )
 
 
-def furniture_metadata(canonical: Canonical) -> dict[str, str]:
+def furniture_metadata(canonical: Canonical, *, tables_in_body: bool = False) -> dict[str, str]:
+    """tables_in_body면 머리말·꼬리말 안 표의 글은 넣지 않는다. 그 표는 본문 표 요소로 나온다(3차 대조 부록 A 1.5)."""
     texts: dict[str, list[str]] = {}
     for furniture in canonical.document.furniture:
         key = FURNITURE_KEYS.get(furniture.kind)
         if key is None or furniture.hidden:
             continue
-        text = "\n".join(part.text for part in _descendants(furniture) if part.text and part.text.strip())
+        parts = _outside_tables(furniture) if tables_in_body else _descendants(furniture)
+        text = "\n".join(part.text for part in parts if part.text and part.text.strip())
         if text and text not in texts.setdefault(key, []):
             texts[key].append(text)
     return {key: "\n".join(values) for key, values in texts.items() if values}
@@ -443,9 +658,13 @@ def furniture_tables(canonical: Canonical, source: HwpSource) -> list[Element]:
 
 
 def _record_position(element: Element) -> tuple[int, int] | None:
-    if element.source_paragraph is None:
+    return _position_of(element.source_paragraph)
+
+
+def _position_of(number: str | None) -> tuple[int, int] | None:
+    if number is None:
         return None
-    section, index = element.source_paragraph.split(":")[:2]
+    section, index = number.split(":")[:2]
     return int(section), int(index)
 
 
@@ -454,9 +673,16 @@ def in_record_order(elements: list[Element], tables: list[Element]) -> list[Elem
 
     근거: 2차 대조에서 docparse는 머리말 안의 표를 기록 위치대로 맨 앞에 두었다(d08, d09).
     """
+    return insert_blocks_in_record_order(elements, [(table.source_paragraph, [table]) for table in tables])
+
+
+def insert_blocks_in_record_order(
+    elements: list[Element], blocks: Sequence[tuple[str | None, list[Element]]]
+) -> list[Element]:
+    """(기록 위치, 요소들) 묶음을 그 위치보다 뒤 기록인 첫 요소 앞에 통째로 넣는다. 위치를 모르는 묶음은 끝에 둔다."""
     merged = list(elements)
-    for table in tables:
-        position = _record_position(table)
+    for number, block in blocks:
+        position = _position_of(number)
         later = (
             None
             if position is None
@@ -464,7 +690,8 @@ def in_record_order(elements: list[Element], tables: list[Element]) -> list[Elem
                 (i for i, e in enumerate(merged) if (at := _record_position(e)) is not None and at > position), None
             )
         )
-        merged.insert(len(merged) if later is None else later, table)
+        at_index = len(merged) if later is None else later
+        merged[at_index:at_index] = block
     return merged
 
 
@@ -472,8 +699,15 @@ def in_record_order(elements: list[Element], tables: list[Element]) -> list[Elem
 _FILLED_NUMBER_KINDS = frozenset({3, 4, 5})
 
 
-def _number_label(prefix: int, number: int, suffix: int) -> str:
-    """번호 모양은 아라비아 숫자만 쓴다. 공개 말뭉치 416건의 각주·미주·표·그림 번호가 모두 그 모양(0)이었다."""
+#: hwp 번호 모양 코드 0(아라비아 숫자). docparse는 다른 모양의 번호를 지어내지 않고 빈 글로 둔다(3차 대조). 공개 말뭉치 416건은 모두 0이다.
+_DIGIT_SHAPE = 0
+#: 각주 컨트롤 번호 모양(u32)에서 모양 코드로 보는 아래 8비트. 말뭉치 각주 1,171개 가운데 27개는 위 비트가 차 있다(추론, 미확인).
+_NOTE_SHAPE_BITS = 0xFF
+
+
+def _number_label(prefix: int, number: int, suffix: int, shape: int) -> str:
+    if shape != _DIGIT_SHAPE:
+        return ""
     return f"{chr(prefix) if prefix else ''}{number}{chr(suffix) if suffix else ''}"
 
 
@@ -490,13 +724,20 @@ def hwp_source(data: bytes) -> HwpSource:
     from docengine.engines.hwp.text import plain_paragraph_text
 
     document = HwpDocument.open(data)
-    located = TreeBuilder(document).build().located
+    tree = TreeBuilder(document).build()
+    located = tree.located
     first: dict[str, tuple[int, int]] = {}
     for record_key, located_id in located.items():
         section, index = (int(part) for part in record_key.split(":"))
         if located_id not in first or (section, index) < first[located_id]:
             first[located_id] = (section, index)
     source = HwpSource({element_id: f"{section}:{index}" for element_id, (section, index) in first.items()})
+    stack = list(tree.body)
+    while stack:
+        node = stack.pop()
+        if node.style_name:
+            source.styles[node.id] = node.style_name
+        stack.extend(node.children)
     for section in document.section_numbers:
         records = document.section_records(section)
         for index, record in enumerate(records):
@@ -506,7 +747,9 @@ def hwp_source(data: bytes) -> HwpSource:
             if record.tag == tags.TABLE:
                 source.paragraphs[element_id] = record_id(section, index)
             elif isinstance(note := record.model, NoteCtrl):
-                source.note_labels[element_id] = _number_label(note.prefix_char, note.number, note.suffix_char)
+                source.note_labels[element_id] = _number_label(
+                    note.prefix_char, note.number, note.suffix_char, note.number_shape & _NOTE_SHAPE_BITS
+                )
             elif record.tag == tags.PARA_HEADER:
                 paragraph = _without_guide_text(document.paragraph(section, index), records)
                 pieces: list[str] = []
@@ -524,7 +767,9 @@ def hwp_source(data: bytes) -> HwpSource:
                         number = records[control].model
                         if isinstance(number, AutoNumberCtrl):
                             if int(number.kind) in _FILLED_NUMBER_KINDS:
-                                label = _number_label(number.prefix_char, number.number, number.suffix_char)
+                                label = _number_label(
+                                    number.prefix_char, number.number, number.suffix_char, number.number_shape
+                                )
                                 inlines.append(Inline(position, None, label))
                         elif (control_id := located.get(record_id(section, control))) is not None:
                             inlines.append(Inline(position, control_id))

@@ -19,8 +19,7 @@ from docparse.document import OkfDocument
 from docparse.errors import DocumentParseError, EncryptedDocumentError, VersionMismatchError
 from docparse.extractors.hwp import HwpExtractor
 from docparse.extractors.select import FormatNotInstalledError, UnknownFormatError, source_kind_of
-from docparse.layout import Layout
-from docparse.outline import release_orphan_cell_pictures
+from docparse.layout import runs_for
 from docparse.render import render_text
 
 CORPUS = corpus_root()
@@ -31,8 +30,7 @@ EXTRACTOR = HwpExtractor(image_dir=None, strict=False, visible_tables=True)
 
 UNCONFIRMED_CALLS: dict[str, Callable[[], object]] = {
     "docparse.extractor_for": lambda: docparse.extractor_for("a.pdf"),
-    "docparse.outline.release_orphan_cell_pictures": lambda: release_orphan_cell_pictures([]),
-    "docparse.layout.Layout": lambda: Layout(),
+    "docparse.layout.runs_for": lambda: runs_for((), ""),
     "docparse.extractors.hwp.extract.HwpExtractor.extract": lambda: EXTRACTOR.extract("a.hwp"),
     "docparse.extractors.hwp.extract.HwpExtractor.extract_with_layout": lambda: EXTRACTOR.extract_with_layout("a.hwp"),
     "docparse.chunk_document(text_style='html')": lambda: docparse.chunk_document(

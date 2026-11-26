@@ -8,12 +8,16 @@ import json
 import os
 import re
 from collections import Counter
+from collections.abc import Sequence
 from functools import cache
 from itertools import pairwise
 from pathlib import Path
 
 import pytest
+from rea_hwp import HwpDocument
+from rea_hwp.models.controls import NoteCtrl
 from test_req_cmp_004_table_grid import COMPANY_SAMPLES, SAMPLES
+from test_req_cmp_004_text_once import in_cell, parent_index
 
 import docparse
 from docengine.api import chunk as engine_chunk
@@ -23,6 +27,8 @@ from docparse.render import render_text
 
 #: 회사에서 받은 docparse 0.4.0 추출 JSON 경로. 공개 저장소에 넣지 않으므로 환경 변수로만 받는다.
 COMPANY_CONTRACT = os.environ.get("DOCPARSE_CONTRACT_JSON")
+#: 각주 줄 안의 각주 머리(줄 첫 「(주: 」나 묶인 각주 사이 「; 」 뒤의 「번호) 」). 3차 대조: 표 밖 문단의 각주는 한 줄로 묶인다.
+NOTE_HEAD = re.compile(r"(?:^\(주: |; )(\d+)\) ")
 
 
 def merged_table() -> Element:
@@ -51,6 +57,21 @@ def sample(name: str) -> Path:
     path = SAMPLES / COMPANY_SAMPLES[name]
     assert path.is_file(), f"표본 {path}이 없다. REA_HWP_CORPUS에 rea-hwp 말뭉치 폴더를 준다."
     return path
+
+
+def note_numbers_by_place(path: Path) -> tuple[list[int], list[int]]:
+    """원본 각주·미주 컨트롤의 번호를 (표 밖, 칸 안)으로 나눈다. 칸 안 판정은 text_once 시험과 같다."""
+    document = HwpDocument.open(path.read_bytes())
+    outside: list[int] = []
+    inside: list[int] = []
+    for section in document.section_numbers:
+        records = document.section_records(section)
+        for index, record in enumerate(records):
+            if isinstance(record.model, NoteCtrl):
+                owner = parent_index(records, index)
+                assert owner is not None
+                (inside if in_cell(records, owner) else outside).append(record.model.number)
+    return outside, inside
 
 
 def table_sources(elements: tuple[Element, ...] | list[Element]) -> list[str | None]:
@@ -192,17 +213,22 @@ def test_footnotes_ride_in_owner_paragraphs_and_follow_owner_headings_with_refer
         body = None
         for line in text.split("\n"):
             if body is not None and line.startswith("(주: "):
-                referring.setdefault(int(line[len("(주: ") :].split(")")[0]), []).append(body)
+                for number in NOTE_HEAD.findall(line):
+                    referring.setdefault(int(number), []).append(body)
             else:
                 body = line
     for number, heading in zip(alone, headings, strict=True):
-        referring.setdefault(int(elements[number].text[len("(주: ") :].split(")")[0]), []).append(heading.text)
+        for note in NOTE_HEAD.findall(elements[number].text):
+            referring.setdefault(int(note), []).append(heading.text)
 
-    assert len(alone) == 9
-    assert [heading.kind for heading in headings] == [ElementKind.HEADING] * 9
+    assert [heading.kind for heading in headings] == [ElementKind.HEADING] * len(alone)
     assert [elements[number].source_paragraph for number in alone] == [heading.source_paragraph for heading in headings]
     assert headings[0].text == "1. Global1)"
-    assert sorted(referring) == list(range(1, 275))
+    # 3차 대조 부록 A 1.9: 칸 안 각주는 각주 줄을 만들지 않으므로 각주 줄의 번호는 표 밖 각주뿐이다.
+    outside, inside = note_numbers_by_place(sample("d10"))
+    assert (len(outside), len(inside)) == (224, 50)
+    assert sorted(outside + inside) == list(range(1, 275))
+    assert sorted(referring) == sorted(outside)
     assert {number: len(bodies) for number, bodies in referring.items() if len(bodies) != 1} == {}
     assert [number for number, (body,) in referring.items() if f"{number})" not in body] == []
 
@@ -220,7 +246,8 @@ def test_endnote_label_takes_the_document_number_shape_and_formula_stays_in_plac
 @pytest.mark.corpus
 def test_table_source_paragraph_is_the_table_record_after_its_captions() -> None:
     assert table_sources(docparse.build_document(sample("d01")).elements) == ["0:75"]
-    assert table_sources(docparse.build_document(sample("d02")).elements)[0] == "0:29"
+    # d02의 첫 표 0:29는 기본 출력에서 문단으로 풀리므로(아래 시험) 파일 격자에서 본다(2차 대조 값도 격자 비교였다).
+    assert table_sources(docparse.read_table_grid(sample("d02")).elements)[0] == "0:29"
 
 
 @pytest.mark.corpus
@@ -228,9 +255,26 @@ def test_table_source_paragraph_is_the_table_record_after_its_captions() -> None
 def test_table_grid_puts_a_header_table_at_its_record_position(name: str, header_table: str) -> None:
     grid = docparse.read_table_grid(sample(name))
 
-    sources = table_sources(grid.elements)
-    assert sources[0] == header_table
-    assert header_table not in table_sources(docparse.build_document(sample(name)).elements)
+    assert table_sources(grid.elements)[0] == header_table
+
+
+@pytest.mark.corpus
+def test_build_document_puts_the_d09_header_table_at_the_header_control_with_its_picture_next() -> None:
+    # 3차 대조 부록 A 1.5: docparse에서 그 표는 reading_order 2·쪽 1, 칸 그림은 reading_order 3이고, 칸 글은 metadata에 없다.
+    document = docparse.build_document(sample("d09"))
+    table, picture = document.elements[1:3]
+
+    assert (str(table.kind), table.reading_order, table.page, table.source_paragraph) == ("table", 2, 1, "0:20")
+    assert (str(picture.kind), picture.reading_order, picture.page) == ("image", 3, 1)
+    assert picture.table_cell is not None
+    assert "머리말" not in document.metadata
+
+
+@pytest.mark.corpus
+def test_d08_footer_table_of_one_unruled_empty_cell_leaves_no_element() -> None:
+    elements = docparse.build_document(sample("d08")).elements
+
+    assert [e for e in elements if e.source_paragraph == "0:27" or str(e.source_paragraph).startswith("0:27:")] == []
 
 
 @pytest.mark.parametrize("text_style", ["markdown", "plain"])
@@ -265,29 +309,62 @@ def cell_text(element: Element, row: int, col: int) -> str:
     return next(cell.text for cell in element.table.cells if (cell.start_row, cell.start_col) == (row, col))
 
 
+def table_at(elements: Sequence[Element], source_paragraph: str) -> Element:
+    return next(e for e in elements if e.table is not None and e.source_paragraph == source_paragraph)
+
+
 @pytest.mark.corpus
 def test_cell_keeps_its_empty_paragraphs_as_empty_lines() -> None:
     # 2차 대조: docparse는 빈 문단만 있는 칸을 「\n」처럼 줄바꿈으로, 칸 첫머리의 빈 문단을 빈 줄로 남긴다.
-    d02 = [element for element in docparse.build_document(sample("d02")).elements if element.table is not None]
-    d12 = [element for element in docparse.build_document(sample("d12")).elements if element.table is not None]
+    # 칸 글 규칙은 파일 격자와 기본 출력이 같다(3차 대조 1.6절). d02 0:29는 기본 출력에서 풀려 격자에서 본다.
+    d02_grid = docparse.read_table_grid(sample("d02")).elements
+    d12 = docparse.build_document(sample("d12")).elements
 
-    assert cell_text(d02[0], 2, 0) == "\n"
-    assert cell_text(d12[33], 24, 3) == "\n검정 동그라미 강조점"
+    assert cell_text(table_at(d02_grid, "0:29"), 2, 0) == "\n"
+    assert cell_text(table_at(d12, "2:6405"), 24, 3) == "\n검정 동그라미 강조점"
 
 
 @pytest.mark.corpus
 def test_cell_of_one_space_only_paragraph_is_empty() -> None:
     # 2차 대조 4절: docparse에 공백 글자가 든 칸은 1개 안팎이다. 공백뿐인 문단은 빈 문단처럼 다룬다(값은 그 규칙에서 추론).
-    d02 = [element for element in docparse.build_document(sample("d02")).elements if element.table is not None]
+    d02 = docparse.build_document(sample("d02")).elements
 
-    assert cell_text(d02[12], 0, 1) == ""
+    assert cell_text(table_at(d02, "0:786"), 0, 1) == ""
 
 
 @pytest.mark.corpus
 def test_cell_of_empty_and_space_only_paragraphs_keeps_only_line_breaks() -> None:
-    d11 = [element for element in d11_document().elements if element.table is not None]
+    # 2:5858의 12행은 기본 출력에서 선 없는 행으로 풀리므로(아래 시험) 파일 격자에서 본다.
+    d11_grid = docparse.read_table_grid(sample("d11")).elements
 
-    assert cell_text(d11[38], 12, 0) == "\n\n\n"
+    assert cell_text(table_at(d11_grid, "2:5858"), 12, 0) == "\n\n\n"
+
+
+@pytest.mark.corpus
+def test_d02_title_box_without_lines_comes_out_as_an_unnumbered_paragraph() -> None:
+    elements = docparse.build_document(sample("d02")).elements
+
+    assert [e for e in elements if e.source_paragraph == "0:29" or (e.source_paragraph or "").startswith("0:29:")] == []
+    assert (elements[0].kind, elements[0].source_paragraph, elements[0].text) == (
+        ElementKind.PARAGRAPH,
+        None,
+        "2022년 국립국어원 업무계획",
+    )
+
+
+@pytest.mark.corpus
+def test_d11_form_table_splits_into_pieces_and_its_last_row_unfolds_into_paragraphs() -> None:
+    elements = d11_document().elements
+    first = next(n for n, e in enumerate(elements) if e.source_paragraph == "2:5858:0")
+
+    assert [(e.kind, e.source_paragraph, e.text) for e in elements[first : first + 5]] == [
+        (ElementKind.TABLE, "2:5858:0", ""),
+        (ElementKind.TABLE, "2:5858:9", ""),
+        (ElementKind.TABLE, "2:5858:11", ""),
+        # 12행 칸의 겹 표 2:6060(선 없음)이 행마다 문단 하나로 풀린다.
+        (ElementKind.PARAGRAPH, None, "○○○○부(처·청·위원회 등) 또는 ○○○○부(처·청·위원회 등)"),
+        (ElementKind.PARAGRAPH, None, "○○○○국 ○○○○과"),
+    ]
 
 
 CEILING = 1200

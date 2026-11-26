@@ -1,8 +1,7 @@
 """REQ-CMP-004: read_table_grid의 tables가 표의 source_paragraph마다 칸 서식(TableLook)을 docengine 정본에서 채운다.
 
-기대값은 회사 출력 비교에 실린 docparse 0.4.0의 d01 첫 칸(「구분」) 값이다. 높이·세로 정렬·문단 모양은
-docengine 정본에 같은 값이 없어 비교하지 않는다(docs/compat/mapping.md).
-공개 법령 서식(law_17649223)의 장평 기대값은 docengine 정본 glyph_map이 그 run 범위를 그린 장평이다.
+기대값은 회사 출력 비교에 실린 docparse 0.4.0의 d01 첫 칸(「구분」) 값이다. 선 굵기는 3차 대조대로 줄이지 않은 값이다.
+공개 법령 서식(law_17649223)의 장평 기대값은 원본 CHAR_SHAPE 기록에 든 한글 쪽 장평 값이다(docs/compat/mapping.md).
 """
 
 import logging
@@ -10,6 +9,8 @@ import os
 from pathlib import Path
 
 import pytest
+from rea_hwp import HwpDocument, tags
+from rea_hwp.models.controls import CellListHeader
 
 import docparse
 from docparse.document import ElementKind
@@ -47,7 +48,7 @@ def run_starting_with(cell: CellLook, text: str) -> Run:
 
 def test_cell_look_borders_follow_the_cell_lines(first_cell: CellLook) -> None:
     assert first_cell.left is None
-    assert first_cell.right == Border("SOLID", 0.34, "#000000")
+    assert first_cell.right == Border("SOLID", 0.12 * (72 / 25.4), "#000000")
 
 
 def test_cell_look_fill_and_width_follow_the_cell(first_cell: CellLook) -> None:
@@ -80,23 +81,43 @@ def test_every_table_with_a_source_paragraph_has_a_look_over_its_cells() -> None
         assert set(grid.tables[table.source_paragraph or ""].cells) == starts
 
 
-def test_runs_starting_with_spaces_take_the_ratio_their_glyphs_are_drawn_with(law_signature_cell: CellLook) -> None:
-    # 정본 glyph_map은 두 run의 공백 뒤 글자를 장평 100인 글자 조각으로 그린다.
+def law_cell_ratios() -> set[int]:
+    """첫 표 (11, 0) 칸 문단들이 쓰는 원본 글자 모양의 한글 장평."""
+    document = HwpDocument.open(LAW.read_bytes())
+    records = document.section_records(0)
+    start = next(
+        index
+        for index, record in enumerate(records)
+        if isinstance(header := record.model, CellListHeader) and (header.row, header.col) == (11, 0)
+    )
+    level = records[start].level
+    ratios: set[int] = set()
+    for index in range(start + 1, len(records)):
+        if records[index].level < level or isinstance(records[index].model, CellListHeader):
+            break
+        if records[index].level == level and records[index].tag == tags.PARA_HEADER:
+            ratios |= {
+                document.styles.char_shapes[shape].ratios[0]
+                for _, shape in document.paragraph(0, index).char_shape_runs
+            }
+    return ratios
+
+
+def test_runs_starting_with_spaces_take_the_stored_ratio(law_signature_cell: CellLook) -> None:
+    assert law_cell_ratios() == {100}
     assert run_starting_with(law_signature_cell, "   「산업표준화법」").ratio == 100
     assert run_starting_with(law_signature_cell, " (서명 또는 인)").ratio == 100
 
 
-def test_runs_of_spaces_with_no_drawn_glyph_keep_the_empty_ratio(law_signature_cell: CellLook) -> None:
-    # hwp 정본 glyph_map은 공백을 글자 조각에 넣지 않아 이 칸의 공백만 든 run과 겹치는 조각이 없다.
+def test_runs_of_spaces_take_the_stored_ratio_too(law_signature_cell: CellLook) -> None:
     spaces = [run for run in law_signature_cell.runs if not run.text.strip()]
-    assert spaces and all(run.ratio == 0 for run in spaces)
+    assert law_cell_ratios() == {100}
+    assert spaces and all(run.ratio == 100 for run in spaces)
 
 
-def test_the_empty_field_warning_names_the_unknown_ratios_and_the_drawn_cell_height(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+def test_the_empty_field_warning_names_only_the_paragraph_style(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.WARNING, logger="docparse.extractors.hwp.extract"):
         docparse.read_table_grid(LAW)
 
     (warning,) = [r.getMessage() for r in caplog.records if r.name == "docparse.extractors.hwp.extract"]
-    assert "글자 조각이 없는 run 2개의 Run.ratio" in warning and "CellLook.height_pt" in warning
+    assert "CellLook.style" in warning and "Run.ratio" not in warning and "height_pt" not in warning

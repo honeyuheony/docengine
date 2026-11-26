@@ -17,9 +17,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # 미러가 큰 파일 전송을 중간에 끊는 일이 있어 HTTP/1.1과 이어받기 재시도를 쓴다.
+# stable 경로에는 최신 몇 판만 남으므로, 판을 고정하려면 보관소(downloadarchive)의 old 경로를 쓴다.
 RUN for i in 1 2 3 4 5 6; do \
         curl -fsSL --http1.1 -C - -o /tmp/lo.tgz \
-          "https://download.documentfoundation.org/libreoffice/stable/${LO_VER}/deb/x86_64/LibreOffice_${LO_VER}_Linux_x86-64_deb.tar.gz" \
+          "https://downloadarchive.documentfoundation.org/libreoffice/old/${LO_VER}.3/deb/x86_64/LibreOffice_${LO_VER}.3_Linux_x86-64_deb.tar.gz" \
         && break; sleep 5; done \
     && sha256sum /tmp/lo.tgz \
     && mkdir /tmp/lo && tar -xzf /tmp/lo.tgz -C /tmp/lo --strip-components=1 \

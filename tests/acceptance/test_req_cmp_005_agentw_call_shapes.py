@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 
 import docparse
-from docparse._gap import CompatGapError
 from docparse.document import Element, ElementKind, OkfDocument
 from docparse.errors import DocumentParseError, VersionMismatchError
 from docparse.extractors.select import FormatNotInstalledError, UnknownFormatError, source_kind_of
@@ -136,7 +135,6 @@ def test_11_split_note_line_splits_a_note_line_in_two() -> None:
 
 
 @pytest.mark.corpus
-@pytest.mark.xfail(strict=True, raises=CompatGapError, reason="주인 없는 칸 그림의 판정 규칙을 모른다(mapping.md)")
 def test_12_release_orphan_cell_pictures_returns_an_element_list(document: OkfDocument) -> None:
     released = release_orphan_cell_pictures(list(document.elements))
 

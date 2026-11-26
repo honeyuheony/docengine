@@ -538,11 +538,12 @@ KNOWN_SHAPE_DIFFERENCES = {
     # 구현 차이: 쪽 SVG 글꼴의 style(@font-face), 장평을 그리는 transform. 뜻을 모르는 data-band·data-end는 내지 않는다.
     "render_rea_page_html.tags": "표본 차이(image)와 구현 차이(style): docengine 쪽 SVG를 그대로 넣는다",
     "render_rea_page_html.attributes": "표본 차이(href·preserveAspectRatio)와 구현 차이(transform): docengine 쪽 SVG",
-    # 줄 표지는 글 속 기호와 표 칸 경계(|)의 수만 남기므로 표 열 수(회사 표본 3열, d01 5열, law_17649223 24열)와
-    # 원문 기호(회사 표본 「>」, d01 「-」, law의 「<개정 …>」「*」)가 다르면 달라진다. 머리 행 구분 줄은 두 쪽 모두 있다.
-    "render_text.layout.line_marks.marks": "표본 문서 차이: 표 열 수와 원문 기호가 회사 표본과 다르다",
-    "chunk_document_plain.line_marks.marks": "표본 문서 차이: 표 열 수와 원문 기호가 회사 표본과 다르다",
-    "write_okf_files.body.line_marks.marks": "표본 문서 차이: 표 열 수, 원문 기호, d01 제목 줄의 「#」",
+    # 줄 표지는 글 속 기호와 표 칸 경계(|)의 수만 남기므로 표 열 수(회사 표본의 docparse 표 조각 3열, d01 5열,
+    # law_17649223 조각 24열)와 원문 기호(회사 표본 「>」, d01 「-」, law의 「<개정 …>」「*」)가 다르면 달라진다.
+    # 3차 대조가 원인으로 든 선 없는 행 풀기는 넣었고(law는 25×24 표가 24열 조각 5개와 문단으로 풀림), 남는 차이는 표본 문서에서 온다.
+    "render_text.layout.line_marks.marks": "표본 문서 차이: 표(조각) 열 수와 원문 기호가 회사 표본과 다르다",
+    "chunk_document_plain.line_marks.marks": "표본 문서 차이: 표(조각) 열 수와 원문 기호가 회사 표본과 다르다",
+    "write_okf_files.body.line_marks.marks": "표본 문서 차이: 표(조각) 열 수, 원문 기호, d01 제목 줄의 「#」",
 }
 KNOWN_SHAPE_DIFFERENCES |= {
     f"docparse.layout.ParagraphStyle.{field}": "구현 차이: docengine 정본에 칸 문단 모양이 없어 style이 None이다"

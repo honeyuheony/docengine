@@ -89,7 +89,10 @@ def test_rea_page_html_marks_every_text_line_with_its_source_paragraph(layout: d
     assert len(pages) == len(layout["pages"])
     marked = re.findall(r'data-source-paragraph="([^"]*)"', pages[0])
     assert marked == [line["paragraph"] for line in layout["pages"][0]["text_lines"]]
-    assert layout["pages"][0]["svg"] in pages[0]
+    names = re.findall(r'<image\b[^>]*?\bhref="([^"]*)"', layout["pages"][0]["svg"])
+    assert names and re.findall(r'<image\b[^>]*?\bhref="([^"]*)"', pages[0]) == ["image"] * len(names)
+    assert not any(f'href="{name}"' in pages[0] for name in names)
+    assert layout["pages"][0]["svg"] in render_rea_page_html(layout)[0]
 
 
 @pytest.mark.corpus
@@ -198,7 +201,7 @@ def test_calls_with_empty_fields_leave_one_warning_naming_them(
 def test_table_grid_and_table_shapes_leave_one_empty_field_warning_each(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.WARNING, logger="docparse.extractors.hwp.extract"):
         docparse.read_table_grid(D01)
-    assert len(gap_warnings(caplog)) == 1 and "vertical_align" in gap_warnings(caplog)[0]
+    assert len(gap_warnings(caplog)) == 1 and "CellLook.style" in gap_warnings(caplog)[0]
 
     caplog.clear()
     with caplog.at_level(logging.WARNING, logger="docparse.extractors.hwp.extract"):

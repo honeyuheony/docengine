@@ -18,7 +18,7 @@ from docparse._okf import (
     picture_files,
     source_kind,
 )
-from docparse._table_look import count_unknown_ratios, table_looks
+from docparse._table_look import table_looks
 from docparse.document import Element, ElementKind, OkfDocument, Role
 from docparse.extractors.select import translate_parse_error
 from docparse.layout import TableLook
@@ -59,10 +59,16 @@ def build_document(path, role: Role = Role.BODY, *, doc_id: str | None = None, i
         source_kind=source_kind(canonical),
         role=role,
         doc_id=doc_id,
-        elements=okf_elements(canonical, _hwp_source(data, canonical), pictures),
+        # docparse는 hwp의 기본 출력(visible_tables=True)에서만 칸 선으로 표를 나눈다. 다른 형식은 파일 격자 그대로다.
+        elements=okf_elements(
+            canonical,
+            _hwp_source(data, canonical),
+            pictures,
+            visible_tables=canonical.metadata.format is FormatCode.HWP5,
+        ),
         # 근거: 계약 표본 출력에서 build_document(path)의 title은 NoneType이었다. docparse가 값을 채우는 경우는 미확인.
         title=None,
-        metadata=furniture_metadata(canonical),
+        metadata=furniture_metadata(canonical, tables_in_body=canonical.metadata.format is FormatCode.HWP5),
     )
 
 
@@ -81,15 +87,9 @@ def _table_grid(data: bytes, canonical: Canonical) -> TableGrid:
             "docparse 호환 계층의 미완성 호출: docparse.read_table_grid의 tables에 source_paragraph가 없는 표 %d개의 서식을 넣지 못합니다",
             len(unkeyed),
         )
-    looks = table_looks(canonical, located.paragraphs, elements)
+    looks = table_looks(canonical, located.paragraphs, elements, data)
     if looks:
-        unknown_ratios = count_unknown_ratios(looks)
-        log_empty_fields(
-            "docparse.read_table_grid",
-            "CellLook.vertical_align·style, Run.spacing"
-            + (f", 글자 조각이 없는 run {unknown_ratios}개의 Run.ratio" if unknown_ratios else "")
-            + ", 근거 값과 뜻이 다른 CellLook.height_pt(그려진 칸 높이)",
-        )
+        log_empty_fields("docparse.read_table_grid", "CellLook.style")
     return TableGrid(tuple(elements), looks)
 
 

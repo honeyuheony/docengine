@@ -1,302 +1,236 @@
-"""docparse 호환 계층의 hwp 제목 판정. docparse 0.4.0처럼 약한 제목과 기호·번호 머리 줄도 제목으로 내고 등급을 다시 매긴다.
-docengine 자체 출력(정본·md·청크)은 바꾸지 않는다. 규칙의 근거와 측정: docs/mission/compat-headings.md."""
+"""docparse 호환 계층의 hwp 제목 판정. docparse 0.4.0처럼 문단 스타일 이름과 개조식 번호·기호 줄 묶음으로 제목과 단계를 정한다.
+docengine 자체 출력(정본·md·청크)은 바꾸지 않는다. 규칙의 근거(3차 대조)와 추론, 측정: docs/mission/compat-headings.md."""
 
 import re
-from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
-from itertools import pairwise
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 
-from docengine.engines.hwp.headings import (  # 엔진의 제목 제외 정규식을 같이 쓴다(문장 끝·물음표 끝·「항목: 값」).
-    _LABEL_VALUE,
-    _QA_START,
-    _QUESTION_END,
-    _SENTENCE_END,
-    LARGER_BY,
-    MAX_LEVEL,
-    ParagraphLook,
-    look_headings,
-)
+from docengine.engines.hwp.headings import _TOC_TAIL  # 엔진의 목차 줄 끝(탭·채움 점 뒤 쪽 번호)을 같이 쓴다.
 from docengine.engines.hwp.markers import typed_number
-from docengine.model import Canonical, FormatCode, HeadingSource, Kind, TextRun
+from docengine.model import Canonical, FormatCode, Kind
 from docengine.model import Element as CanonicalElement
+from docparse.document import Element, ElementKind
 
-#: 엔진이 겉모양으로 고른 제목의 출처. 이 제목은 다시 판정하고, 개요 수준 제목이 있는 문서는 그대로 둔다.
-_LOOK_SOURCES = frozenset({HeadingSource.PARAGRAPH_STYLE, HeadingSource.FONT_EMPHASIS, HeadingSource.NUMBER_MARKER})
+#: OKF 제목 단계 상한.
+MAX_LEVEL = 9
 _FLOW_KINDS = frozenset({Kind.PARAGRAPH, Kind.LIST_ITEM, Kind.HEADING})
-#: 제목으로 올리는 기호 머리. 엔진의 기호 체계에 ※를 더했다(2차 대조의 docparse 제목 예 「※ 연금 재정 전망」).
-SYMBOL_HEADS = frozenset("□■◆◇▶▣▢￭※")
-_NOTE_HEAD = "※"
-#: 기호·번호 머리 줄의 글자 수 상한. 추정값: 공백 포함 80글자를 넘는 줄은 문단 하나가 통째로 본문인 줄로 본다.
-MAX_MARKED_CHARS = 80
-_LETTER = re.compile(r"[가-힣A-Za-z]")
-#: 시험 문항의 배점 표시(「[3점]」). 이런 줄이 둘 이상인 문서는 시험지이고, 번호 줄은 절이 아니라 문항이다.
-_SCORE = re.compile(r"\[\s*\d+(?:\.\d+)?\s*점\s*\]")
-#: 추정값: 배점 표시 한 줄은 본문의 인용일 수 있어 두 줄부터 시험지로 본다.
-_MIN_SCORED_LINES = 2
-_STYLE_TITLE = "제목"
-_OBJECT_KINDS = frozenset({Kind.TABLE, Kind.PICTURE})
-#: 「※」 줄이 제목이려면 바로 뒤에 와야 하는 개체. d01의 「※ 연금 재정 전망」 뒤에는 표가 온다.
-_NOTE_OBJECTS = _OBJECT_KINDS | {Kind.TEXT_BOX}
-#: 제목인 「※」 줄의 글자 수 상한. H1에서 표·그림·글상자 앞 「※」 줄(글이 다른 것 61개)은 25글자 이하 13개가 모두 이름표였고, 넘는 48개는 2개 빼고 문장이었다(측정함).
-MAX_NOTE_CHARS = 25
-#: 앞 항목에 근거·안내를 덧붙이는 「※」 줄의 끝말(「~에 명시」「~통보 예정」「~인 경우 작성」「~에 한함」)과 조사 끝(「~에 따라」).
-_NOTE_ADDENDUM_END = re.compile(
-    r"(?:명시|추가|조정|예정|참조|첨부|작성|기재|한함|함|임|것)\s*$|(?:에|에서|으로|에게|따라|위해|대해)\s*$"
-)
-#: 괄호 안 조건으로 시작하는 「※」 줄(「※ (응시코드 A에 한함) …」).
-_NOTE_CONDITION_START = re.compile(r"※\s*[(\[〔（]")
-#: 띄어 쓴 서술 끝(「~하여야 함」「~할 것」)과 쉼표 끝(「~를 살펴보면,」). 엔진의 문장 끝 규칙은 붙여 쓴 「~필요함」만 본다.
-_SPACED_END = re.compile(r"[가-힣]\s+(?:함|됨|임|음|것)\s*$|[,，]\s*$")
+#: 이름에 단계가 든 제목 스타일(「개요 3」「heading 2」「outline 1」). 단계는 이름의 숫자다(3차 대조).
+_NUMBERED_STYLE = re.compile(r"(?:heading|개요|outline)\s*([1-9])", re.IGNORECASE)
+#: 1단계 제목 스타일(3차 대조).
+_TITLE_STYLE = "Title"
+#: 이름에 「제목」이 들어도 제목이 아닌 스타일(3차 대조).
+_NOT_HEADING_STYLES = frozenset({"부제목", "표 제목", "그림 제목", "차례 제목"})
+_HEADING_WORD = "제목"
+#: 「제목」이 든 그 밖의 스타일 이름에서 단계를 정하는 말(3차 대조).
+_ORDINAL_LEVELS = (("첫번째", 1), ("두번째", 2))
+#: 스타일 이름에 단계가 없는 제목의 단계. 추론: docparse는 공용 규칙으로 정하고, 3차 대조의 예(d01·d03)가 모두 1단계다.
+DEFAULT_STYLE_LEVEL = 1
+#: 제목처럼 읽히는 줄의 글자 수 상한(3차 대조의 묶음 규칙). 스타일 제목에도 건다(추론: 빼면 공개 13건의 개요 스타일 제목만 309개로 31건 docparse 개요 제목 293개를 넘는다).
+MAX_TITLE_CHARS = 40
+#: 제목처럼 읽히지 않는 끝(3차 대조: 마침표, 「다」「음」「함」「임」).
+_TITLE_UNLIKE_END = re.compile(r"[.다음함임]$")
+_COLON = re.compile(r"[:：]")
+#: 개조식 기호 머리. 「※」와 * 계열은 넣지 않는다(3차 대조: 올리지 않는 참고 줄이고 앞 항목에 딸린 내용이다).
+#: 뒤에 공백이 와야 하는 기호는 따로 둔다(「-1」「ㅇ나」 같은 글과 구별한다).
+_SYMBOL_HEADS = frozenset("□■◆◇▶▷▣▢￭○●◎◦▪▫∙•❍◈")
+_SPACED_SYMBOL_HEADS = frozenset("-–—·ㅇ")
+#: 기호 머리의 차례(작을수록 바깥, 공문서 개조식의 □ → ○ → - → ·). 추론: 2·3차 대조에서 docparse에만 있던 제목의 상당수가 기호 머리다.
+_SYMBOL_RANKS = {
+    **dict.fromkeys("□■◆◇▶▷▣▢￭", 0),
+    **dict.fromkeys("○●◎◦❍◈ㅇ", 1),
+    **dict.fromkeys("-–—▪▫", 2),
+    **dict.fromkeys("·∙•", 3),
+}
+_ROMAN_NUMBER = re.compile(r"[Ⅰ-Ⅻ]\.?(?=\s|$)")
+#: 번호 체계마다의 첫 번호. 같은 표지가 이 번호로 다시 시작하면 앞 항목들의 형제가 아니라 새 묶음이다(추론).
+_FIRST_NUMBERS = frozenset({"1", "가", "①", "㉮", "㉠", "㈎", "I", "a", "A"})
 
 
-@dataclass(eq=False)
-class _Node:
-    """엔진 제목 판정(look_headings)에 넣는 정본 요소. 엔진이 겉모양으로 올린 제목은 판정 전의 문단으로 되돌린다."""
+def compat_heading_levels(canonical: Canonical, styles: Mapping[str, str]) -> dict[str, int] | None:
+    """정본 요소 id → 문단 스타일로 정한 제목 단계. hwp5가 아니면 None이고 정본 제목을 그대로 쓴다.
 
-    element: CanonicalElement
-    kind: Kind
-    children: tuple["_Node", ...]
-
-
-def compat_heading_levels(canonical: Canonical) -> dict[str, int] | None:
-    """정본 요소 id → 호환 계층 제목 등급. None이면 정본 제목을 그대로 쓴다(hwp가 아니거나 개요 수준을 쓴 문서)."""
+    표 칸 안 문단은 보지 않는다. 글상자 안 문단은 본문 문단과 같은 규칙이다(문단이 놓인 자리를 보지 않는다).
+    개조식 묶음은 요소 목록이 다 만들어진 뒤 raise_list_headings가 올린다.
+    """
     if canonical.metadata.format is not FormatCode.HWP5:
         return None
-    body = [element for element in canonical.document.body if not element.hidden]
-    if any(element.heading is not None and element.heading.source not in _LOOK_SOURCES for element in _all(body)):
-        return None
-    reading = list(_reading_flow(body))
-    flow = [element for element in reading if element.kind in _FLOW_KINDS]
-    judged = look_headings([_adapt(element) for element in body], _look_of, weak=True)
-    engine_levels = {node.element.id: level for node, level, _source in judged.headings}
-    body_size = _body_size(flow)
-    boxed = {element.id for element in _text_box_paragraphs(body)}
-    box_headings = _box_headings(body, boxed)
-    toc = {node.element.id for node in judged.toc}
-    exam = sum(1 for element in flow if _SCORE.search(element.text or "")) >= _MIN_SCORED_LINES
-    before_object = {
-        element.id
-        for element, following in pairwise(_reading_flow(body, _NOTE_OBJECTS))
-        if following.kind in _NOTE_OBJECTS
-    }
-    marked = {
-        element.id
-        for element in flow
-        if element.id not in engine_levels and element.id not in toc and _marked_heading(element, body_size)
-    }
-    marked -= _list_runs(reading, marked)
-    headings = [
-        element
-        for element in flow
-        if (element.id in engine_levels or element.id in marked)
-        and (element.id not in boxed or element.id in box_headings)
-        and not (exam and typed_number((element.text or "").strip()) is not None)
-        and not ((element.text or "").lstrip().startswith(_NOTE_HEAD) and not _note_heading(element, before_object))
-    ]
-    return _depth_levels(headings, engine_levels)
-
-
-def _adapt(element: CanonicalElement) -> _Node:
-    kind = element.kind
-    if kind is Kind.LIST_ITEM or (
-        kind is Kind.HEADING and element.heading is not None and element.heading.source in _LOOK_SOURCES
-    ):
-        kind = Kind.PARAGRAPH
-    return _Node(element, kind, tuple(_adapt(child) for child in element.children if not child.hidden))
-
-
-def _look_of(node: _Node) -> ParagraphLook | None:
-    """엔진 트리의 문단 겉모양과 같은 값. 정본에는 문단 스타일 이름이 없어, 엔진이 스타일 이름으로 고른 제목에만 제목 스타일 이름을 준다."""
-    element = node.element
-    runs = _styled_runs(element)
-    if not runs:
-        return None
-    by_style = element.heading is not None and element.heading.source is HeadingSource.PARAGRAPH_STYLE
-    return ParagraphLook(
-        element.text or "", _STYLE_TITLE if by_style else "", max(r.size for r in runs), all(r.bold for r in runs)
-    )
-
-
-def _styled_runs(element: CanonicalElement) -> list[TextRun]:
-    text = element.text or ""
-    return [run for run in element.runs if any(not char.isspace() for char in text[run.start : run.end])]
-
-
-def _reading_flow(
-    elements: Sequence[CanonicalElement], objects: frozenset[Kind] = _OBJECT_KINDS
-) -> Iterator[CanonicalElement]:
-    """OKF 요소 목록에 나오는 차례의 표 밖 글 있는 문단·목록 항목·제목과 objects 종류 요소. 표 칸의 글은 칸 글이 된다."""
-    for element in elements:
-        if element.hidden:
-            continue
-        if element.kind in objects:
-            yield element
-            if element.kind is Kind.TABLE:
-                continue
-        elif element.kind in _FLOW_KINDS and element.text and element.text.strip():
-            yield element
-        yield from _reading_flow(element.children, objects)
-
-
-def _flow(elements: Sequence[CanonicalElement]) -> Iterator[CanonicalElement]:
-    return (element for element in _reading_flow(elements) if element.kind in _FLOW_KINDS)
-
-
-def _list_runs(reading: Sequence[CanonicalElement], marked: set[str]) -> set[str]:
-    """사이에 글·표·그림 없이 같은 표지로 이어진 끼우는 줄 묶음(2줄 이상). 절을 여는 제목이 아니라 목록 항목이다."""
-    listed: set[str] = set()
-    run: list[str] = []
-    run_marker: str | None = None
-    for element in reading:
-        marker = _marker_kind((element.text or "").strip()) if element.id in marked else None
-        if marker is None or marker != run_marker:
-            if len(run) >= 2:
-                listed.update(run)
-            run = []
-        if marker is not None:
-            run.append(element.id)
-        run_marker = marker
-    if len(run) >= 2:
-        listed.update(run)
-    return listed
-
-
-def _all(elements: Sequence[CanonicalElement]) -> Iterator[CanonicalElement]:
-    for element in elements:
-        yield element
-        yield from _all(element.children)
-
-
-def _text_box_paragraphs(elements: Sequence[CanonicalElement]) -> Iterator[CanonicalElement]:
-    for element in elements:
-        if element.kind is Kind.TEXT_BOX:
-            yield from _flow(element.children)
-        elif element.kind is not Kind.TABLE:
-            yield from _text_box_paragraphs(element.children)
-
-
-def _box_headings(body: Sequence[CanonicalElement], boxed: set[str]) -> set[str]:
-    """글상자 안에서 제목으로 둘 줄. 정본 제목이 아닌 상자 줄(시험지 과목 상자, 수량 줄, 「㈎」 조건 줄)과 문서 제목 줄은 뺀다."""
-    chosen = [element for element in _all(body) if element.heading is not None and not element.hidden]
-    title = _document_title(chosen)
-    return {element.id for element in chosen if element.id in boxed and element is not title}
-
-
-def _document_title(chosen: Sequence[CanonicalElement]) -> CanonicalElement | None:
-    """정본의 첫 제목이 표지 없이 다른 모든 제목보다 얕으면 문서 제목 줄이다(d01의 「국민연금법 당정 합의안 시행되면」)."""
-    if not chosen or chosen[0].heading is None or _marker_kind((chosen[0].text or "").strip()) is not None:
-        return None
-    first = chosen[0].heading.level
-    return chosen[0] if all(e.heading is not None and e.heading.level > first for e in chosen[1:]) else None
-
-
-def _note_heading(element: CanonicalElement, before_object: set[str]) -> bool:
-    """「※」 줄은 바로 뒤에 표·그림·글상자가 오는 짧은 명사구일 때만 제목이다. 그 밖은 앞 항목에 덧붙인 근거·안내 문장이다."""
-    text = (element.text or "").strip()
-    return (
-        element.id in before_object
-        and len(text) <= MAX_NOTE_CHARS
-        and not _NOTE_ADDENDUM_END.search(text)
-        and not _NOTE_CONDITION_START.match(text)
-    )
-
-
-def _body_size(flow: Sequence[CanonicalElement]) -> float | None:
-    """글자 수로 센 최빈 글자 크기."""
-    weights: Counter[float] = Counter()
-    for element in flow:
-        text = element.text or ""
-        for run in element.runs:
-            weights[run.size] += sum(1 for char in text[run.start : run.end] if not char.isspace())
-    return weights.most_common(1)[0][0] if weights else None
-
-
-def _marked_heading(element: CanonicalElement, body_size: float | None) -> bool:
-    """기호·번호로 시작하는 짧은 줄이고 굵거나 본문보다 크다. 겉모양 조건이 없으면 본문 번호 목록이 모두 제목이 된다."""
-    text = (element.text or "").strip()
-    runs = _styled_runs(element)
-    if not runs or body_size is None:
-        return False
-    marked = text[:1] in SYMBOL_HEADS or typed_number(text) is not None
-    emphasized = all(r.bold for r in runs) or max(r.size for r in runs) >= body_size + LARGER_BY
-    return (
-        marked
-        and emphasized
-        and len(text) <= MAX_MARKED_CHARS
-        and len(_LETTER.findall(text)) >= 2
-        and not _SENTENCE_END.search(text)
-        and not (_QUESTION_END.search(text) and not _QA_START.match(text))
-        and not _LABEL_VALUE.search(text)
-        and not _SPACED_END.search(text)
-    )
-
-
-def _depth_levels(headings: Sequence[CanonicalElement], engine_levels: Mapping[str, int]) -> dict[str, int]:
-    """엔진 등급을 쓰고 기호·번호 줄은 열린 제목 사이에 끼운 뒤, 문서 안에서 쓰인 깊이 차례로 1부터 다시 매긴다(_renumbered)."""
-    depths: dict[str, int] = {}
-    # 엔진 등급은 OKF에 나오지 않는 표 상자 안 문서 제목을 1단계로 셀 수 있다. 열린 제목 없이 끼우는 줄은 본문 제목의 가장 얕은 깊이에 둔다.
-    top = min((engine_levels[e.id] for e in headings if e.id in engine_levels), default=1)
-    opened: list[_Opened] = []
-    for element in headings:
-        size = max((run.size for run in _styled_runs(element)), default=0.0)
-        marker = _marker_kind((element.text or "").strip())
-        depth = engine_levels.get(element.id)
-        if depth is None:
-            depth = _inserted_depth(opened, size, marker, top)
-        while opened and opened[-1].depth >= depth:
-            opened.pop()
-        # 「※」 줄은 참고 줄이라 뒤 제목의 부모가 되지 않는다.
-        if marker != _NOTE_HEAD:
-            opened.append(_Opened(depth, size, marker))
-        depths[element.id] = depth
-    return _renumbered(list(depths.items()))
-
-
-def _renumbered(depths: Sequence[tuple[str, int]]) -> dict[str, int]:
-    """쓰인 깊이 차례로 1부터 다시 매긴다. 가장 얕은 제목이 뒤에서 처음 나오면(뒤쪽 붙임·서식) 그 앞 본문과 따로 매긴다."""
-    if not depths:
-        return {}
-    shallowest = min(depth for _, depth in depths)
-    split = next(at for at, (_, depth) in enumerate(depths) if depth == shallowest)
     levels: dict[str, int] = {}
-    for part in (depths[:split], depths[split:]):
-        ranks = {depth: rank for rank, depth in enumerate(sorted({depth for _, depth in part}), start=1)}
-        levels |= {element_id: min(ranks[depth], MAX_LEVEL) for element_id, depth in part}
+    for element in _reading_flow(canonical.document.body):
+        level = style_heading_level(styles.get(element.id, ""), element.text or "")
+        if level is not None:
+            levels[element.id] = level
     return levels
 
 
-@dataclass(frozen=True)
-class _Opened:
-    """등급 차례에 열린 제목."""
+def raise_list_headings(elements: Sequence[Element], is_note_line: Callable[[str], bool]) -> list[Element]:
+    """OKF 요소 목록에서 올린 개조식 묶음의 문단을 제목으로 바꾼 새 목록. 받은 요소는 고치지 않는다.
 
+    원본 기록 위치가 없는 문단(선 없는 표 행을 푼 문단 등)도 대상이다. 문단 끝의 각주 줄은 판정에서 빼고, 올린 제목에서는
+    떼어 같은 기록 위치·쪽의 바로 뒤 문단으로 남긴다(3차 대조 부록 1.8).
+    """
+    bodies: list[tuple[str, list[str]]] = []
+    for element in elements:
+        lines = element.text.split("\n")
+        cut = len(lines)
+        while cut > 1 and is_note_line(lines[cut - 1]):
+            cut -= 1
+        bodies.append(("\n".join(lines[:cut]), lines[cut:]))
+    levels = _list_levels(elements, [body for body, _ in bodies])
+    raised: list[Element] = []
+    for index, element in enumerate(elements):
+        level = levels.get(index)
+        if level is None:
+            raised.append(element)
+            continue
+        body, notes = bodies[index]
+        raised.append(
+            replace(element, kind=ElementKind.HEADING, text=body, level=level, list_marker=None, list_level=None)
+        )
+        raised.extend(
+            Element(ElementKind.PARAGRAPH, 0, text=note, page=element.page, source_paragraph=element.source_paragraph)
+            for note in notes
+        )
+    return raised
+
+
+def style_heading_level(style: str, text: str) -> int | None:
+    """문단 스타일 이름으로 정한 제목 단계. 제목 스타일이 아니거나 글이 MAX_TITLE_CHARS보다 길면 None이다."""
+    if len(text.strip()) > MAX_TITLE_CHARS:
+        return None
+    name = style.strip()
+    if numbered := _NUMBERED_STYLE.fullmatch(name):
+        return int(numbered.group(1))
+    if name == _TITLE_STYLE:
+        return 1
+    if _HEADING_WORD not in name or name in _NOT_HEADING_STYLES:
+        return None
+    return next((level for word, level in _ORDINAL_LEVELS if word in name), DEFAULT_STYLE_LEVEL)
+
+
+def _reading_flow(elements: Sequence[CanonicalElement]) -> Iterator[CanonicalElement]:
+    """표 밖의 글 있는 문단·목록 항목·제목. 표 칸의 글은 칸 글이 되어 제목이 될 수 없다."""
+    for element in elements:
+        if element.hidden or element.kind is Kind.TABLE:
+            continue
+        if element.kind in _FLOW_KINDS and element.text and element.text.strip():
+            yield element
+        yield from _reading_flow(element.children)
+
+
+@dataclass(eq=False)
+class _Item:
+    """개조식 번호·기호 줄 하나."""
+
+    #: OKF 요소 목록에서의 차례.
+    index: int
+    text: str
+    marker: str
+    #: 묶음의 단계 기준(바로 앞 스타일 제목의 단계, 없으면 0).
+    base: int
     depth: int
-    size: float
-    marker: str | None
+    #: 이 항목이 든 형제 묶음.
+    group: list["_Item"]
+    #: 다음 형제 전까지 딸린 글·표·그림이나 하위 항목이 있다.
+    has_content: bool = False
+    #: 이 항목 아래의 형제 묶음들.
+    children: list[list["_Item"]] = field(default_factory=list)
 
 
-def _inserted_depth(opened: list[_Opened], size: float, marker: str | None, top: int) -> int:
-    """같은 표지의 열린 제목이 있으면 그 형제, 없으면 더 큰 열린 제목의 자식이다. 같은 크기는 표지 없는 제목(d01의 문단 스타일 소제목) 아래에서만 형제다."""
-    same_marker = [entry for entry in opened if marker is not None and entry.marker == marker]
-    if same_marker:
-        return same_marker[-1].depth
-    while opened and opened[-1].size < size:
-        opened.pop()
-    if not opened:
-        return top
-    parent = opened[-1]
-    return parent.depth if parent.size == size and parent.marker is None else parent.depth + 1
+def _list_levels(elements: Sequence[Element], bodies: Sequence[str]) -> dict[int, int]:
+    """올린 형제 묶음의 항목 차례 → 단계(기준 + 묶음 깊이). 부모 묶음이 올라가 있지 않은 묶음은 올리지 않는다.
+
+    묶음을 정하는 방법은 추론이다: 같거나 더 바깥 차례의 다른 기호 줄은 쌓인 기호 항목을 닫는다. 쌓인 항목에 같은 표지가 있으면 그 형제이고
+    (번호가 첫 번호로 다시 시작하면 새 묶음) 없으면 맨 위 항목의 자식이다. 표지 없는 줄과 표·그림은 맨 위 항목에 딸린 내용이다.
+    제목(스타일 제목)은 쌓인 항목을 모두 닫는다. 목차 줄은 docparse가 공용 정제에서 지우므로(1차 대조) 묶음에도 내용에도 넣지 않는다.
+    """
+    roots: list[list[_Item]] = []
+    stack: list[_Item] = []
+    base = 0
+    for index, (element, body) in enumerate(zip(elements, bodies, strict=True)):
+        if element.kind == ElementKind.HEADING:
+            stack = []
+            base = element.level or 1
+            continue
+        if element.kind == ElementKind.PARAGRAPH and _TOC_TAIL.search(body):
+            continue
+        text = body.strip()
+        marker = _list_marker(text) if element.kind == ElementKind.PARAGRAPH else None
+        if marker is None:
+            if stack:
+                stack[-1].has_content = True
+            continue
+        while stack and _closes(marker, stack[-1].marker):
+            stack.pop()
+        same = next((at for at in range(len(stack) - 1, -1, -1) if stack[at].marker == marker), None)
+        sibling = stack[same] if same is not None else None
+        if same is not None:
+            del stack[same:]
+        if sibling is not None and not _first_number(text):
+            group = sibling.group
+        else:
+            group = []
+            (stack[-1].children if stack else roots).append(group)
+        item = _Item(index, text, marker, base, len(stack) + 1, group)
+        group.append(item)
+        if stack:
+            stack[-1].has_content = True
+        stack.append(item)
+    levels: dict[int, int] = {}
+    pending = list(roots)
+    while pending:
+        group = pending.pop()
+        if not _promoted(group):
+            continue
+        for item in group:
+            levels[item.index] = min(item.base + item.depth, MAX_LEVEL)
+            pending.extend(item.children)
+    return levels
 
 
-def _marker_kind(text: str) -> str | None:
-    """앞머리 표지의 종류(「1.」「가.」「1.1.」의 점 수, 기호 글자). 같은 종류의 줄은 같은 단계다."""
-    if text[:1] in SYMBOL_HEADS:
+def _first_number(text: str) -> bool:
+    """번호 표지가 그 체계의 첫 번호(1, 가, ①, Ⅰ 등)다. 「1.1.」처럼 점이 든 번호는 끝 자리를 본다."""
+    if _ROMAN_NUMBER.match(text):
+        return text.startswith("Ⅰ")
+    number = typed_number(text)
+    if number is None:
+        return False
+    core = number.marker.strip("()（）.").rsplit(".", 1)[-1]
+    return core in _FIRST_NUMBERS
+
+
+def _closes(marker: str, open_marker: str) -> bool:
+    """같거나 더 바깥 차례의 다른 기호가 쌓인 기호 항목을 닫는다(□ 뒤의 ■는 □의 자식이 아니다). 번호와 기호 사이에는 차례가 없다."""
+    rank, open_rank = _SYMBOL_RANKS.get(marker), _SYMBOL_RANKS.get(open_marker)
+    if rank is None or open_rank is None:
+        return False
+    return rank < open_rank or (rank == open_rank and marker != open_marker)
+
+
+def _promoted(group: Sequence[_Item]) -> bool:
+    """형제가 둘 이상이고(추론: 항목 하나는 형제 묶음이 아니다), 과반이 제목처럼 읽히며 과반이 딸린 내용을 가진다."""
+    titled = sum(1 for item in group if _title_like(item.text))
+    owning = sum(1 for item in group if item.has_content)
+    return len(group) >= 2 and titled * 2 > len(group) and owning * 2 > len(group)
+
+
+def _title_like(text: str) -> bool:
+    stripped = text.strip()
+    return len(stripped) <= MAX_TITLE_CHARS and not _COLON.search(stripped) and not _TITLE_UNLIKE_END.search(stripped)
+
+
+def _list_marker(text: str) -> str | None:
+    """개조식 줄의 표지 종류(번호 체계, 「1.1.」의 점 수, 기호 글자). 「※」와 * 계열은 None이다."""
+    if not text:
+        return None
+    if text[0] in _SYMBOL_HEADS:
         return text[0]
+    if text[0] in _SPACED_SYMBOL_HEADS and len(text) > 1 and text[1].isspace():
+        return text[0]
+    if _ROMAN_NUMBER.match(text):
+        return "roman_numeral"
     number = typed_number(text)
     if number is None:
         return None
-    return (
-        f"{number.scheme}:{number.marker.rstrip('.').count('.')}"
-        if number.scheme == "decimal_dotted"
-        else number.scheme
-    )
+    if number.scheme == "decimal_dotted":
+        return f"{number.scheme}:{number.marker.rstrip('.').count('.')}"
+    return number.scheme
