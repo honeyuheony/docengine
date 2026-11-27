@@ -16,6 +16,7 @@ from docengine.model import Metadata
 _CHUNK_BYTES = 1 << 16
 ROOT_RELATIONSHIPS = "_rels/.rels"
 _FALSE_VALUES = frozenset({"0", "false"})
+_EXPAT_NO_MEMORY = expat.errors.codes[expat.errors.XML_ERROR_NO_MEMORY]
 
 
 class XmlHandler(Protocol):
@@ -78,7 +79,12 @@ def parse_part(
         for chunk in _member_chunks(archive, name, guard):
             parser.Parse(chunk, False)
         parser.Parse(b"", True)
-    except (expat.ExpatError, LookupError, ValueError) as error:
+    except expat.ExpatError as error:
+        if error.code == _EXPAT_NO_MEMORY:
+            # 바르게 짜인 XML도 이름 하나가 크면 변환 프로세스 메모리 상한에 닿는다. 엔진 프로세스가 LIMIT_EXCEEDED로 보고한다.
+            raise MemoryError(f"부품 {name}을 읽다 XML 파서가 메모리를 얻지 못했다") from error
+        raise corrupt(f"부품 {name}의 XML이 깨졌다: {error}", format_name) from error
+    except (LookupError, ValueError) as error:
         # XML 선언의 알 수 없는 부호화 이름은 LookupError·ValueError로 올라온다(퍼징이 찾았다).
         raise corrupt(f"부품 {name}의 XML이 깨졌다: {error}", format_name) from error
     except ZIP_READ_ERRORS as error:

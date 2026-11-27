@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -324,7 +324,7 @@ requires-dist = [
     { name = "pypdfium2", marker = "extra == 'pdf'", specifier = ">=5.14.0" },
     { name = "python-multipart", marker = "extra == 'server'", specifier = ">=0.0.9" },
     { name = "pyyaml", marker = "extra == 'bench'", specifier = ">=6.0" },
-    { name = "rea-hwp", marker = "extra == 'hwp'", git = "https://github.com/honeyuheony/rea-hwp?rev=cb266bb02cbbcee75c334e4b0346b2f87e9e1cb5" },
+    { name = "rea-hwp", marker = "extra == 'hwp'", git = "https://github.com/honeyuheony/rea-hwp?rev=b81523fd2d6c51f16b6bff6b0c813316a518eb07" },
     { name = "starlette", marker = "extra == 'server'", specifier = ">=0.40" },
     { name = "uvicorn", marker = "extra == 'server'", specifier = ">=0.30" },
 ]
@@ -339,7 +339,7 @@ dev = [
     { name = "pypdfium2", specifier = ">=5.14.0" },
     { name = "pytest", specifier = ">=8.3" },
     { name = "pyyaml", specifier = ">=6.0" },
-    { name = "rea-hwp", git = "https://github.com/honeyuheony/rea-hwp?rev=cb266bb02cbbcee75c334e4b0346b2f87e9e1cb5" },
+    { name = "rea-hwp", git = "https://github.com/honeyuheony/rea-hwp?rev=b81523fd2d6c51f16b6bff6b0c813316a518eb07" },
     { name = "ruff", specifier = ">=0.12" },
 ]
 
@@ -1144,8 +1144,8 @@ wheels = [
 
 [[package]]
 name = "rea-hwp"
-version = "0.2.21"
-source = { git = "https://github.com/honeyuheony/rea-hwp?rev=cb266bb02cbbcee75c334e4b0346b2f87e9e1cb5#cb266bb02cbbcee75c334e4b0346b2f87e9e1cb5" }
+version = "0.2.22"
+source = { git = "https://github.com/honeyuheony/rea-hwp?rev=b81523fd2d6c51f16b6bff6b0c813316a518eb07#b81523fd2d6c51f16b6bff6b0c813316a518eb07" }
 dependencies = [
     { name = "cryptography" },
     { name = "olefile" },

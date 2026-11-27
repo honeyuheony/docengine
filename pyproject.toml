@@ -47,8 +47,9 @@ dev = [
 
 [tool.uv.sources]
 # 사용자 결정(2026-11-12): rea-hwp는 공개 저장소의 커밋을 고정해 쓴다. 패키지 색인에는 올리지 않았다.
-# cb266bb는 feat/docengine-anchors의 0.2.21(item_sources·cell_boxes·glyph_display 포함)이다. 판을 올릴 때 rev를 바꾼다.
-rea-hwp = { git = "https://github.com/honeyuheony/rea-hwp", rev = "cb266bb02cbbcee75c334e4b0346b2f87e9e1cb5" }
+# b81523f는 feat/docengine-table-grid의 0.2.22다. 0.2.21(cb266bb, item_sources·cell_boxes·glyph_display 포함)에 표 열 격자 수정과
+# 쪽 상태 위치 필드(PageState.index)를 더했다. 판을 올릴 때 rev를 바꾼다.
+rea-hwp = { git = "https://github.com/honeyuheony/rea-hwp", rev = "b81523fd2d6c51f16b6bff6b0c813316a518eb07" }
 
 [build-system]
 requires = ["uv_build>=0.12.7,<0.13.0"]

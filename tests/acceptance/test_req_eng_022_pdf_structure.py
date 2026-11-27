@@ -287,6 +287,18 @@ def test_req_eng_022_dotted_table_of_contents_line_is_not_a_heading() -> None:
     assert _headings_of((100, "Viewing prepared slides.......................32", 10, "hebo")) == []
 
 
+def test_req_eng_022_table_of_contents_line_with_a_short_dot_leader_is_not_a_heading() -> None:
+    assert _headings_of((100, "GENETICS AND STATISTICS . 80", 10, "hebo")) == []
+    assert _headings_of((100, "Record your traits:.. 97", 10, "hebo")) == []
+
+
+def test_req_eng_022_heading_ending_with_a_numbered_section_stays_a_heading() -> None:
+    assert _headings_of((100, "Results of Study 2", 10, "hebo"), (200, "Results of Phase 1.2", 10, "hebo")) == [
+        "Results of Study 2",
+        "Results of Phase 1.2",
+    ]
+
+
 def test_req_eng_022_table_of_contents_entry_with_a_page_number_on_its_right_is_not_a_heading() -> None:
     document = pymupdf.open()
     page = document.new_page(width=600, height=800)
@@ -376,3 +388,35 @@ def test_req_eng_022_word_with_the_same_gap_is_not_treated_as_a_section_number()
     page.insert_text((50, 100), "Total", fontsize=10, fontname="helv")
     page.insert_text((105, 100), "Sum", fontsize=10, fontname="helv")
     assert [element.text for element in convert(document.tobytes()).canonical.document.body] == ["Total", "Sum"]
+
+
+def _top_row_headings(beside: list[tuple[float, float, str, float, str]]) -> list[str]:
+    """쪽 맨 위 행 왼쪽에 큰 글 한 줄을 두고 beside를 더한다. 본문은 그 아래 왼쪽 단에 둔다."""
+    lines = [(50, 60, "Community College Name", 14, "helv"), *beside, *column(50, "body", count=12)]
+    body = convert(pdf_of(lines)).canonical.document.body
+    return [element.text or "" for element in body if element.heading]
+
+
+def test_req_eng_022_large_line_beside_a_short_label_in_the_top_row_is_a_running_header() -> None:
+    assert _top_row_headings([(450, 60, "BIO181", 12, "helv")]) == []
+
+
+def test_req_eng_022_column_heading_beside_a_paragraph_in_the_top_row_stays_a_heading() -> None:
+    paragraph = [(320, 57 + 14 * row, f"Right column sentence {row}", 10, "helv") for row in range(6)]
+    assert _top_row_headings(paragraph) == ["Community College Name"]
+
+
+def test_req_eng_022_column_heading_beside_a_lowercase_fragment_in_the_top_row_stays_a_heading() -> None:
+    assert _top_row_headings([(320, 57, "and the end of a sentence.", 10, "helv")]) == ["Community College Name"]
+
+
+def test_req_eng_022_heading_beside_a_body_line_in_the_top_row_below_the_top_margin_stays_a_heading() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_font(fontname="kr", fontbuffer=pymupdf.Font("cjk").buffer)
+    page.insert_text((56, 141), "● 본론", fontsize=13, fontname="kr")
+    for row in range(10):
+        text = f"본문 {row}번째 줄은 오른쪽 단에 이어지는 문장입니다."
+        page.insert_text((165, 138 + 17 * row), text, fontsize=9, fontname="kr")
+    body = convert(document.tobytes()).canonical.document.body
+    assert [element.text for element in body if element.heading] == ["● 본론"]

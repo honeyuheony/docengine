@@ -150,13 +150,30 @@ def stream_head(format_code: FormatCode, source_sha256: str, first_page: Page | 
     )
 
 
+def tail_files(canonical: Canonical) -> list[tuple[str, bytes]]:
+    """정본이 필요한 글 층·흐름 보기·색인·정본 파일."""
+    files: list[tuple[str, bytes]] = []
+    search_pages = []
+    spans_by_page = _spans_by_page(canonical)
+    for page in canonical.pages or ():
+        spans = spans_by_page.get(page.page, [])
+        files.append(_text_file(page, spans))
+        search_pages.append({"page": page.page, "spans": spans})
+    if not canonical.pages:
+        files.append((FLOW_FILE, _flow_file(canonical)))
+    files.append(("search.json", _json({"pages": search_pages})))
+    files.append(("canonical.json", _canonical_file(canonical)))
+    return files
+
+
 def stream_files(
     head: bytes,
     pages: Iterable[Page],
     images: Mapping[str, tuple[bytes, str]],
     finish: Callable[[], Canonical],
+    tail: Callable[[Canonical], list[tuple[str, bytes]]] = tail_files,
 ) -> Iterator[tuple[str, bytes]]:
-    """쪽을 받는 대로 쪽 파일과 새 그림을 내고, 정본이 필요한 글 층·색인·완결 목록은 finish 뒤에 낸다."""
+    """쪽을 받는 대로 쪽 파일과 새 그림을 내고, finish가 돌려준 정본으로 tail이 만든 끝 파일과 완결 목록을 낸다."""
     digests: dict[str, str] = {}
 
     def recorded(name: str, content: bytes) -> tuple[str, bytes]:
@@ -173,16 +190,8 @@ def stream_files(
                 data, media_type = images[item.ref]
                 yield recorded(_image_name(item.ref, media_type), data)
     canonical = finish()
-    search_pages = []
-    spans_by_page = _spans_by_page(canonical)
-    for page in canonical.pages or ():
-        spans = spans_by_page.get(page.page, [])
-        yield recorded(*_text_file(page, spans))
-        search_pages.append({"page": page.page, "spans": spans})
-    if not canonical.pages:
-        yield recorded(FLOW_FILE, _flow_file(canonical))
-    yield recorded("search.json", _json({"pages": search_pages}))
-    yield recorded("canonical.json", _canonical_file(canonical))
+    for name, content in tail(canonical):
+        yield recorded(name, content)
     yield "complete.json", _complete_file(canonical, digests)
 
 

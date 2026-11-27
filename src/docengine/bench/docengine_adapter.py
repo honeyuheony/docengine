@@ -12,8 +12,8 @@ from docengine.bench.rea_hwp_adapter import RENDER_TIMEOUT_SECONDS, run_runner
 ENGINE = {"name": "docengine", "runner": "docengine.bench.docengine_runner", "python": sys.executable}
 #: 오피스 형식을 그릴 조판 백엔드 명령 틀(docs/night7/m3.md에서 잰 이 기계의 값). DOCENGINE_SOFFICE_COMMAND가 있으면 그 값을 쓴다.
 DEFAULT_SOFFICE_COMMAND = (
-    "docker run --rm --network none --user {uid}:{gid} -e HOME={workdir} -v {workdir}:{workdir} "
-    "docengine-lo:26.2.6 timeout -k 5 {timeout} soffice"
+    "docker run --rm --network none --memory {memory_mib}m --memory-swap {memory_mib}m --user {uid}:{gid} "
+    "-e HOME={workdir} -v {workdir}:{workdir} docengine-lo:26.2.6 timeout -k 5 {timeout} soffice"
 )
 
 __all__ = ["ENGINE", "RENDER_TIMEOUT_SECONDS", "render"]

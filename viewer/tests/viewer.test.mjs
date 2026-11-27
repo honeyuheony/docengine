@@ -43,7 +43,7 @@ function serve(folders) {
 before(async () => {
   const out = mkdtempSync(join(tmpdir(), "docengine-viewer-"));
   fixture = JSON.parse(execFileSync("uv", ["run", "--project", join(ROOT, ".."), "python", join(ROOT, "tests/make_fixture.py"), out], { encoding: "utf-8" }));
-  server = serve({ "/app/": join(ROOT, "dist/app"), "/pkg/": join(out, "plain"), "/enc/": join(out, "enc"), "/bad/": join(out, "bad"), "/flow/": join(out, "flow"), "/t/": join(ROOT, "tests/pages") });
+  server = serve({ "/app/": join(ROOT, "dist/app"), "/pkg/": join(out, "plain"), "/enc/": join(out, "enc"), "/bad/": join(out, "bad"), "/flow/": join(out, "flow"), "/grid/": join(out, "grid"), "/t/": join(ROOT, "tests/pages") });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   origin = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ executablePath: CHROMIUM });
@@ -244,4 +244,91 @@ test("REQ-UI-002 encrypted package opens with key given by postMessage", async (
   await ready(page);
   assert.ok(await page.evaluate(() => document.querySelector('.page[data-page="1"] img.art').naturalWidth > 0));
   await page.close();
+});
+
+// 1쪽 글 층 span마다 [글자 범위 화면 상자(pt), text JSON 상자, 쪽 SVG에서 첫 글자의 x(pt)].
+async function layerAgainstSvg(page) {
+  return page.evaluate(async () => {
+    const sheet = document.querySelector('.page[data-page="1"] .sheet');
+    const origin = sheet.getBoundingClientRect();
+    const ptPerPx = 72 / 96 / (origin.width / sheet.offsetWidth);
+    const text = await (await fetch("/pkg/text/0001.json")).json();
+    const svg = new DOMParser().parseFromString(await (await fetch("/pkg/pages/0001.svg")).text(), "image/svg+xml");
+    const glyphs = [...svg.querySelectorAll("text")].map((t) => [t.textContent, Number(t.getAttribute("x")), Number(t.getAttribute("y"))]);
+    return [...sheet.querySelectorAll(".tl span")].map((span, index) => {
+      const range = document.createRange();
+      range.selectNodeContents(span);
+      const r = range.getBoundingClientRect();
+      const box = text.spans[index].box;
+      const first = span.textContent[0];
+      // 같은 글자를 같은 줄 높이에서 상자 왼쪽 끝 2pt 안에 그린 SVG 글자만 짝으로 삼는다. 다른 모양으로 그린 글자는 뺀다.
+      const near = glyphs.filter(([c, x, y]) => c === first && y >= box[1] && y <= box[3] && Math.abs(x - box[0]) <= 2);
+      const svgX = near.length ? near[0][1] : null;
+      return { text: span.textContent, rect: [(r.left - origin.left) * ptPerPx, (r.right - origin.left) * ptPerPx], box, svgX };
+    });
+  });
+}
+
+test("REQ-VIEW-010 text layer glyph ranges sit on the page SVG glyphs", async () => {
+  const { page } = await open("package=/pkg/");
+  await ready(page);
+  await page.waitForSelector('.page[data-page="1"] .tl span');
+  const words = (await layerAgainstSvg(page)).filter((row) => row.text.trim() && row.svgX !== null);
+  assert.ok(words.length > 50, `SVG 글자와 짝지은 span ${words.length}개`);
+  const left = words.map((row) => ({ text: row.text, gap: +(row.rect[0] - row.svgX).toFixed(2) }));
+  const right = words.map((row) => ({ text: row.text, gap: +(row.rect[1] - row.box[2]).toFixed(2) }));
+  const worst = (rows) => rows.reduce((a, b) => (Math.abs(b.gap) > Math.abs(a.gap) ? b : a));
+  // REQ-VIEW-012와 같은 허용 오차 1pt. 오른쪽 끝은 SVG 마지막 글자 x에 전진폭을 더한 쪽 모델 글자 상자 끝이다.
+  assert.ok(Math.abs(worst(left).gap) <= 1, `왼쪽 끝 최대 차이(pt) ${JSON.stringify(worst(left))}`);
+  assert.ok(Math.abs(worst(right).gap) <= 1, `오른쪽 끝 최대 차이(pt) ${JSON.stringify(worst(right))}`);
+  await page.close();
+});
+
+test("REQ-VIEW-010 dragging from a line's first glyph selects from that glyph", async () => {
+  const { page } = await open("package=/pkg/");
+  await ready(page);
+  await page.waitForSelector('.page[data-page="1"] .tl span');
+  const line = await page.evaluate(async () => {
+    const text = await (await fetch("/pkg/text/0001.json")).json();
+    const spans = text.spans;
+    // 같은 요소의 「글자 + 공백 + 글자」가 한 줄(같은 위 끝)에 놓인 첫 곳.
+    for (let i = 0; i + 2 < spans.length; i += 1) {
+      const [a, blank, b] = spans.slice(i, i + 3);
+      if (a.eid === blank.eid && blank.eid === b.eid && a.text.trim() && !blank.text.trim() && b.text.trim() && a.box[1] === b.box[1]) {
+        const sheet = document.querySelector('.page[data-page="1"] .sheet').getBoundingClientRect();
+        const px = (sheet.width / (document.querySelector('.page[data-page="1"] .sheet').offsetWidth || 1)) * (96 / 72);
+        const y = sheet.top + ((a.box[1] + a.box[3]) / 2) * px;
+        return { from: [sheet.left + a.box[0] * px + 1, y], to: [sheet.left + b.box[2] * px - 1, y], want: a.text + blank.text + b.text };
+      }
+    }
+    return null;
+  });
+  assert.ok(line, "한 줄에 공백으로 나뉜 두 글자 구간이 없다");
+  await page.mouse.move(...line.from);
+  await page.mouse.down();
+  await page.mouse.move(...line.to, { steps: 8 });
+  await page.mouse.up();
+  const selected = await page.evaluate(() => getSelection().toString());
+  assert.equal(selected.replace(/\s+/g, " ").trim(), line.want.replace(/\s+/g, " ").trim());
+  await page.close();
+});
+
+test("REQ-ENG-047 page and fit buttons on a flow view raise no script error", async () => {
+  const { page, errors } = await open("package=/grid/");
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.waitForSelector("body[data-ready=true]", { timeout: 20000 });
+  for (const button of ["#fit-page", "#fit-width", "#next", "#prev"]) await page.click(button);
+  await page.waitForTimeout(100);
+  assert.deepEqual(errors.filter((text) => !text.includes("Content Security Policy")), []);
+  assert.equal(await page.isHidden("#status"), true, await page.textContent("#status"));
+  await page.context().close();
+});
+
+test("REQ-UI-008 flow view with cell styles logs no CSP violation", async () => {
+  const { page, errors } = await open("package=/grid/");
+  await page.waitForSelector("body[data-ready=true]", { timeout: 20000 });
+  const inner = page.frames().find((candidate) => candidate !== page.mainFrame());
+  assert.match(await inner.locator("body").innerText(), /격자 칸 글/);
+  assert.deepEqual(errors, []);
+  await page.context().close();
 });

@@ -36,8 +36,12 @@ _LOWERCASE_START = re.compile(r"\s*[a-z]")
 #: 측정함: ODL 200건에서 점선 목차, 문장 부호로 시작하는 조각, 수치 위주 글이 잘못 잡혔다. 재현은 줄지 않았다.
 _DOT_LEADER = re.compile(r"\.{4,}|…{2,}|(?:\. ){3,}")
 _LEADING_PUNCTUATION = re.compile(r"\s*[,.;:)\]}]")
+#: 점 하나나 둘로 이은 목차 줄 끝의 쪽 번호. 측정함: ODL 200건.
+_SHORT_LEADER_PAGE_NUMBER = re.compile(r"(?:\s\.|\.\.)\s*\d{1,4}\s*$")
 #: 같은 높이로 치는 차이(pt). 측정함: 나란한 글을 빼면 ODL 제목 오탐 30건이 줄고 맞은 제목 6건을 잃어 F1이 오른다. 3개 이상일 때만 빼면 F1이 낮았다.
 _SAME_ROW_PT = 3.0
+#: 쪽 머리말로 보는 맨 위 행의 윗변 상한(pt). 측정함: ODL에서 머리말 행은 42pt 안, ODL 밖 한국어 PDF에서 제목을 잘못 뺀 행은 71pt 아래였다.
+_RUNNING_HEADER_MAX_TOP_PT = 54.0
 _MAX_HEADING_LEVEL = 6
 #: 이 글자로 끝나는 굵은 줄은 다음 줄과 상관없이 머리말이다.
 _LABEL_ENDINGS = frozenset(":：")
@@ -154,6 +158,7 @@ def _can_be_heading(text: str) -> bool:
         _CAPTION.match(text)
         or _LOWERCASE_START.match(text)
         or _DOT_LEADER.search(text)
+        or _SHORT_LEADER_PAGE_NUMBER.search(text)
         or _LEADING_PUNCTUATION.match(text)
     ):
         return False
@@ -175,6 +180,29 @@ def _side_by_side_ids(elements: Sequence[Element], candidates: set[str]) -> set[
             top = element.anchors[0].boxes[0][1]
             rows.setdefault((element.anchors[0].page, round(top / _SAME_ROW_PT)), []).append(element.id)
     return {element_id for ids in rows.values() if len(ids) > 1 for element_id in ids}
+
+
+def _top_row_side_by_side_ids(elements: Sequence[Element], candidates: set[str]) -> set[str]:
+    """쪽 위 여백 안의 맨 위 행에 한 줄짜리 글끼리 나란히 놓이면 그 행의 제목 후보는 쪽 머리말이다(문서 이름 | 과목 번호 같은 줄).
+
+    여백 아래에서 시작하는 맨 위 행은 본문 첫 줄(왼쪽 제목 단 옆 본문, 표지 제목)이다. 두 단 문서의 단 첫 제목 옆에는
+    여러 줄 문단이나 앞 단에서 이어진 문장 조각이 오므로, 행의 글이 모두 한 줄이고 소문자로 시작하는 글이 없을 때만 뺀다.
+    """
+    tops: dict[int, list[tuple[float, Element]]] = {}
+    for element in elements:
+        if element.kind == Kind.PARAGRAPH and element.anchors and element.anchors[0].boxes:
+            tops.setdefault(element.anchors[0].page, []).append((element.anchors[0].boxes[0][1], element))
+    found: set[str] = set()
+    for row in tops.values():
+        first = min(top for top, _ in row)
+        if first > _RUNNING_HEADER_MAX_TOP_PT:
+            continue
+        top_row = [element for top, element in row if top - first <= _SAME_ROW_PT]
+        if len(top_row) > 1 and all(
+            len(element.anchors[0].boxes) == 1 and not _LOWERCASE_START.match(element.text or "") for element in top_row
+        ):
+            found.update(element.id for element in top_row if element.id in candidates)
+    return found
 
 
 def _page_number_boxes(elements: Sequence[Element]) -> dict[int, list[Box]]:
@@ -245,7 +273,11 @@ def mark_headings(elements: Sequence[Element]) -> list[Element]:
             emphasized.add(element.id)
     emphasized = _without_emphasized_blocks(elements, emphasized)
     found = {*enlarged, *emphasized}
-    excluded = _side_by_side_ids(elements, found) | _table_of_contents_ids(elements, found)
+    excluded = (
+        _side_by_side_ids(elements, found)
+        | _table_of_contents_ids(elements, found)
+        | _top_row_side_by_side_ids(elements, found)
+    )
     enlarged = {element_id: size for element_id, size in enlarged.items() if element_id not in excluded}
     emphasized -= excluded
     levels = {size: order + 1 for order, size in enumerate(sorted(set(enlarged.values()), reverse=True))}

@@ -15,7 +15,17 @@ import pypdfium2.raw as pdfium  # type: ignore[import-untyped]
 from docengine.engines.pdf.objects import fill_color, stroke_color
 from docengine.engines.pdf.space import Matrix
 from docengine.engines.pdf.structure import LineLayout, group_paragraphs
-from docengine.engines.pdf.tables import Grid, RuleBand, grids_with_text, table_element
+from docengine.engines.pdf.tables import (
+    Grid,
+    GridCandidates,
+    PlacedGlyph,
+    RuleBand,
+    TextLine,
+    find_text_grids,
+    grids_with_text,
+    table_element,
+    with_blank_columns_split,
+)
 from docengine.model import (
     Anchor,
     Box,
@@ -486,6 +496,37 @@ def _cell_paragraphs(
     return paragraphs
 
 
+def _text_line(line: list[_Glyph]) -> TextLine:
+    glyphs = [glyph for glyph in line if not glyph.char.isspace()]
+    return TextLine(
+        line[0].y,
+        _dominant_size(line),
+        all(glyph.style.bold for glyph in glyphs),
+        tuple((glyph.x, glyph.x + glyph.advance) for glyph in glyphs),
+    )
+
+
+def _placed_glyphs(lines: list[list[_Glyph]]) -> list[PlacedGlyph]:
+    placed = []
+    for line in lines:
+        for glyph in line:
+            if not glyph.char.isspace() and not glyph.style.rotation:
+                x, y = _glyph_center(glyph)
+                placed.append(PlacedGlyph(glyph.x, glyph.x + glyph.advance, x, y, glyph.style.size, glyph.char))
+    return placed
+
+
+def _with_text_grids(tables: Sequence[Grid], lines: list[list[_Glyph]], vertical_rules: Sequence[Box]) -> list[Grid]:
+    """선으로 찾은 표 밖의 가로 글줄에서 선 없는 표를 더 찾는다."""
+    outside = [
+        _text_line(line)
+        for line in lines
+        if not any(glyph.style.rotation for glyph in line) and all(_cell_of(glyph, tables) is None for glyph in line)
+    ]
+    found = find_text_grids(outside, tables, vertical_rules)
+    return sorted([*tables, *found], key=lambda grid: (grid.ys[0], grid.xs[0]))
+
+
 def page_text(
     text_page: Any,
     page: Matrix,
@@ -507,6 +548,9 @@ def page_text(
     tables = grids_with_text(
         grids, [_glyph_center(g) for line in stripped for g in line if not g.char.isspace()], rule_bands
     )
+    placed = _placed_glyphs(stripped) if tables else []
+    vertical_rules = grids.vertical_rules if isinstance(grids, GridCandidates) else ()
+    tables = _with_text_grids([with_blank_columns_split(grid, placed) for grid in tables], stripped, vertical_rules)
     pieces = _split_at_cells(stripped, tables)
     lines = [line for line, _ in pieces]
     layouts = [

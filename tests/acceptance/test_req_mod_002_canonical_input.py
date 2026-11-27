@@ -36,6 +36,7 @@ RAW_INPUTS = {
     ("stream_head", "source_sha256"): "원본 해시",
     ("stream_files", "head"): "stream_head가 만든 머리 파일",
     ("stream_files", "images"): "정본 그림 바이트",
+    ("stream_files", "tail"): "정본으로 끝 파일을 만드는 함수(서버는 메모리 상한을 건 자식에서 돌린다)",
     ("build_package", "images"): "정본 그림 바이트",
     ("write_tar", "files"): "패키지 자체",
     ("write_tar", "stream"): "내보낼 곳",

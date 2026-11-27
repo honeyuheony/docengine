@@ -24,7 +24,7 @@ from rea_hwp import Page as ScenePage
 
 from docengine.engines.base import Engine, EngineContext, EngineOptions
 from docengine.engines.hwp.document import TreeBuilder, anchors_of, freeze
-from docengine.engines.hwp.pages import LinePiece, convert_page
+from docengine.engines.hwp.pages import DocumentCache, LinePiece, convert_page
 from docengine.engines.hwp.picture_ocr import OcrLoader, PictureReader, load_onnx_ocr, with_picture_text
 from docengine.engines.limits import LimitGuard
 from docengine.errors import ErrorCode, ParseError, WarningCode
@@ -99,12 +99,13 @@ def convert(
     line_pieces: dict[str, list[LinePiece]] = {}
     drawn: dict[str, int] = {}
     images: dict[str, tuple[bytes, str]] = {}
+    cache = DocumentCache()
     warnings: list[WarningRecord] = []
     missing_images: dict[int, int] = {}
     pictures = PictureReader(load_ocr)
 
     def add_page(scene: ScenePage) -> None:
-        converted = convert_page(scene, builder.element_of, builder.cell_of)
+        converted = convert_page(scene, builder.element_of, builder.cell_of, cache)
         page = converted.page
         if ocr_images:
             if guard is not None:

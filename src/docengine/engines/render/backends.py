@@ -1,8 +1,9 @@
 """교체할 수 있는 조판 백엔드 인터페이스와 세 구현(REQ-ENG-041·042·046).
 
 입력은 파일과 글꼴 설정, 출력은 고정 배치 PDF와 백엔드 이름·판이다. 설정은 환경 변수로 받는다.
-- DOCENGINE_SOFFICE_COMMAND: LibreOffice 실행 명령 틀. 기본값 soffice. {workdir}·{timeout}·{uid}·{gid}를 채운다. 작업 폴더는 컨테이너에도 같은 경로로 마운트한다.
-  예: docker run --rm --network none --user {uid}:{gid} -e HOME={workdir} -v {workdir}:{workdir} docengine-lo:26.2.6 timeout -k 5 {timeout} soffice
+- DOCENGINE_SOFFICE_COMMAND: LibreOffice 실행 명령 틀. 기본값 soffice. {workdir}·{timeout}·{uid}·{gid}·{memory_mib}를 채운다. 작업 폴더는 컨테이너에도 같은 경로로 마운트한다.
+  {memory_mib}는 그 형식의 변환 프로세스 메모리 상한(MiB)이다. 직접 띄운 soffice는 그 상한을 물려받지만 컨테이너는 받지 않으므로 docker에 넘긴다.
+  예: docker run --rm --network none --memory {memory_mib}m --memory-swap {memory_mib}m --user {uid}:{gid} -e HOME={workdir} -v {workdir}:{workdir} docengine-lo:26.2.6 timeout -k 5 {timeout} soffice
 - DOCENGINE_OFFICE_NODE_URL: Office 변환 노드 주소(선택). 파일 바이트를 POST로 받아 PDF를 돌려준다.
 - DOCENGINE_COMMERCIAL_RENDER_COMMAND: 상용 엔진 명령 틀(선택). {input}·{output}을 채운다.
 - DOCENGINE_RENDER_ORDER, DOCENGINE_RENDER_ORDER_<형식>: 쉼표로 적은 시도 순서. LibreOffice는 적지 않아도 마지막에 붙는다.
@@ -24,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from docengine.engines.limits import memory_limit_bytes
 from docengine.errors import ErrorCode, ParseError
 from docengine.fonts import layout_replacements
 from docengine.model import FormatCode
@@ -140,6 +142,16 @@ def _read_output(path: Path) -> bytes:
     return path.read_bytes()
 
 
+def _memory_limit_mib(extension: str) -> int:
+    """원본 확장자 형식의 변환 프로세스 메모리 상한. LibreOffice는 그 형식의 엔진 프로세스 안에서 불린다."""
+    try:
+        fmt: FormatCode | None = FormatCode(extension.lstrip(".").lower())
+    except ValueError:
+        # 형식 코드가 아닌 확장자는 형식을 모르는 입력과 같은 기본 상한을 쓴다.
+        fmt = None
+    return memory_limit_bytes(fmt) >> 20
+
+
 class LibreOfficeBackend(RenderBackend):
     """문서마다 새 임시 프로필과 작업 폴더로 실행한다(REQ-ENG-046). 네트워크 차단은 실행 명령 틀(docker --network none)이 맡는다."""
 
@@ -158,6 +170,7 @@ class LibreOfficeBackend(RenderBackend):
             "timeout": str(round(timeout)),
             "uid": str(os.getuid()),
             "gid": str(os.getgid()),
+            "memory_mib": str(_memory_limit_mib(Path(source_name).suffix)),
         }
         prefix = [part.format(**filled) if "{" in part else part for part in shlex.split(self._command)]
         return [

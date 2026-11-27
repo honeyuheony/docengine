@@ -16,7 +16,7 @@ body { display: flex; flex-direction: column; }
 .page { margin: 0 auto 12px; position: relative; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .2); overflow: hidden; }
 .sheet { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .sheet .art { position: absolute; left: 0; top: 0; width: 100%; height: 100%; user-select: none; }
-.tl span { position: absolute; color: transparent; white-space: pre; line-height: 1; }
+.tl span { position: absolute; color: transparent; white-space: pre; line-height: 1; transform-origin: 0 0; }
 .tl span::selection { background: rgba(6, 55, 123, .3); }
 .de-hl { background: rgba(255, 200, 0, .45); }
 .de-found { background: rgba(6, 55, 123, .25); }

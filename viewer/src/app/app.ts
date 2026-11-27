@@ -124,10 +124,20 @@ function setZoom(value: number): void {
 }
 
 function fit(kind: "width" | "page"): void {
+  if (!complete.page_count) return;
   const area = $("pages");
   const [width, height] = complete.page_sizes[currentPage() - 1];
   const byWidth = (area.clientWidth - 24) / (width * PX_PER_PT);
   setZoom(kind === "width" ? byWidth : Math.min(byWidth, (area.clientHeight - 24) / (height * PX_PER_PT)));
+}
+
+/** 글 층 span의 글자 폭을 쪽 모델 글자 상자 폭(px)에 맞춘다. 브라우저 글꼴의 폭은 조판 전진폭과 다르다. */
+function fitWidths(spans: [HTMLElement, number][]): void {
+  // 모두 읽은 뒤에 쓰므로 배치 계산은 한 번만 한다. offsetWidth는 정수로 반올림해 짧은 span의 비율이 어긋난다.
+  const natural = spans.map(([element]) => element.getBoundingClientRect().width / zoom);
+  spans.forEach(([element, width], index) => {
+    if (natural[index] > 0) element.style.transform = `scaleX(${width / natural[index]})`;
+  });
 }
 
 function drawWatermark(target: HTMLElement): void {
@@ -165,16 +175,19 @@ async function loadPage(page: number): Promise<void> {
           const text = await fetchJson<{ spans: Span[] }>(`text/${pad(page)}.json`);
           const layer = document.createElement("div");
           layer.className = "tl";
+          const widths: [HTMLElement, number][] = [];
           for (const span of text.spans) {
             const element = document.createElement("span");
             element.dataset.eid = span.eid;
             element.dataset.off = String(span.off);
-            const [x0, y0, , y1] = span.box;
+            const [x0, y0, x1, y1] = span.box;
             element.style.cssText = `left:${x0}pt;top:${y0}pt;font-size:${Math.max((y1 - y0) * 0.8, 1)}pt`;
             element.textContent = span.text ?? "";
             layer.appendChild(element);
+            widths.push([element, Math.max(x1 - x0, 0) * PX_PER_PT]);
           }
           target.appendChild(layer);
+          fitWidths(widths);
         }
         drawWatermark(target);
         await shown;
@@ -203,6 +216,7 @@ async function loadNear(page: number): Promise<void> {
 }
 
 async function goTo(page: number): Promise<void> {
+  if (!complete.page_count) return;
   const target = Math.min(Math.max(page, 1), complete.page_count);
   const shown = loadPage(target);
   focus = shown;
@@ -344,8 +358,12 @@ async function showFlow(area: HTMLElement): Promise<void> {
   frame.className = "flow";
   frame.setAttribute("sandbox", "");
   frame.title = "문서 보기";
-  // srcdoc 틀은 이 화면의 CSP(REQ-UI-008)를 물려받아 인라인 스타일이 막히므로 뺀다. 표 선 없이 기본 모양으로 보인다.
-  frame.srcdoc = new TextDecoder().decode(await fetchFile("flow.html")).replace(/<style>.*?<\/style>/s, "");
+  // srcdoc 틀과 DOMParser 문서는 이 화면의 CSP(REQ-UI-008)를 물려받아 인라인 스타일(요소·속성)마다 콘솔 오류를 내므로
+  // 문자열 단계에서 걷어 낸다. 흐름 HTML은 글과 속성 값의 <, >를 이스케이프하므로 태그 안에서만 style 속성을 찾는다.
+  frame.srcdoc = new TextDecoder()
+    .decode(await fetchFile("flow.html"))
+    .replace(/<style>.*?<\/style>/s, "")
+    .replace(/<[^>]*>/g, (tag) => tag.replace(/\sstyle=("[^"]*"|'[^']*')/g, ""));
   area.appendChild(frame);
   $("total").textContent = "/ 0";
   document.body.dataset.ready = "true";

@@ -50,5 +50,16 @@ def test_index_does_not_keep_the_canonical_alive() -> None:
     assert reference() is None
 
 
+def test_index_is_dropped_with_its_canonical() -> None:
+    document = canonical()
+    element = next(iter(_elements(document).values()))
+    _run_id, (_page, run) = next(iter(_runs(document).items()))
+    held = [weakref.ref(element), weakref.ref(run)]
+    del document, element, run
+    gc.collect()
+    assert _elements._latest is None and _runs._latest is None
+    assert [reference() for reference in held] == [None, None]
+
+
 def test_element_is_frozen_so_the_index_cannot_go_stale() -> None:
     assert Element.__dataclass_params__.frozen and Canonical.__dataclass_params__.frozen  # type: ignore[attr-defined]

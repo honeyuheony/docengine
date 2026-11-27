@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import weakref
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -96,17 +97,52 @@ def _segment(
     assert key is not None
     page, run_id = key
     if run_id is None:
-        place = _anchor_place(element, page)
-        boxes = [box for anchor in element.anchors if anchor.page == page for box in anchor.boxes]
-        box = boxes[0] if boxes else element.anchors[0].boxes[0]
+        # 쪽 그림에 없는, 공백이 아닌 글도 글자 사이에 둔다. 요소 상자는 앞 글자를 덮는다(측정함: hwpctl_API_v2.4.hwp 23쪽 「 id」 7곳).
+        between = _between_glyphs(mapped.get(indexes[0] - 1), mapped.get(indexes[-1] + 1), page, runs)
+        if between is not None:
+            place, box = between
+        else:
+            place = _anchor_place(element, page)
+            boxes = [box for anchor in element.anchors if anchor.page == page for box in anchor.boxes]
+            box = boxes[0] if boxes else element.anchors[0].boxes[0]
     else:
         run = runs[run_id][1]
         first = min(mapped[indexes[0]][1], len(run.x) - 1)
         last = min(mapped[indexes[-1]][1], len(run.x) - 1)
         place = (run.x[first], run.baseline_y - run.size * ASCENT, run.size)
-        advance = (run.advances[last] if run.advances else 0.0) or run.size * run.width_ratio / 100 * 0.5
-        box = (run.x[first], place[1], round(run.x[last] + advance, 3), run.baseline_y + run.size * (1 - ASCENT))
+        box = (run.x[first], place[1], _glyph_end(run, last), run.baseline_y + run.size * (1 - ASCENT))
     return _Segment(element.id, indexes[0], indexes[-1] + 1, page, place, box)
+
+
+def _glyph_end(run: GlyphRun, offset: int) -> float:
+    advance = (run.advances[offset] if run.advances else 0.0) or run.size * run.width_ratio / 100 * 0.5
+    return round(run.x[offset] + advance, 3)
+
+
+def _between_glyphs(
+    before: tuple[str, int] | None,
+    after: tuple[str, int] | None,
+    page: int,
+    runs: dict[str, tuple[int, GlyphRun]],
+) -> tuple[tuple[float, float, float], Box] | None:
+    """대응표 없는 구간(공백 등)을 앞 글자 끝부터 같은 줄 뒤 글자 앞까지 둔다. 줄 끝이면 폭이 0이다."""
+    following: GlyphRun | None = None
+    next_x = 0.0
+    if after is not None and runs[after[0]][0] == page:
+        following = runs[after[0]][1]
+        next_x = following.x[min(after[1], len(following.x) - 1)]
+    if before is not None and runs[before[0]][0] == page:
+        run = runs[before[0]][1]
+        x0 = x1 = _glyph_end(run, min(before[1], len(run.x) - 1))
+        if following is not None and abs(following.baseline_y - run.baseline_y) < 0.01:
+            x1 = max(x0, next_x)
+    elif following is not None:
+        run = following
+        x0 = x1 = next_x
+    else:
+        return None
+    top = run.baseline_y - run.size * ASCENT
+    return (x0, top, run.size), (x0, top, x1, run.baseline_y + run.size * (1 - ASCENT))
 
 
 def _selected_segments(
@@ -119,8 +155,38 @@ def _selected_segments(
                 yield element, segment
 
 
+#: 마지막으로 나눈 정본(약한 참조)과 그 쪽 → (요소, 구간) 표. view는 link를 import하지 않아 link._LatestIndex와 같은 방식을 따로 둔다.
+#: 한계: 두 정본을 번갈아 부르면 매번 다시 나눈다(쪽마다 다시 나누던 비용과 같음).
+_latest_split: tuple[weakref.ref[Canonical], dict[int, list[tuple[Element, _Segment]]]] | None = None
+
+
+def _forget_split(dead: weakref.ref[Canonical]) -> None:
+    """정본이 죽으면 칸을 비워, 표에 든 요소·구간을 다음 정본을 그릴 때까지 들고 있지 않는다."""
+    global _latest_split
+    latest = _latest_split
+    # 확인과 비우기 사이에 다른 스레드가 새 표를 넣으면 그 표가 지워질 수 있다. 다음 호출이 다시 나눌 뿐이다.
+    if latest is not None and latest[0] is dead:
+        _latest_split = None
+
+
+def _segments_by_page(canonical: Canonical) -> dict[int, list[tuple[Element, _Segment]]]:
+    global _latest_split
+    latest = _latest_split
+    if latest is not None and latest[0]() is canonical:
+        return latest[1]
+    pages = canonical.pages or ()
+    runs = {item.id: (p.page, item) for p in pages for item in iter_draw_items(p.items) if isinstance(item, GlyphRun)}
+    split: dict[int, list[tuple[Element, _Segment]]] = {}
+    for element in _reading_order(canonical):
+        for segment in _segments(element, runs):
+            split.setdefault(segment.page, []).append((element, segment))
+    # 튜플을 한 번에 바꾸므로 동시 호출이 표를 섞지 않는다.
+    _latest_split = (weakref.ref(canonical, _forget_split), split)
+    return split
+
+
 def _page_segments(canonical: Canonical, page: int) -> Iterator[tuple[Element, _Segment]]:
-    return _selected_segments(_reading_order(canonical), canonical.pages or (), page)
+    return iter(_segments_by_page(canonical).get(page, ()))
 
 
 def page_spans(canonical: Canonical, page: int) -> list[dict[str, object]]:

@@ -13,7 +13,7 @@ from docengine.engines.detect import (
     require_password,
 )
 from docengine.engines.limits import DEFAULT_LIMITS, LimitGuard, Limits
-from docengine.engines.worker import EngineRun
+from docengine.engines.worker import CappedCall, EngineRun, Finish
 from docengine.errors import WarningCode
 from docengine.model import WarningRecord
 
@@ -21,12 +21,14 @@ __all__ = [
     "DEFAULT_LIMITS",
     "EXTENSIONS",
     "REGISTRY",
+    "CappedCall",
     "Detection",
     "Engine",
     "EngineContext",
     "EngineOptions",
     "EngineRegistry",
     "EngineRun",
+    "Finish",
     "LimitGuard",
     "Limits",
     "TextEncoding",
@@ -40,8 +42,14 @@ __all__ = [
 
 
 def run(
-    data: bytes, filename: str | None = None, options: EngineOptions | None = None, registry: EngineRegistry = REGISTRY
+    data: bytes,
+    filename: str | None = None,
+    options: EngineOptions | None = None,
+    registry: EngineRegistry = REGISTRY,
+    finish: Finish | None = None,
+    deliver_canonical: bool = True,
 ) -> EngineRun:
+    """finish를 주면 엔진 프로세스가 정본을 만든 뒤 같은 메모리 상한 아래에서 finish(정본, 그림 표)까지 돌린다."""
     options = options or EngineOptions()
     detection = detect(data, filename)
     require_password(detection, options.password)
@@ -51,7 +59,7 @@ def run(
     if detection.extension_mismatch:
         message = f"파일 이름 {filename}의 확장자와 달리 서명은 {detection.format} 형식이라 서명을 따른다"
         warnings = (WarningRecord(WarningCode.EXTENSION_MISMATCH, message),)
-    return EngineRun(engine, data, options, limits, detection, warnings)
+    return EngineRun(engine, data, options, limits, detection, warnings, finish, deliver_canonical)
 
 
 def _image_extra_installed() -> bool:
@@ -102,13 +110,16 @@ def _register_installed_engines() -> None:
         REGISTRY.register(MdEngine())
     try:
         from docengine.engines.hwp import HwpEngine
+
+        # hwpx 읽기 코드는 hwp 패키지의 문단 글 규칙을 쓰므로 같은 [hwp] 설치 묶음이 있어야 import된다.
+        from docengine.engines.hwpx import HwpxEngine
     except ModuleNotFoundError as error:
         if error.name != "rea_hwp":
             raise
-        # [hwp] 설치 묶음이 없으면 hwp5는 MISSING_COMPONENT로 남는다(REQ-ENG-001).
+        # [hwp] 설치 묶음이 없으면 hwp5·hwpx는 MISSING_COMPONENT로 남는다(REQ-ENG-001).
     else:
         REGISTRY.register(HwpEngine())
-    # HwpxEngine은 작은 파일로 메모리를 3GiB 가까이 쓰는 길이 남아 등록하지 않는다(hwpx는 MISSING_COMPONENT). docs/mission/review-fixes.md D3.
+        REGISTRY.register(HwpxEngine())
     if _image_extra_installed():
         # [image] 설치 묶음이 없으면 image는 MISSING_COMPONENT로 남는다(REQ-ENG-001).
         from docengine.engines.image import ImageEngine

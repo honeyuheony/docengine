@@ -8,6 +8,7 @@ import os
 import sys
 from collections import Counter
 from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -64,71 +65,103 @@ BENCH_ENGINES = ("docengine", "rea-hwp")
 
 
 def _write(text: str, out: Path | None) -> None:
+    _write_bytes(text.encode("utf-8"), out)
+
+
+def _write_bytes(content: bytes, out: Path | None) -> None:
     if out is None:
-        sys.stdout.write(text if text.endswith("\n") else text + "\n")
+        sys.stdout.flush()
+        sys.stdout.buffer.write(content if content.endswith(b"\n") else content + b"\n")
+        sys.stdout.buffer.flush()
     else:
-        out.write_text(text, encoding="utf-8")
+        out.write_bytes(content)
 
 
-def _document(path: Path, password: str | None, images: dict[str, tuple[bytes, str]]) -> Any:
+def _converted(path: Path, password: str | None, finish: Callable[..., Any]) -> Any:
+    """문서를 엔진 프로세스에서 읽고 같은 프로세스·메모리 상한 아래에서 finish(정본, 그림 표)로 출력까지 만든다."""
+    from docengine.engines import EngineOptions, run
+
+    stream = run(path.read_bytes(), path.name, EngineOptions(password=password), finish=finish, deliver_canonical=False)
+    return stream.finished()
+
+
+def _json_bytes(canonical: Any, images: Any) -> bytes:
     from docengine import api
 
-    return api.load(path) if path.suffix == ".json" else api.parse(path, password=password, images=images)
+    return api.to_json(canonical).encode("utf-8")
+
+
+def _markdown_bytes(options: dict[str, Any], canonical: Any, images: Any) -> bytes:
+    from docengine import api
+
+    return api.to_markdown(canonical, **options).encode("utf-8")
+
+
+def _chunks_bytes(options: dict[str, Any], canonical: Any, images: Any) -> bytes:
+    from docengine import api
+
+    return json.dumps(api.chunk(canonical, **options), ensure_ascii=False).encode("utf-8")
+
+
+def _page_bytes(page: int, page_format: str, canonical: Any, images: Any) -> bytes:
+    from docengine import api
+
+    return api.render_page(canonical, page, page_format, images).encode("utf-8")
+
+
+def _package_files(include_canonical: bool, key: bytes | None, canonical: Any, images: Any) -> list[tuple[str, bytes]]:
+    from docengine import api
+    from docengine.package import encrypt_package
+
+    files = api.build_package(canonical, images, include_canonical=include_canonical)
+    return encrypt_package(files, key) if key else files
 
 
 def _parse(args: argparse.Namespace) -> int:
-    from docengine import api
-
-    _write(api.to_json(api.parse(args.file, password=args.password)), args.out)
+    _write_bytes(_converted(args.file, args.password, _json_bytes), args.out)
     return 0
 
 
 def _md(args: argparse.Namespace) -> int:
-    from docengine import api
-
-    canonical = api.parse(args.file, password=args.password)
     if args.command == "md":
-        _write(
-            api.to_markdown(
-                canonical,
-                furniture=args.furniture,
-                anchors=args.anchors,
-                comments=args.comments,
-                table_style=args.table_style,
-                forms=args.forms,
-            ),
-            None,
-        )
+        options = {
+            "furniture": args.furniture,
+            "anchors": args.anchors,
+            "comments": args.comments,
+            "table_style": args.table_style,
+            "forms": args.forms,
+        }
+        _write_bytes(_converted(args.file, args.password, partial(_markdown_bytes, options)), None)
     else:
-        chunks = api.chunk(
-            canonical,
-            ceiling=args.ceiling,
-            context_header=not args.no_context_header,
-            table_format=args.table_format,
-            source_name=args.file.name,
-        )
-        _write(json.dumps(chunks, ensure_ascii=False), None)
+        options = {
+            "ceiling": args.ceiling,
+            "context_header": not args.no_context_header,
+            "table_format": args.table_format,
+            "source_name": args.file.name,
+        }
+        _write_bytes(_converted(args.file, args.password, partial(_chunks_bytes, options)), None)
     return 0
 
 
 def _render(args: argparse.Namespace) -> int:
-    from docengine import api
+    render = partial(_page_bytes, args.page, args.format)
+    if args.input.suffix == ".json":
+        from docengine import api
+        from docengine.engines import CappedCall
 
-    images: dict[str, tuple[bytes, str]] = {}
-    canonical = _document(args.input, args.password, images)
-    _write(api.render_page(canonical, args.page, args.format, images), args.out)
+        canonical = api.load(args.input)
+        content = CappedCall(render, (canonical, {}), canonical.metadata.format).result()
+    else:
+        content = _converted(args.input, args.password, render)
+    _write_bytes(content, args.out)
     return 0
 
 
 def _package(args: argparse.Namespace) -> int:
-    from docengine import api
-    from docengine.package import encrypt_package, write_tar
+    from docengine.package import write_tar
 
-    images: dict[str, tuple[bytes, str]] = {}
-    canonical = api.parse(args.file, password=args.password, images=images)
-    files = api.build_package(canonical, images, include_canonical=not args.no_canonical)
-    if args.key:
-        files = encrypt_package(files, bytes.fromhex(args.key))
+    key = bytes.fromhex(args.key) if args.key else None
+    files = _converted(args.file, args.password, partial(_package_files, not args.no_canonical, key))
     with args.out.open("wb") as stream:
         write_tar(files, stream)
     return 0

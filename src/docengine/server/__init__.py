@@ -19,6 +19,7 @@ from collections import Counter
 from collections.abc import AsyncGenerator, Callable, Iterator
 from concurrent.futures import Future
 from dataclasses import dataclass
+from functools import partial
 from importlib.metadata import version
 from itertools import chain
 from typing import Any, TypeVar
@@ -33,11 +34,11 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
-from docengine.engines import REGISTRY, EngineOptions, EngineRun, detect, run
+from docengine.engines import REGISTRY, CappedCall, EngineOptions, EngineRun, detect, run
 from docengine.errors import ERROR_CODES, ErrorCode, ParseError
 from docengine.link import find_text, hit_test, locate, locate_cell
 from docengine.model import SCHEMA_VERSION, Canonical, Page, from_json, page_from_json, to_json
-from docengine.package import file_sealer, read_package, stream_files, stream_head
+from docengine.package import file_sealer, read_package, stream_files, stream_head, tail_files
 from docengine.understand.chunks import chunk
 from docengine.understand.markdown import to_markdown
 from docengine.view.flow import flow_html, grid_html
@@ -254,6 +255,8 @@ class _RequestWork:
         self._admitted = False
         self._active = False
         self._engine: EngineRun | None = None
+        self._call: CappedCall | None = None
+        self._output: tuple[Callable[..., Any], tuple[Any, ...]] = (_no_output, ())
         self._pages: Iterator[Page] = iter(())
 
     @property
@@ -269,6 +272,9 @@ class _RequestWork:
         self._stopping.set()
         if self._engine is not None:
             self._engine.kill()
+        # 출력 프로세스는 처리기 스레드가 바꿔 끼우므로 한 번 읽은 값으로 끝낸다.
+        if (call := self._call) is not None:
+            call.kill()
 
     def raise_if_stopped(self) -> None:
         if self._stop_reason is not None:
@@ -283,17 +289,26 @@ class _RequestWork:
             self._admitted = False
             self._gate.dismiss()
 
+    def plan_output(self, task: Callable[..., Any], *arguments: Any) -> None:
+        """정본에서 응답 출력을 만들 task(정본, *arguments)를 정한다. start 전에 부른다."""
+        self._output = (task, arguments)
+
     def start(self, data: bytes, filename: str, password: str | None) -> Page | None:
         """자리를 기다려 엔진을 띄우고 첫 쪽을 돌려준다. 쪽이 없는 정본이면 끝까지 기다린 뒤 None을 돌려준다."""
         self._active = self._gate.enter(self._stopping)
         self.raise_if_stopped()
-        self._engine = run(data, filename, EngineOptions(password=password))
+        finish = partial(_output_of, *self._output)
+        self._engine = run(data, filename, EngineOptions(password=password), finish=finish)
         self._pages = iter(self._engine)
         self.raise_if_stopped()
         return next(self.guarded(self._pages), None)
 
     def remaining_pages(self) -> Iterator[Page]:
         return self._pages
+
+    @property
+    def failed_in_output_stage(self) -> bool:
+        return isinstance(self._engine, EngineRun) and self._engine.in_output_stage
 
     def result(self) -> Converted:
         assert self._engine is not None
@@ -302,6 +317,22 @@ class _RequestWork:
         except ParseError:
             self.raise_if_stopped()
             raise
+
+    def produce(self, canonical: Canonical) -> Any:
+        """이 요청이 띄운 엔진 프로세스가 만든 출력을 받는다. 보관·공유 결과면 상한을 건 별도 프로세스에서 만든다."""
+        if isinstance(self._engine, EngineRun):
+            return self._engine.finished()
+        task, arguments = self._output
+        self._call = CappedCall(task, (canonical, *arguments), canonical.metadata.format)
+        try:
+            self.raise_if_stopped()
+            return self._call.result()
+        except ParseError:
+            self.raise_if_stopped()
+            raise
+        finally:
+            self._call.close()
+            self._call = None
 
     def guarded(self, entries: Iterator[T]) -> Iterator[T]:
         try:
@@ -336,12 +367,20 @@ def _tar_entry(name: str, content: bytes) -> bytes:
     return info.tobuf(format=tarfile.USTAR_FORMAT) + content + padding
 
 
-def _outputs_response(canonical: Canonical, outputs: set[str], filename: str) -> Response:
-    """출력 하나는 그 형식 그대로, 여럿은 출력 이름을 키로 둔 JSON으로 돌려준다."""
+def _no_output(canonical: Canonical) -> None:
+    return None
+
+
+def _output_of(task: Callable[..., Any], arguments: tuple[Any, ...], canonical: Canonical, images: Any) -> Any:
+    return task(canonical, *arguments)
+
+
+def _outputs_body(canonical: Canonical, outputs: set[str], filename: str) -> tuple[bytes, str]:
+    """(응답 본문, media type). 출력 하나는 그 형식 그대로, 여럿은 출력 이름을 키로 둔 JSON이다."""
     if outputs == {"canonical"}:
-        return Response(to_json(canonical), media_type="application/json")
+        return to_json(canonical).encode("utf-8"), "application/json"
     if outputs == {"markdown"}:
-        return Response(to_markdown(canonical), media_type="text/markdown; charset=utf-8")
+        return to_markdown(canonical).encode("utf-8"), "text/markdown; charset=utf-8"
     found: dict[str, Any] = {}
     if "canonical" in outputs:
         found["canonical"] = json.loads(to_json(canonical))
@@ -349,7 +388,7 @@ def _outputs_response(canonical: Canonical, outputs: set[str], filename: str) ->
         found["markdown"] = to_markdown(canonical)
     if "chunks" in outputs:
         found["chunks"] = chunk(canonical, source_name=filename)
-    return JSONResponse(found["chunks"] if outputs == {"chunks"} else found)
+    return bytes(JSONResponse(found["chunks"] if outputs == {"chunks"} else found).body), "application/json"
 
 
 def _tar_chunks(
@@ -565,11 +604,16 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
 
             ready, flight = await retained_or_shared(cache_key, work)
             first_page = None
+            if "package" in outputs:
+                work.plan_output(tail_files)
+            else:
+                work.plan_output(_outputs_body, outputs, filename)
             if ready is None:
                 first_page = await run_in_threadpool(work.start, data, filename, password)
             if "package" not in outputs:
                 canonical = await run_in_threadpool(conclude_conversion)
-                return await run_in_threadpool(_outputs_response, canonical, outputs, filename)
+                body, media_type = await run_in_threadpool(work.produce, canonical)
+                return Response(body, media_type=media_type)
             if ready is None:
                 pages: Iterator[Page] = chain(() if first_page is None else (first_page,), work.remaining_pages())
                 images = work.images
@@ -578,7 +622,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 first_page = next(iter(ready[0].pages or ()), None)
                 images = ready[1]
             head = stream_head(detect(data, filename).format, hashlib.sha256(data).hexdigest(), first_page)
-            files = work.guarded(stream_files(head, pages, images, conclude_conversion))
+            files = work.guarded(stream_files(head, pages, images, conclude_conversion, work.produce))
             handed_off = True
             return _PackageResponse(_tar_chunks(files, seal, count_failure), send_deadline, end_request)
         except _ClientGone:
@@ -591,7 +635,8 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         except ParseError as error:
             metrics.failures += 1
             if flight is not None:
-                shared.settle(cache_key, flight, error=error)
+                # 출력 단계의 실패는 이 요청의 outputs 탓이다. 기다리던 요청은 그 오류 대신 스스로 다시 변환한다(중복 변환 한 번).
+                shared.settle(cache_key, flight, error=_ConversionAbandoned() if work.failed_in_output_stage else error)
             return _error(error, config.retry_after_seconds if error.code is ErrorCode.BUSY else None)
         finally:
             if not handed_off:

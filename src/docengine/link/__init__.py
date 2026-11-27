@@ -30,7 +30,7 @@ ASCENT, DESCENT = 0.8, 0.2
 class _LatestIndex[T]:
     """정본 객체 하나의 색인을 재사용한다. 정본·요소가 frozen이라 같은 객체면 색인도 같다."""
 
-    # 값 비교·해시는 문서 전체를 돌아 느려 객체 동일성으로 찾는다. 약한 참조라 정본 수명을 늘리지 않는다.
+    # 값 비교·해시는 문서 전체를 돌아 느려 객체 동일성으로 찾는다. 약한 참조라 정본 수명을 늘리지 않고, 정본이 죽으면 색인도 버린다.
     # 한계: 정본을 번갈아 조회하면 매번 다시 만든다. 그런 호출이 생기면 키를 여럿 두는 표로 바꾼다.
 
     def __init__(self, build: Callable[[Canonical], T]) -> None:
@@ -43,8 +43,14 @@ class _LatestIndex[T]:
             return latest[1]
         index = self._build(canonical)
         # 튜플을 한 번에 바꾸므로 동시 호출이 색인을 섞지 않는다.
-        self._latest = (weakref.ref(canonical), index)
+        self._latest = (weakref.ref(canonical, self._forget), index)
         return index
+
+    def _forget(self, dead: weakref.ref[Canonical]) -> None:
+        latest = self._latest
+        # 확인과 비우기 사이에 다른 스레드가 새 색인을 넣으면 그 색인이 지워질 수 있다. 다음 호출이 다시 만들 뿐이다.
+        if latest is not None and latest[0] is dead:
+            self._latest = None
 
 
 def _build_elements(canonical: Canonical) -> dict[str, Element]:

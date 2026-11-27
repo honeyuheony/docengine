@@ -186,7 +186,9 @@ def _path_items(obj: Any, matrix: Matrix) -> list[DrawItem]:
     return [VectorPath(DECORATION, _d(commands), outline, fill)]
 
 
-def _image_item(obj: Any, matrix: Matrix, page: Any, raster: PageRaster, objects: PageObjects) -> list[DrawItem]:
+def _image_item(
+    obj: Any, matrix: Matrix, page: Any, document: Any, raster: PageRaster, objects: PageObjects
+) -> list[DrawItem]:
     corners = [matrix.apply(x, y) for x, y in ((0, 0), (1, 0), (0, 1), (1, 1))]
     xs, ys = [c[0] for c in corners], [c[1] for c in corners]
     box = (min(xs), min(ys), max(xs), max(ys))
@@ -194,7 +196,7 @@ def _image_item(obj: Any, matrix: Matrix, page: Any, raster: PageRaster, objects
         return []
     upright = abs(matrix.b) < _AXIS_EPSILON and abs(matrix.c) < _AXIS_EPSILON and matrix.a > 0 and matrix.d < 0
     # 정본 그림은 축과 나란한 상자뿐이라 돌리거나 뒤집은 그림은 그려진 모습을 잘라 넣는다.
-    found = image_bytes(obj, page) if upright else None
+    found = image_bytes(obj, page, document) if upright else None
     return _store(objects, raster, box, found, "그림")
 
 
@@ -283,7 +285,13 @@ def _children(container: Any) -> Iterator[Any]:
 
 
 def _walk(
-    objs: Iterator[Any], container: Matrix, page: Any, raster: PageRaster, objects: PageObjects, depth: int
+    objs: Iterator[Any],
+    container: Matrix,
+    page: Any,
+    document: Any,
+    raster: PageRaster,
+    objects: PageObjects,
+    depth: int,
 ) -> None:
     for obj in objs:
         objects.count += 1
@@ -293,13 +301,13 @@ def _walk(
             if depth >= _MAX_FORM_DEPTH:
                 objects.dropped.append(("폼", f"폼 깊이가 {_MAX_FORM_DEPTH}을 넘었다"))
                 continue
-            _walk(_children(obj), object_matrix(obj).then(container), page, raster, objects, depth + 1)
+            _walk(_children(obj), object_matrix(obj).then(container), page, document, raster, objects, depth + 1)
             continue
         items: list[DrawItem]
         if kind == pdfium.FPDF_PAGEOBJ_PATH:
             items = _path_items(obj, object_matrix(obj).then(container))
         elif kind == pdfium.FPDF_PAGEOBJ_IMAGE:
-            items = _image_item(obj, object_matrix(obj).then(container), page, raster, objects)
+            items = _image_item(obj, object_matrix(obj).then(container), page, document, raster, objects)
         elif kind == pdfium.FPDF_PAGEOBJ_SHADING:
             items = _shading_item(obj, container, raster, objects)
         else:
@@ -307,8 +315,8 @@ def _walk(
         objects.items.extend(_clipped(items, _clip_paths(obj, container)) if items else ())
 
 
-def page_objects(page: Any, matrix: Matrix, raster: PageRaster) -> PageObjects:
+def page_objects(page: Any, document: Any, matrix: Matrix, raster: PageRaster) -> PageObjects:
     objects = PageObjects()
     roots = (pdfium.FPDFPage_GetObject(page, index) for index in range(pdfium.FPDFPage_CountObjects(page)))
-    _walk(roots, matrix, page, raster, objects, 0)
+    _walk(roots, matrix, page, document, raster, objects, 0)
     return objects

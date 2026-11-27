@@ -1,14 +1,16 @@
-"""회사 리뷰 D3·D16: hwpx 엔진은 등록하지 않아 api.parse가 MISSING_COMPONENT로 끝난다.
-등록하지 않은 HwpxEngine은 시험 전용 등록부로 읽어 문서 모델과 풀린 크기·기록 수 상한을 지킨다."""
+"""회사 리뷰 D3·D16: hwpx 엔진은 기본 등록부에 있고, 폭탄은 변환 프로세스 메모리 상한이 LIMIT_EXCEEDED로 끝낸다.
+엔진 단위 시험은 시험 전용 등록부로 읽어 문서 모델과 풀린 크기·기록 수 상한을 지킨다."""
 
 import io
 import json
 import subprocess
 import sys
 import zipfile
+from pathlib import Path
 
 import pytest
 from external_inputs import corpus_root
+from memory_bombs import hwpx_long_section_number, limit_outer_address_space
 
 from docengine import api
 from docengine.engines import REGISTRY, EngineOptions, EngineRegistry, Limits, run
@@ -20,6 +22,8 @@ from docengine.model import Canonical, FormatCode, Kind, iter_all_elements
 HS = "http://www.hancom.co.kr/hwpml/2011/section"
 HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 PAIR_DIR = "_clones/hwpjs/legacy/rust/crates/hwp-core/tests/fixtures"
+
+
 SECTION = (
     f'<hs:sec xmlns:hs="{HS}" xmlns:hp="{HP}"><hp:p><hp:run><hp:t>머리 문단</hp:t>'
     '<hp:tbl rowCnt="2" colCnt="2"><hp:tr>'
@@ -47,11 +51,19 @@ def read_unregistered(data: bytes, options: EngineOptions | None = None) -> Cano
     return run(data, "a.hwpx", options, registry).result()
 
 
-def test_d3_hwpx_is_not_registered_so_parse_is_missing_component() -> None:
-    assert FormatCode.HWPX in REGISTRY.missing_formats()
-    with pytest.raises(ParseError) as info:
-        api.parse(hwpx_bytes(SECTION), "a.hwpx")
-    assert info.value.code is ErrorCode.MISSING_COMPONENT
+def test_d3_hwpx_is_registered_so_parse_reads_it(tmp_path: Path) -> None:
+    assert FormatCode.HWPX in REGISTRY.registered_formats()
+    canonical = api.parse(hwpx_bytes(SECTION), "a.hwpx")
+    assert canonical.metadata.format is FormatCode.HWPX
+    assert next(e.text for e in iter_all_elements(canonical.document) if e.text) == "머리 문단"
+    bomb = tmp_path / "bomb.hwpx"
+    bomb.write_bytes(hwpx_long_section_number())
+    done = subprocess.run(
+        [sys.executable, "-m", "docengine.cli", "parse", str(bomb), "-o", str(tmp_path / "bomb.json")],
+        check=False, capture_output=True, text=True, timeout=600, preexec_fn=limit_outer_address_space,
+    )  # fmt: skip
+    assert done.returncode == 3
+    assert json.loads(done.stderr.strip().splitlines()[-1])["code"] == "LIMIT_EXCEEDED"
 
 
 def test_d3_unregistered_engine_returns_flow_document_model_with_no_page_warning() -> None:

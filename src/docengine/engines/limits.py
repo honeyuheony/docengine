@@ -1,5 +1,6 @@
-"""형식별 풀린 크기·기록 수·쪽 수·처리 시간 상한과, 넘으면 LIMIT_EXCEEDED를 올리는 감시기(REQ-ENG-004)."""
+"""형식별 풀린 크기·기록 수·쪽 수·처리 시간·변환 프로세스 메모리 상한과, 넘으면 LIMIT_EXCEEDED를 올리는 감시기(REQ-ENG-004)."""
 
+import os
 import time
 import zipfile
 from collections.abc import Callable, Mapping
@@ -55,7 +56,7 @@ _ODS = replace(_DEFAULT, max_records=1_400_000)
 #: 실제 hwpx 616건(hwpjs 시험 자료, rhwp 표본)의 최대 기록 수는 247,196이다. 측정 기록은 docs/mission/review-fixes.md에 있다.
 #: 실제 hwpx 617건의 풀린 XML 바이트(구역·머리말 XML의 합)는 중앙값 106,070, 최댓값 11,495,279라 바이트 상한은 최댓값의 약 4.4배다.
 #: 두 상한은 요소 id에 복사되는 긴 구역 번호·칸 주소와 표의 rowCnt·colCnt를 세지 않아, 상한 아래에서 메모리를 3GiB 가까이 쓰는
-#: 입력이 있다(측정함, 2026-11-13: 12KB 파일 호출자 2,909MiB). 그래서 HwpxEngine은 등록하지 않았고 이 상한은 그 읽기 코드에만 걸린다.
+#: 입력이 있다(측정함, 2026-11-13: 12KB 파일 호출자 2,909MiB). 그런 입력은 아래 변환 프로세스 메모리 상한이 LIMIT_EXCEEDED로 끝낸다.
 _HWPX = replace(_DEFAULT, max_expanded_bytes=48 << 20, max_records=4_900_000)
 
 _OWN_LIMITS = {
@@ -66,6 +67,50 @@ _OWN_LIMITS = {
 DEFAULT_LIMITS: Mapping[FormatCode, Limits] = MappingProxyType(
     _OWN_LIMITS | {fmt: _DEFAULT for fmt in FormatCode if fmt not in _OWN_LIMITS}
 )
+
+
+def limits_for(fmt: FormatCode | None) -> Limits:
+    return DEFAULT_LIMITS[fmt] if fmt is not None else _DEFAULT
+
+
+#: 엔진 프로세스와 출력 생성 프로세스 하나의 주소 공간(RLIMIT_AS) 상한을 형식과 상관없이 바꾸는 환경 변수(MiB 단위 양의 정수).
+MEMORY_LIMIT_ENV = "DOCENGINE_MEMORY_LIMIT_MIB"
+_MIB = 1 << 20
+#: 기본값은 TH-61(문서 하나 RSS 2GiB)이다. 주소 공간이 RSS보다 커서 이 값 아래면 RSS도 2GiB 아래다.
+#: 측정함(2026-11-27, 이 기계): 정상 큰 pdf의 엔진 프로세스 VmPeak는 ODL 최대 파일 660MiB, A2 600dpi 스캔 한 쪽(OCR 켬) 1,053MiB다.
+#: LibreOffice를 부르는 형식은 docker 클라이언트(Go)도 이 상한을 물려받는다. docker run은 ulimit -v 1,900,000KiB(1,855MiB)에서 3번 중 1번, 2,097,152KiB(2,048MiB)에서 10번 모두 됐다.
+#: 컨테이너 안 soffice는 이 상한을 받지 않으므로 LibreOffice 명령 틀의 {memory_mib}로 같은 값을 docker --memory에 넘긴다(render.backends).
+#: 측정함(2026-11-27): 그 틀에서 컨테이너 memory.peak는 govuk__UKGT_1.27.docx(1,867쪽) 1,239MiB, docx 폭탄 3,575MiB(상한 3,584MiB)였다.
+_MEMORY_MIB_DEFAULT = 2048
+#: 측정함(2026-11-27): hwp5 big_file(16,384쪽)의 엔진 프로세스 VmPeak 4,174MiB(정본 JSON·뷰 패키지까지 만든 값)의 약 1.5배다.
+_HWP5_MEMORY_MIB = 6144
+#: 측정함(2026-11-27): govuk__UKGT_1.27.docx(1,867쪽)의 엔진 프로세스 VmPeak는 정본 JSON까지 2,592MiB, 뷰 패키지까지 3,090MiB다.
+#: 여유가 16%뿐이다. 1,050바이트 docx 폭탄(칸 없는 행 1,200개 × gridAfter=1000)은 정본 JSON까지 4,078MiB라 이 값에서 끝난다.
+_DOCX_MEMORY_MIB = 3584
+#: 측정함(2026-11-27, 12코어, OCR 켬, parse·package 중 큰 값): 그림 엔진 VmPeak(VmHWM)는 A3 600dpi png 1,438(1,152)MiB, A2 600dpi png 2,276(1,900)MiB,
+#: 화소 상한(image.decode.MAX_PIXELS)에 닿는 10000×15000 png 2,297(2,001)MiB다. 값은 그 최댓값의 1.34배다.
+#: OpenBLAS를 12스레드로 정하면 A2 png가 2,626MiB다(엔진 프로세스 기본은 1스레드). OCR 모델이 없으면 그림은 MISSING_COMPONENT로 끝나고 엔진 VmPeak는 251MiB 이하다.
+_IMAGE_MEMORY_MIB = 3072
+_MEMORY_MIB: Mapping[FormatCode, int] = MappingProxyType(
+    {FormatCode.HWP5: _HWP5_MEMORY_MIB, FormatCode.DOCX: _DOCX_MEMORY_MIB, FormatCode.IMAGE: _IMAGE_MEMORY_MIB}
+)
+
+
+def memory_limit_bytes(fmt: FormatCode | None) -> int:
+    """형식의 변환 프로세스 주소 공간 상한. MEMORY_LIMIT_ENV가 있으면 그 값을 모든 형식에 쓴다."""
+    configured = os.environ.get(MEMORY_LIMIT_ENV, "").strip()
+    if not configured:
+        return (_MEMORY_MIB.get(fmt, _MEMORY_MIB_DEFAULT) if fmt is not None else _MEMORY_MIB_DEFAULT) * _MIB
+    if not configured.isdecimal() or int(configured) <= 0:
+        raise ValueError(f"{MEMORY_LIMIT_ENV}는 MiB 단위 양의 정수여야 한다: {configured!r}")
+    return int(configured) * _MIB
+
+
+def limit_exceeded_by_memory(limit_bytes: int) -> ParseError:
+    return ParseError(
+        ErrorCode.LIMIT_EXCEEDED,
+        f"변환 프로세스 메모리가 상한 {limit_bytes // _MIB}MiB를 넘었다. 믿을 수 있는 문서면 {MEMORY_LIMIT_ENV}로 상한을 올린다",
+    )
 
 
 #: 표 격자 기준(docengine.model.grid). 파일에 적힌 행·열 수와 병합 크기를 믿지 않고, 격자 자리 수를 실제 칸 수와 비교한다.

@@ -237,7 +237,8 @@ class TreeBuilder:
     def _text_runs(self, paragraph: Paragraph, text_length: int) -> tuple[TextRun, ...]:
         """글자 모양 구간을 문단 글 번호로 옮긴 서식 구간. 글자별 길이 합이 문단 글과 다르면 비운다."""
         styles = self.document.styles
-        runs: list[TextRun] = []
+        #: (서식, 시작, 끝). 같은 서식이 이어지면 끝만 늘리고, TextRun은 마지막에 한 번 만든다.
+        spans: list[tuple[TextRun, int, int]] = []
         position = 0
         for wchar, item in paragraph.items:
             if isinstance(item, str):
@@ -250,12 +251,14 @@ class TreeBuilder:
             style = self._run_style(shape_id) if 0 <= shape_id < len(styles.char_shapes) else None
             if style is None:
                 return ()
-            if runs and _same_style(runs[-1], style):
-                runs[-1] = dataclasses.replace(runs[-1], end=position + width)
+            if spans and spans[-1][0] == style:
+                spans[-1] = (spans[-1][0], spans[-1][1], position + width)
             else:
-                runs.append(dataclasses.replace(style, start=position, end=position + width))
+                spans.append((style, position, position + width))
             position += width
-        return tuple(runs) if position == text_length else ()
+        if position != text_length:
+            return ()
+        return tuple(dataclasses.replace(style, start=start, end=end) for style, start, end in spans)
 
     def _run_style(self, shape_id: int) -> TextRun:
         cached = self.run_styles.get(shape_id)
@@ -592,10 +595,6 @@ def _repeats(text: str, extra: str) -> bool:
     letters = "".join(text.split())
     added = "".join(extra.split())
     return bool(letters) and bool(added) and added in letters * (len(added) // len(letters) + 2)
-
-
-def _same_style(left: TextRun, right: TextRun) -> bool:
-    return dataclasses.replace(left, start=0, end=0) == right
 
 
 def _same_letter(paragraph_char: str, line_char: str) -> bool:

@@ -1,4 +1,4 @@
-"""REQ-ENG-024의 규칙 부분과 REQ-MOD-008: 쪽에 그린 선에서 표를 복원한다. 표 구조 모델과 선 없는 표는 다루지 않는다."""
+"""REQ-ENG-024의 규칙 부분과 REQ-MOD-008: 쪽에 그린 선과 글줄 배치에서 표를 복원한다. 표 구조 모델은 다루지 않는다."""
 
 import itertools
 
@@ -9,6 +9,7 @@ pymupdf = pytest.importorskip("pymupdf")
 
 from docengine import api
 from docengine.engines.pdf import convert
+from docengine.engines.pdf.tables import TextLine, find_text_grids
 from docengine.model import (
     Canonical,
     Element,
@@ -570,3 +571,292 @@ def test_req_eng_024_sentence_above_a_single_command_line_between_rules_is_not_a
     for col, text in enumerate(rows[1]):
         page.insert_text((80 + col * 100, 136), text, fontsize=10, fontname="helv")
     assert tables_of(convert(document.tobytes()).canonical) == []
+
+
+_BORDERLESS_BODY = [["1", "8 ml", "6 ml", "0 ml"], ["2", "12 ml", "0 ml", "2 ml"], ["3", "6 ml", "6 ml", "2 ml"]]
+_BORDERLESS_LABELS = ["Sample number", "Water amount", "Glucose solution", "Yeast"]
+
+
+def _label_columns(labels: list[str]) -> list[float]:
+    """머리글을 빈칸 하나씩 띄워 한 글줄로 이었을 때 머리글마다의 왼쪽 끝."""
+    space = pymupdf.get_text_length(" ", fontname="hebo", fontsize=10)
+    lefts = [80.0]
+    for label in labels[:-1]:
+        lefts.append(lefts[-1] + pymupdf.get_text_length(label, fontname="hebo", fontsize=10) + space)
+    return lefts
+
+
+def _borderless_page(
+    header: str | None, body: list[list[str]], header_font: str = "hebo", body_columns: list[float] | None = None
+) -> list[Element]:
+    """머리 행은 한 글줄로 쓰고, 아래 행의 칸 글은 머리글 왼쪽 끝에 맞춘다."""
+    columns = body_columns or _label_columns(_BORDERLESS_LABELS)
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((80, 60), "Words before the table", fontsize=10, fontname="helv")
+    if header is not None:
+        page.insert_text((80, 100), header, fontsize=10, fontname=header_font)
+    for index, row in enumerate(body):
+        for col, text in enumerate(row):
+            page.insert_text((columns[col], 116 + index * 16), text, fontsize=10, fontname="helv")
+    page.insert_text((80, 200), "Words after the table", fontsize=10, fontname="helv")
+    return tables_of(convert(document.tobytes()).canonical)
+
+
+def _cell_texts(table: Element) -> dict[tuple[int, int], str]:
+    return {(cell.cell.row, cell.cell.col): text_of(cell) for cell in table.children if cell.cell}
+
+
+_BORDERLESS_HEADER = " ".join(_BORDERLESS_LABELS)
+
+
+def test_req_eng_024_bold_header_over_aligned_rows_without_lines_becomes_a_table() -> None:
+    [table] = _borderless_page(_BORDERLESS_HEADER, _BORDERLESS_BODY)
+
+    assert table.table is not None
+    assert (table.table.rows, table.table.cols) == (4, 4)
+    cells = _cell_texts(table)
+    assert [cells[(0, col)] for col in range(4)] == _BORDERLESS_LABELS
+    assert [cells[(2, col)] for col in range(4)] == ["2", "12 ml", "0 ml", "2 ml"]
+    assert all(cell.cell.borders.top.style == "none" for cell in table.children if cell.cell)
+
+
+def test_req_eng_024_aligned_rows_without_a_bold_header_make_no_table() -> None:
+    assert _borderless_page(_BORDERLESS_HEADER, _BORDERLESS_BODY, header_font="helv") == []
+
+
+def test_req_eng_024_bold_line_over_two_column_rows_makes_no_table() -> None:
+    assert _borderless_page(_BORDERLESS_HEADER, [row[:2] for row in _BORDERLESS_BODY]) == []
+
+
+def test_req_eng_024_bold_header_over_a_single_aligned_row_makes_no_table() -> None:
+    assert _borderless_page(_BORDERLESS_HEADER, _BORDERLESS_BODY[:1]) == []
+
+
+def test_req_eng_024_bold_title_crossing_the_column_gaps_makes_no_table() -> None:
+    title = "A bold title line that runs straight across all of the columns"
+    assert _borderless_page(title, _BORDERLESS_BODY, body_columns=[80.0, 200.0, 280.0, 400.0]) == []
+
+
+def _grid_with_two_values_in_last_column(right_values: list[str | None], left_text: str = "12.5") -> list[Element]:
+    """3×3 격자의 마지막 열에 값 둘을 넓은 틈을 두고 나란히 쓴다. None인 행은 오른쪽 값을 비운다."""
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    draw_grid(page)
+    for row, right in enumerate(right_values):
+        for col in range(2):
+            page.insert_text((COLUMNS[col] + 5, ROWS[row] + 20), f"cell{row}{col}", fontsize=10, fontname="helv")
+        page.insert_text((COLUMNS[2] + 5, ROWS[row] + 20), left_text, fontsize=10, fontname="helv")
+        if right is not None:
+            page.insert_text((COLUMNS[2] + 60, ROWS[row] + 20), right, fontsize=10, fontname="helv")
+    return tables_of(convert(document.tobytes()).canonical)
+
+
+def test_req_eng_024_two_value_columns_in_one_drawn_column_split_at_the_blank_between_them() -> None:
+    [table] = _grid_with_two_values_in_last_column(["7.25", "8.5", "9.75"])
+
+    assert table.table is not None
+    assert (table.table.rows, table.table.cols) == (3, 4)
+    cells = {(cell.cell.row, cell.cell.col): cell for cell in table.children if cell.cell}
+    assert text_of(cells[(1, 2)]) == "12.5"
+    assert text_of(cells[(1, 3)]) == "8.5"
+    assert cells[(1, 2)].cell.borders.right.style == "none"
+    assert cells[(1, 3)].cell.borders.right.style == "solid"
+
+
+def test_req_eng_024_blank_with_text_on_one_side_in_a_single_row_does_not_split_the_column() -> None:
+    [table] = _grid_with_two_values_in_last_column(["7.25", None, None])
+    assert table.table is not None
+    assert table.table.cols == 3
+
+
+def test_req_eng_024_words_with_ordinary_spaces_do_not_split_the_column() -> None:
+    [table] = _grid_with_two_values_in_last_column([None, None, None], left_text="Total of all units")
+    assert table.table is not None
+    assert table.table.cols == 3
+
+
+_BLANK_FORM_ROWS = [["Added cation", "Settling rate"], ["K+"], ["Na+"], ["Ca2+"], ["Check"]]
+
+
+def test_req_eng_024_blank_form_with_only_the_first_column_filled_between_two_rules_is_found() -> None:
+    [table] = _ruled_page((100, 70, 520), (190, 70, 520), rows=_BLANK_FORM_ROWS, first_y=115)
+
+    assert table.table is not None
+    assert (table.table.rows, table.table.cols) == (5, 2)
+    cells = {(cell.cell.row, cell.cell.col): text_of(cell) for cell in table.children if cell.cell}
+    assert cells[(0, 1)] == "Settling rate"
+    assert cells[(4, 0)] == "Check"
+    assert cells[(4, 1)] == ""
+
+
+def test_req_eng_024_two_column_line_over_a_single_first_column_line_is_not_a_blank_form() -> None:
+    assert _ruled_page((100, 70, 520), (150, 70, 520), rows=_BLANK_FORM_ROWS[:2], first_y=115) == []
+
+
+def test_req_eng_024_label_over_prose_lines_between_two_rules_is_not_a_blank_form() -> None:
+    rows = [["Note", "Details"], ["A sentence of plain prose fills this line across the page width"]] * 2
+    assert _ruled_page((100, 70, 520), (190, 70, 520), rows=rows, first_y=115) == []
+
+
+def _aligned_body_lines() -> list[TextLine]:
+    columns = (80.0, 150.0, 240.0)
+    return [TextLine(120.0 + 16 * row, 10.0, False, ((left, left + 20.0),)) for row in range(3) for left in columns]
+
+
+def test_req_eng_024_tiny_gap_inside_a_bold_word_does_not_split_the_header() -> None:
+    # 둘째 머리글 「Op|erators」 사이 0.1pt 틈이 둘째 열 왼쪽 끝(150)과 맞는다. 셋째 머리글은 셋째 열 위에 있다.
+    header = TextLine(100.0, 10.0, True, ((80.0, 120.0), (125.0, 149.9), (150.0, 200.0), (240.0, 280.0)))
+    assert find_text_grids([header, *_aligned_body_lines()], []) == []
+
+
+def test_req_eng_024_header_without_a_label_over_every_column_makes_no_table() -> None:
+    labels = ["Arithmetic", "Operators"]
+    columns = _label_columns(labels)
+    body = [
+        ["add", "Addition", "Price add 5"],
+        ["sub", "Subtraction", "Price sub 5"],
+        ["mul", "Product", "Price mul 2"],
+    ]
+    columns.append(columns[-1] + 140.0)
+    assert _borderless_page(" ".join(labels), body, body_columns=columns) == []
+
+
+def test_req_eng_024_code_block_with_an_indented_line_between_two_rules_is_not_a_blank_form() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    for y in (100.0, 190.0):
+        page.draw_line((70.0, y), (520.0, y), width=0.5)
+    page.insert_text((80, 115), "PATCH /service/Products", fontsize=10, fontname="cour")
+    page.insert_text((330, 115), "eq 'brown'", fontsize=10, fontname="cour")
+    for row, (indent, text) in enumerate([(0, "Content-Type: json"), (0, "{"), (24, '"Color": "taupe"'), (0, "}")]):
+        page.insert_text((80 + indent, 131 + 16 * row), text, fontsize=10, fontname="cour")
+    assert tables_of(convert(document.tobytes()).canonical) == []
+
+
+def test_req_eng_024_lines_starting_left_of_the_rules_are_not_a_blank_form() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    for y in (100.0, 190.0):
+        page.draw_line((90.0, y), (520.0, y), width=0.5)
+    page.insert_text((70, 115), "Example request", fontsize=10, fontname="helv")
+    page.insert_text((330, 115), "gt 5.00", fontsize=10, fontname="helv")
+    for row, text in enumerate(["Example 34: entity count", "Example 35: entity list", "Example 36: total"]):
+        page.insert_text((70, 131 + 16 * row), text, fontsize=10, fontname="helv")
+    assert tables_of(convert(document.tobytes()).canonical) == []
+
+
+def _with_korean_font(page: pymupdf.Page) -> str:
+    """PDFium이 글자를 읽을 수 있게 pymupdf에 든 CJK 글꼴을 쪽에 넣고 그 이름을 돌려준다."""
+    page.insert_font(fontname="kr", fontbuffer=pymupdf.Font("cjk").buffer)
+    return "kr"
+
+
+def _grid_with_last_column_pieces(rows: list[list[tuple[float, str]]]) -> list[Element]:
+    """3×3 격자의 마지막 열에 행마다 (열 왼쪽에서 띄운 거리, 글) 조각을 쓴다."""
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    korean = _with_korean_font(page)
+    draw_grid(page)
+    for row, pieces in enumerate(rows):
+        for col in range(2):
+            page.insert_text((COLUMNS[col] + 5, ROWS[row] + 20), f"cell{row}{col}", fontsize=10, fontname="helv")
+        for offset, text in pieces:
+            page.insert_text((COLUMNS[2] + offset, ROWS[row] + 20), text, fontsize=10, fontname=korean)
+    return tables_of(convert(document.tobytes()).canonical)
+
+
+def test_req_eng_024_letter_spaced_words_in_a_drawn_column_do_not_split_it() -> None:
+    [table] = _grid_with_last_column_pieces([[(5, "구"), (40, "분")], [(5, "전"), (40, "체")], [(5, "합"), (40, "계")]])
+    assert table.table is not None
+    assert table.table.cols == 3
+
+
+def test_req_eng_024_bullets_before_items_in_a_drawn_column_do_not_split_it() -> None:
+    [table] = _grid_with_last_column_pieces([[(5, "●"), (25, "HWP")], [(5, "●"), (25, "ODT")], [(5, "●"), (25, "PDF")]])
+    assert table.table is not None
+    assert table.table.cols == 3
+
+
+def test_req_eng_024_row_of_spaced_values_in_a_drawn_column_does_not_split_it() -> None:
+    values = [[(5, "10"), (22, "11"), (39, "12"), (65, "13")], [(5, "20"), (22, "21"), (39, "22"), (65, "23")]]
+    [table] = _grid_with_last_column_pieces([*values, []])
+    assert table.table is not None
+    assert table.table.cols == 3
+
+
+def test_req_eng_024_form_labels_with_a_mark_on_one_line_do_not_split_the_column() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    korean = _with_korean_font(page)
+    draw_grid(page)
+    for row in range(3):
+        for col in range(2):
+            page.insert_text((COLUMNS[col] + 5, ROWS[row] + 9), f"cell{row}{col}", fontsize=8, fontname="helv")
+        for line, label in enumerate(["성명:", "주소:", "등록번호:"]):
+            page.insert_text((COLUMNS[2] + 5, ROWS[row] + 9 + 9 * line), label, fontsize=8, fontname=korean)
+        page.insert_text((COLUMNS[2] + 60, ROWS[row] + 9), "(인)", fontsize=8, fontname=korean)
+    [table] = tables_of(convert(document.tobytes()).canonical)
+    assert table.table is not None
+    assert table.table.cols == 3
+
+
+def test_req_eng_024_bold_header_over_aligned_rows_crossed_by_drawn_column_lines_makes_no_table() -> None:
+    columns = _label_columns(_BORDERLESS_LABELS)
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((80, 100), _BORDERLESS_HEADER, fontsize=10, fontname="hebo")
+    for index, row in enumerate(_BORDERLESS_BODY):
+        for col, text in enumerate(row):
+            page.insert_text((columns[col], 116 + index * 16), text, fontsize=10, fontname="helv")
+    for left in columns[1:]:
+        page.draw_line((left - 3, 88), (left - 3, 156), width=0.5)
+    assert tables_of(convert(document.tobytes()).canonical) == []
+
+
+def test_req_eng_024_closing_parentheses_across_the_blank_do_not_split_the_column() -> None:
+    rows = [[(5, "성명"), (60, "(인)")], [(5, "참석 ("), (60, ")")], [(5, "지정 ("), (60, ")")]]
+    [table] = _grid_with_last_column_pieces(rows)
+    assert table.table is not None
+    assert table.table.cols == 3
+
+
+def test_req_eng_024_text_of_a_cell_spanning_two_columns_does_not_count_as_a_column_value() -> None:
+    xs, ys = (100.0, 200.0, 300.0, 400.0), (100.0, 130.0, 160.0, 190.0, 220.0)
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    korean = _with_korean_font(page)
+    for y in ys:
+        page.draw_line((xs[0], y), (xs[-1], y))
+    for x in xs:
+        page.draw_line((x, ys[1] if x == xs[2] else ys[0]), (x, ys[-1]))
+    page.insert_text((xs[1] + 5, ys[0] + 20), "Header", fontsize=10, fontname="helv")
+    page.insert_text((xs[2] + 60, ys[0] + 20), "참석자", fontsize=10, fontname=korean)
+    for row, (left, right) in enumerate([("성명", "(인)"), ("참석 (", ")"), ("지정 (", ")")], start=1):
+        for col in range(2):
+            page.insert_text((xs[col] + 5, ys[row] + 20), f"cell{row}{col}", fontsize=10, fontname="helv")
+        page.insert_text((xs[2] + 5, ys[row] + 20), left, fontsize=10, fontname=korean)
+        page.insert_text((xs[2] + 60, ys[row] + 20), right, fontsize=10, fontname=korean)
+    [table] = tables_of(convert(document.tobytes()).canonical)
+    assert table.table is not None
+    assert (table.table.rows, table.table.cols) == (4, 3)
+
+
+def test_req_eng_024_blank_crossed_by_text_of_cells_spanning_two_columns_does_not_split_the_column() -> None:
+    xs, ys = (100.0, 200.0, 300.0, 400.0), (100.0, 130.0, 160.0, 190.0, 220.0)
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    korean = _with_korean_font(page)
+    for y in ys:
+        page.draw_line((xs[0], y), (xs[-1], y))
+    for x in xs:
+        page.draw_line((x, ys[2] if x == xs[2] else ys[0]), (x, ys[-1]))
+    rows = [("신문", "방송"), ("주부", "기타"), ("2024년", "3월 5일"), ("2025년", "4월 1일")]
+    for row, (left, right) in enumerate(rows):
+        page.insert_text((xs[0] + 5, ys[row] + 20), f"label{row}", fontsize=10, fontname="helv")
+        page.insert_text((xs[1] + 5, ys[row] + 20), f"cell{row}", fontsize=10, fontname="helv")
+        page.insert_text((xs[2] + 5, ys[row] + 20), left, fontsize=10, fontname=korean)
+        page.insert_text((xs[2] + 55, ys[row] + 20), right, fontsize=10, fontname=korean)
+    [table] = tables_of(convert(document.tobytes()).canonical)
+    assert table.table is not None
+    assert (table.table.rows, table.table.cols) == (4, 3)

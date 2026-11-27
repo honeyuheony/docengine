@@ -151,7 +151,7 @@ def _convert_page(
     rotation = page.get_rotation()
     width, height = page.get_size()
     matrix = page_matrix(left, bottom, right, top, rotation)
-    objects = page_objects(page.raw, matrix, PageRaster(page.render, width, height))
+    objects = page_objects(page.raw, page.pdf.raw, matrix, PageRaster(page.render, width, height))
     text_page = page.get_textpage()
     try:
         raw_text = text_page.get_text_range()

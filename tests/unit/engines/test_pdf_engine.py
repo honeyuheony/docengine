@@ -15,7 +15,7 @@ from docengine.engines.pdf import PdfEngine, convert
 from docengine.engines.pdf.images import encode_png
 from docengine.engines.pdf.space import Matrix, page_matrix
 from docengine.errors import ErrorCode, ParseError
-from docengine.model import Fill, GlyphRun, Image, Line, VectorPath, iter_all_elements, iter_draw_items, to_dict
+from docengine.model import Clip, Fill, GlyphRun, Image, Line, VectorPath, iter_all_elements, iter_draw_items, to_dict
 
 SCHEMA = Path(__file__).resolve().parents[3] / "docs" / "spec" / "canonical.schema.json"
 
@@ -165,6 +165,183 @@ def test_image_ref_is_the_sha256_of_the_bytes_and_box_matches() -> None:
     pixmap = pymupdf.Pixmap(data)
     assert (pixmap.width, pixmap.height) == (8, 4)
     assert pixmap.pixel(0, 0)[:3] == (200, 10, 10)
+
+
+def gray_png(width: int, rows: list[list[int]]) -> bytes:
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    body = b"".join(b"\0" + bytes(row) for row in rows)
+    header = struct.pack(">IIBBBBB", width, len(rows), 8, 0, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(body)) + chunk(b"IEND", b"")
+
+
+def soft_masked_image(base: bytes) -> tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]:
+    """첫 행 왼쪽 절반만 투명한 소프트 마스크를 단 8×4 그림을 변환해 (0, 0)·(7, 0)·(0, 3) 화소를 RGBA로 돌려준다."""
+    mask = gray_png(8, [[0] * 4 + [255] * 4] + [[255] * 8] * 3)
+
+    def draw(page: pymupdf.Page) -> None:
+        page.insert_image(pymupdf.Rect(50, 60, 150, 110), stream=base, mask=mask)
+
+    conversion = convert(pdf_with(draw))
+    image = next(item for item in iter_draw_items(conversion.canonical.pages[0].items) if isinstance(item, Image))
+    assert image.media_type == "image/png", "투명한 화소를 담을 수 없는 형식이다"
+    pixmap = pymupdf.Pixmap(conversion.images[image.ref][0])
+    assert pixmap.alpha, "알파 채널이 없다"
+    assert (pixmap.width, pixmap.height) == (8, 4)
+    return pixmap.pixel(0, 0), pixmap.pixel(7, 0), pixmap.pixel(0, 3)
+
+
+def test_soft_masked_jpeg_keeps_its_transparent_pixels() -> None:
+    # LibreOffice는 투명한 PNG 그림을 PDF로 내보낼 때 JPEG 본체와 소프트 마스크로 나눈다(tdf158512.pptx).
+    red = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 8, 4), False)
+    red.set_rect(red.irect, (200, 10, 10))
+    clear, solid, bottom = soft_masked_image(red.tobytes("jpg"))
+    assert (clear[3], solid[3], bottom[3]) == (0, 255, 255)
+    assert solid[:3] == pytest.approx((200, 10, 10), abs=8)
+
+
+def test_soft_masked_png_keeps_its_transparent_pixels() -> None:
+    clear, solid, bottom = soft_masked_image(png_bytes(8, 4, (10, 10, 200)))
+    assert clear[3] == 0
+    assert solid == bottom == (10, 10, 200, 255)
+
+
+def clipped_image(base: bytes, clip: bytes, mask: bytes | None = None) -> tuple[bytes, str]:
+    """그림 앞에 clip 연산자(clip)를 둔 쪽에서 변환한 그림 바이트와 형식을 돌려준다."""
+    document = pymupdf.open()
+    page = document.new_page(width=300, height=300)
+    page.insert_image(pymupdf.Rect(50, 50, 250, 150), stream=base, mask=mask)
+    xref = page.get_contents()[0]
+    document.update_stream(xref, b"q " + clip + b" W n\n" + document.xref_stream(xref) + b"\nQ")
+    conversion = convert(document.tobytes())
+    image = next(item for item in iter_draw_items(conversion.canonical.pages[0].items) if isinstance(item, Image))
+    return conversion.images[image.ref]
+
+
+@pytest.mark.parametrize("clip", [b"60 160 80 50 re", b"0 0 20 300 re"])
+def test_clipped_opaque_jpeg_stays_the_original_jpeg(clip: bytes) -> None:
+    red = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 20), False)
+    red.set_rect(red.irect, (200, 10, 10))
+    original = red.tobytes("jpg")
+    assert clipped_image(original, clip) == (original, "image/jpeg")
+
+
+def test_clipped_soft_masked_png_keeps_its_transparent_pixels() -> None:
+    data, media_type = clipped_image(
+        png_bytes(8, 4, (10, 10, 200)), b"60 160 80 50 re", gray_png(8, [[0] * 8] + [[255] * 8] * 3)
+    )
+    pixmap = pymupdf.Pixmap(data)
+    assert media_type == "image/png"
+    assert (pixmap.pixel(0, 0)[3], pixmap.pixel(0, 3), pixmap.pixel(7, 3)) == (
+        0,
+        (10, 10, 200, 255),
+        (10, 10, 200, 255),
+    )
+
+
+def png_pixels(data: bytes) -> tuple[int, list[tuple[int, ...]]]:
+    """필터 0만 쓴 8비트 PNG를 zlib으로 풀어 (색 형식, 화소 목록)을 돌려준다.
+
+    pymupdf Pixmap은 알파 있는 PNG의 색에 알파를 곱해 담으므로, 반투명 화소의 색은 이 함수로 본다.
+    """
+    position, compressed, header = 8, b"", b""
+    while position < len(data):
+        (length,) = struct.unpack(">I", data[position : position + 4])
+        kind, body = data[position + 4 : position + 8], data[position + 8 : position + 8 + length]
+        header = body if kind == b"IHDR" else header
+        compressed += body if kind == b"IDAT" else b""
+        position += 12 + length
+    width, height, _, color_type = struct.unpack(">IIBB", header[:10])
+    step = {0: 1, 2: 3, 6: 4}[color_type]
+    raw = zlib.decompress(compressed)
+    pixels = []
+    for row in range(height):
+        start = row * (width * step + 1)
+        assert raw[start] == 0, "필터 0이 아닌 행이다"
+        line = raw[start + 1 : start + 1 + width * step]
+        pixels += [tuple(line[index : index + step]) for index in range(0, len(line), step)]
+    return color_type, pixels
+
+
+def drawn_image(data: bytes) -> tuple[bytes, str]:
+    conversion = convert(data)
+    image = next(item for item in iter_draw_items(conversion.canonical.pages[0].items) if isinstance(item, Image))
+    return conversion.images[image.ref]
+
+
+def test_half_transparent_pixels_keep_the_base_colour() -> None:
+    # 반투명 화소(알파 1~254)의 색이 본체 색 그대로여야 한다. 알파를 곱한 색을 담으면 PNG를 읽는 쪽이 어둡게 그린다.
+    alphas = [1, 16, 64, 128, 200, 249, 253, 254]
+    mask = gray_png(8, [alphas, [0] * 8, [255] * 8, [128] * 8])
+
+    def draw(page: pymupdf.Page) -> None:
+        page.insert_image(pymupdf.Rect(50, 60, 150, 110), stream=png_bytes(8, 4, (10, 10, 200)), mask=mask)
+
+    data, media_type = drawn_image(pdf_with(draw))
+    color_type, pixels = png_pixels(data)
+    assert (media_type, color_type) == ("image/png", 6)
+    assert [pixel[3] for pixel in pixels] == alphas + [0] * 8 + [255] * 8 + [128] * 8
+    shown = [pixel for pixel in pixels if pixel[3]]
+    assert shown == [(10, 10, 200, pixel[3]) for pixel in shown]
+
+
+def with_fill_alpha(page: pymupdf.Page, alpha: float) -> None:
+    """쪽 내용 전체를 채움·선 투명도(ExtGState /ca·/CA) alpha로 감싼다."""
+    document = page.parent
+    state = document.get_new_xref()
+    document.update_object(state, f"<< /Type /ExtGState /ca {alpha} /CA {alpha} >>")
+    kind, resources = document.xref_get_key(page.xref, "Resources")
+    target = int(resources.split()[0]) if kind == "xref" else page.xref
+    document.xref_set_key(target, "ExtGState" if kind == "xref" else "Resources/ExtGState", f"<< /G0 {state} 0 R >>")
+    xref = page.get_contents()[0]
+    document.update_stream(xref, b"q /G0 gs\n" + document.xref_stream(xref) + b"\nQ")
+
+
+def test_fill_alpha_alone_keeps_the_original_image() -> None:
+    # /ca는 그리는 쪽의 속성이라 마스크 없는 그림의 바이트를 바꾸지 않는다.
+    red = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 8, 4), False)
+    red.set_rect(red.irect, (200, 10, 10))
+    original = red.tobytes("jpg")
+
+    def draw_jpeg(page: pymupdf.Page) -> None:
+        page.insert_image(pymupdf.Rect(50, 60, 150, 110), stream=original)
+        with_fill_alpha(page, 0.5)
+
+    def draw_png(page: pymupdf.Page) -> None:
+        page.insert_image(pymupdf.Rect(50, 60, 150, 110), stream=png_bytes(8, 4, (10, 10, 200)))
+        with_fill_alpha(page, 0.5)
+
+    assert drawn_image(pdf_with(draw_jpeg)) == (original, "image/jpeg")
+    data, media_type = drawn_image(pdf_with(draw_png))
+    assert (media_type, png_pixels(data)) == ("image/png", (2, [(10, 10, 200)] * 32))
+
+
+def test_all_zero_soft_mask_keeps_transparent_rgba_png() -> None:
+    # 알파가 모두 0인 소프트 마스크를 단 그림은 완전히 투명한 RGBA PNG로 나와야 한다.
+    mask = gray_png(8, [[0] * 8] * 4)
+
+    def draw(page: pymupdf.Page) -> None:
+        page.insert_image(pymupdf.Rect(50, 60, 150, 110), stream=png_bytes(8, 4, (10, 10, 200)), mask=mask)
+
+    data, media_type = drawn_image(pdf_with(draw))
+    color_type, pixels = png_pixels(data)
+    assert (media_type, color_type) == ("image/png", 6)
+    assert [pixel[3] for pixel in pixels] == [0] * 32
+
+
+def test_clip_widened_for_the_mask_is_put_back() -> None:
+    # 마스크째 그리는 동안만 clip을 넓힌다. 되돌리지 않으면 넓힌 clip이 그림을 다 담아 정본에서 Clip이 빠진다.
+    document = pymupdf.open()
+    page = document.new_page(width=300, height=300)
+    mask = gray_png(8, [[0] * 8] + [[255] * 8] * 3)
+    page.insert_image(pymupdf.Rect(50, 50, 250, 150), stream=png_bytes(8, 4, (10, 10, 200)), mask=mask)
+    xref = page.get_contents()[0]
+    document.update_stream(xref, b"q 60 160 80 50 re W n\n" + document.xref_stream(xref) + b"\nQ")
+    items = convert(document.tobytes()).canonical.pages[0].items
+    assert len(items) == 1 and isinstance(items[0], Clip)
+    assert items[0].d == "M60.000 140.000L140.000 140.000L140.000 90.000L60.000 90.000L60.000 140.000Z"
+    assert [type(item) for item in items[0].items] == [Image]
 
 
 def test_rotated_image_is_cut_from_the_drawn_page() -> None:

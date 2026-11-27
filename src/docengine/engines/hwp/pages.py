@@ -135,6 +135,16 @@ def _rect_path(box: Box) -> str:
     return f"M{x0:g} {y0:g}H{x1:g}V{y1:g}H{x0:g}Z"
 
 
+@dataclass
+class DocumentCache:
+    """문서 한 건 동안 쪽마다 되풀이되는 계산을 한 번만 한다. 캐시를 넘기지 않으면 쪽마다 새로 계산한다."""
+
+    #: data: 주소 → (그림 SHA-256, (바이트, media type)). data: 주소가 아니면 None. rea-hwp는 같은 그림에 같은 주소를 준다.
+    images: dict[str, tuple[str, tuple[bytes, str]] | None] = field(default_factory=dict)
+    #: (글자, 글꼴 이름) → glyph_display가 고른 그릴 글. 그릴 글은 이 둘로만 정해진다(rea-hwp render/svg.py).
+    shown_text: dict[tuple[str, str], str] = field(default_factory=dict)
+
+
 def _image_bytes(href: str) -> tuple[bytes, str] | None:
     if not href.startswith("data:"):
         return None
@@ -162,9 +172,14 @@ def _item_box(item: DrawItem) -> Box | None:
 
 
 def convert_page(
-    scene: ScenePage, element_of: Callable[[str], str | None], cell_of: Callable[[str], str | None]
+    scene: ScenePage,
+    element_of: Callable[[str], str | None],
+    cell_of: Callable[[str], str | None],
+    cache: DocumentCache | None = None,
 ) -> ConvertedPage:
     """element_of는 rea-hwp 원본 위치("구역:index")를 정본 요소 id로, cell_of는 칸 첫 문단 위치를 칸 요소 id로 바꾼다."""
+    if cache is None:
+        cache = DocumentCache()
     owners: dict[int, str] = {}
     line_boxes: dict[str, list[Box]] = {}
     for line in scene.text_lines:
@@ -218,7 +233,10 @@ def convert_page(
                 item.rotation,
                 item.y,
             )
-            _, shown = glyph_display(item, equation_fallback=True)
+            shown = cache.shown_text.get((item.char, item.font_family))
+            if shown is None:
+                _, shown = glyph_display(item, equation_fallback=True)
+                cache.shown_text[item.char, item.font_family] = shown
             if shown and shown != item.char:
                 # 수식·기호 글꼴 PUA는 쪽 SVG처럼 유니코드로 그리고, 원본 글자는 source_text에 둔다.
                 flush()
@@ -237,7 +255,7 @@ def convert_page(
             run.advances.extend([pt(item.advance)] + [0.0] * (len(item.char) - 1))
             continue
         flush()
-        for drawn in _draw_items(item, converted, made_by, scene.height):
+        for drawn in _draw_items(item, converted, made_by, scene.height, cache):
             items.append(drawn)
             if made_by != DECORATION and (box := _item_box(drawn)) is not None:
                 converted.drawn_boxes.setdefault(made_by, []).append(box)
@@ -288,7 +306,9 @@ def _glyph_run(page: int, index: int, run: _RunBuilder) -> GlyphRun:
     )
 
 
-def _draw_items(item: object, converted: ConvertedPage, owner: str, page_height: float) -> list[DrawItem]:
+def _draw_items(
+    item: object, converted: ConvertedPage, owner: str, page_height: float, cache: DocumentCache
+) -> list[DrawItem]:
     if isinstance(item, SceneLine):
         dash = tuple(float(part) for part in item.dash.split()) if item.dash else ()
         line_color = color(item.color) or "#000000"
@@ -298,7 +318,7 @@ def _draw_items(item: object, converted: ConvertedPage, owner: str, page_height:
     if isinstance(item, SceneRect):
         return _rect_items(item, owner)
     if isinstance(item, SceneImage):
-        return _image_items(item, converted, owner)
+        return _image_items(item, converted, owner, cache)
     converted.dropped.append((type(item).__name__, "정본 쪽 모델에 없는 그릴 대상"))
     return []
 
@@ -339,13 +359,16 @@ def _hatch_items(
     return [Fill(owner, box, hatch=Hatch(kind, hatch_color, pt(cell), (pt(origin[0]), pt(origin[1]))))]
 
 
-def _image_items(image: SceneImage, converted: ConvertedPage, owner: str) -> list[DrawItem]:
-    decoded = _image_bytes(image.href)
-    if decoded is None:
+def _image_items(image: SceneImage, converted: ConvertedPage, owner: str, cache: DocumentCache) -> list[DrawItem]:
+    if image.href not in cache.images:
+        decoded = _image_bytes(image.href)
+        cache.images[image.href] = None if decoded is None else (hashlib.sha256(decoded[0]).hexdigest(), decoded)
+    known = cache.images[image.href]
+    if known is None:
         converted.dropped.append(("image", f"data: 주소가 아닌 그림 {image.href[:40]}"))
         return []
-    data, media_type = decoded
-    digest = hashlib.sha256(data).hexdigest()
+    digest, decoded = known
+    media_type = decoded[1]
     converted.images.setdefault(digest, decoded)
     shown = _rect_box(image.x, image.y, image.width, image.height)
     if image.crop is None:
