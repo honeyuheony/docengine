@@ -67,7 +67,8 @@
   "Consolas": {
    "class": "monospace",
    "general": "Noto Sans Mono CJK KR",
-   "metric_compatible": null
+   "metric_compatible": "Docengine Narrow Mono",
+   "reference_pc": "same_width"
   },
   "Courier": {
    "class": "monospace",
@@ -232,7 +233,8 @@
    "class": "sans-serif",
    "general": "Noto Sans CJK KR",
    "metric_compatible": null,
-   "reference_pc": "missing"
+   "reference_pc": "missing",
+   "reference_layout": "Docengine Tall Sans"
   },
   "Khmer UI": {
    "class": "sans-serif",

@@ -1,10 +1,16 @@
 # 포함한 자산의 출처와 라이선스
 
-배포물에 넣은 모델 가중치·글꼴·데이터를 적는다(REQ-NFR-043). 글꼴 파일과 모델 가중치는 저장소와 휠에 넣지 않는다.
+배포물에 넣은 모델 가중치·글꼴·데이터를 적는다(REQ-NFR-043). 모델 가중치는 저장소와 휠에 넣지 않는다. 글꼴 파일은 재배포가 허용된 OFL 글꼴을 고친 조판용 파생 글꼴만 넣는다(REQ-FONT-002). 아래 여덟 파일은 합계 1,430,400바이트이고, 휠은 487,618바이트(4c3e531)에서 1,298,266바이트(fffece7)로 커졌다(`uv build --wheel`로 만든 휠 파일 크기).
 
 | 파일 | 내용 | 출처 | 라이선스 |
 |---|---|---|---|
 | src/docengine/fonts/substitution.json | 글꼴 이름과 대체 글꼴 이름의 대응표. 글꼴 자체는 없다 | 이 저장소에서 작성 | MIT |
+| src/docengine/review/static/index.html | `docengine review` 검토 화면의 HTML | 이 저장소에서 작성 | MIT |
+| src/docengine/review/static/review.js | `docengine review` 검토 화면의 스크립트. 외부 라이브러리 없음 | 이 저장소에서 작성 | MIT |
+| src/docengine/review/static/review.css | `docengine review` 검토 화면의 스타일. 외부 글꼴 없음 | 이 저장소에서 작성 | MIT |
+| src/docengine/fonts/layout/DocengineTallSans-Regular.ttf, src/docengine/fonts/layout/DocengineTallSans-Bold.ttf, src/docengine/fonts/layout/DocengineTallSans-Italic.ttf, src/docengine/fonts/layout/DocengineTallSans-BoldItalic.ttf | Docengine Tall Sans. 원본에서 hhea·typo 값을 1069/-293/0에서 1621/-1030/0으로, usWin 값을 1124/395에서 1621/1030으로 바꾸고(1000 단위) 글자 범위를 줄이고 힌팅을 빼고 이름을 바꿨다. 이유: 정답 PC의 Word는 없는 Humnst777 Lt BT를 Sans Serif Collection으로 그리는데, 그 글꼴은 라틴 글자 폭이 Noto Sans와 같고 줄 높이가 2.651em이다. LibreOffice 조판에서 Humnst777 Lt BT 자리에 쓴다 | Noto Sans 2.015(Copyright 2022 The Noto Project Authors, https://github.com/notofonts/latin-greek-cyrillic). LibreOffice 26.2.6.3 배포본의 파일에서 `tools/make_layout_fonts.py`로 만든다. 예약 이름(Reserved Font Name)은 없고, Noto가 Google의 상표라서 이름을 바꿨다 | SIL OFL 1.1(`src/docengine/fonts/layout/OFL.txt`, 바꾼 내용은 같은 폴더의 `FONTLOG.txt`) |
+| src/docengine/fonts/layout/DocengineNarrowMono-Regular.ttf, src/docengine/fonts/layout/DocengineNarrowMono-Bold.ttf, src/docengine/fonts/layout/DocengineNarrowMono-Italic.ttf, src/docengine/fonts/layout/DocengineNarrowMono-BoldItalic.ttf | Docengine Narrow Mono. 원본의 모든 글자 모양과 폭을 가로로 1126/1229배 줄이고(폭 1229 → 1126, 2048 단위), hhea 값을 1705/-615/0에서 1521/-527/350으로, usWin 값을 1705/615에서 1884/514로 바꾸고, 줄인 글자와 맞지 않는 GPOS 표를 빼고 글자 범위를 줄이고 이름을 바꿨다. 이유: 정답 PC에 있는 Consolas는 모든 글자 폭이 1126이고 세로 값이 위와 같은데, LibreOffice에는 그 폭의 글꼴이 없어 비례 폭 Noto Sans로 그렸다. LibreOffice 조판에서 Consolas 자리에 쓴다 | Liberation Mono 2.1.5(Digitized data copyright (c) 2010 Google Corporation with Reserved Font Arimo, Tinos and Cousine. Copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation. https://github.com/liberationfonts/liberation-fonts). LibreOffice 26.2.6.3 배포본의 파일에서 `tools/make_layout_fonts.py`로 만든다. 새 이름은 예약 이름 넷(Liberation, Arimo, Tinos, Cousine)을 쓰지 않는다 | SIL OFL 1.1(`src/docengine/fonts/layout/OFL.txt`, 바꾼 내용은 같은 폴더의 `FONTLOG.txt`) |
+| src/docengine/fonts/layout/OFL.txt, src/docengine/fonts/layout/FONTLOG.txt | 위 파생 글꼴의 SIL OFL 1.1 전문과 원본 저작권·예약 이름 문구(OFL.txt), 원본 판·출처 주소·바꾼 값·이유(FONTLOG.txt) | OFL 본문은 SIL Open Font License 1.1, 나머지는 이 저장소에서 작성 | SIL OFL 1.1 |
 
 ## 의존 라이브러리
 
@@ -56,4 +62,4 @@ docengine 배포물(wheel)은 아래 라이브러리를 담지 않는다. 사용
 - OCR 모델 가중치: `tools/fetch_ocr_models.py`가 RapidOCR 모델 저장소(modelscope.cn RapidAI/RapidOCR v3.10.0)에서 PP-OCRv5 ONNX 파일 두 개를 받는다(`src/docengine/engines/image/models.py`). 저장소와 휠에는 넣지 않으며, 가중치의 라이선스는 확인하지 못했다.
 - VLM 모델 가중치: `src/docengine/engines/image/vlm.py`의 허용 모델별 라이선스 값은 정의서 후보 목록을 옮긴 것이고 모델 카드를 직접 확인하지 않았다. 모델은 사용자가 띄운 외부 서버에서 돌고 이 저장소는 가중치를 받지 않는다.
 - LibreOffice: 오피스 형식의 쪽 보기에 쓰는 외부 프로그램이다. 저장소와 휠에 넣지 않으며, 측정에 쓴 Docker 이미지(`docengine-lo:26.2.6`)에 든 구성 요소의 라이선스는 확인하지 못했다.
-- 글꼴: 쪽 보기는 사용자 기계나 `DOCENGINE_FONT_DIR`의 글꼴을 쓴다. 글꼴 파일은 넣지 않으며 그 라이선스는 사용자 환경에 따른다.
+- 글꼴: 쪽 보기는 위 표의 파생 글꼴 말고는 사용자 기계나 `DOCENGINE_FONT_DIR`의 글꼴을 쓴다. 그 글꼴의 라이선스는 사용자 환경에 따른다.

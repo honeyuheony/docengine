@@ -20,14 +20,14 @@ import tempfile
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
 
 from docengine.engines.limits import memory_limit_bytes
 from docengine.errors import ErrorCode, ParseError
-from docengine.fonts import layout_replacements
+from docengine.fonts import layout_font_files, layout_replacements
 from docengine.model import FormatCode
 
 #: 엔진 상한 240초(limits.py) 안에서 문서 모델과 쪽 변환 시간을 남긴 값이다.
@@ -181,7 +181,14 @@ class LibreOfficeBackend(RenderBackend):
         ]  # fmt: skip
 
     def _convert(
-        self, source: bytes, extension: str, target: str, font_dir: Path | None, timeout: float, settings: str = ""
+        self,
+        source: bytes,
+        extension: str,
+        target: str,
+        font_dir: Path | None,
+        timeout: float,
+        settings: str = "",
+        font_files: Sequence[Path] = (),
     ) -> tuple[bytes, str]:
         with tempfile.TemporaryDirectory(prefix="docengine-render-") as name:
             workdir = Path(name)
@@ -192,6 +199,11 @@ class LibreOfficeBackend(RenderBackend):
             (user / "registrymodifications.xcu").write_text(
                 _PROFILE_SETTINGS.replace("</oor:items>", settings + "</oor:items>"), "utf-8"
             )
+            # LibreOffice는 프로필의 user/fonts에 둔 글꼴도 읽는다. 컨테이너에도 작업 폴더가 그대로 마운트되므로 이미지를 바꾸지 않아도 된다.
+            if font_files:
+                (user / "fonts").mkdir()
+                for font_file in font_files:
+                    shutil.copyfile(font_file, user / "fonts" / font_file.name)
             env = dict(os.environ)
             if font_dir is not None:
                 config = workdir / "fonts.conf"
@@ -212,8 +224,11 @@ class LibreOfficeBackend(RenderBackend):
         font_aliases: Mapping[str, str] | None = None,
     ) -> RenderOutput:
         # 원본 글꼴 폴더가 있으면 그 글꼴을 써야 하므로 바꾸기 표를 넣지 않는다. 표는 Always로만 동작해 원본도 가린다.
-        settings = "" if font_dir is not None else _replacement_settings(layout_replacements(font_aliases or {}))
-        pdf, version = self._convert(source, extension, "pdf", font_dir, timeout, settings)
+        if font_dir is not None:
+            settings, font_files = "", []
+        else:
+            settings, font_files = _replacement_settings(layout_replacements(font_aliases or {})), layout_font_files()
+        pdf, version = self._convert(source, extension, "pdf", font_dir, timeout, settings, font_files)
         return RenderOutput(pdf, self.name, version)
 
     def convert_binary(self, source: bytes, extension: str, target: str, timeout: float) -> bytes:

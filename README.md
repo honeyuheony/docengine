@@ -46,6 +46,20 @@ uv run docengine --help
 uv run docengine md 문서.hwp
 ```
 
+## 검토 화면
+
+파일마다 쪽 보기가 원본과 같은지와 LLM이 받을 파싱 출력이 맞는지를 나란히 보는 로컬 화면이다. 저장소를 내려받은 작업 폴더(checkout)에서 `viewer`를 먼저 빌드한다(`npm ci && npm run build`).
+
+```bash
+uv run docengine review 문서폴더 --port 8010
+```
+
+화면은 `http://127.0.0.1:8010/`에서 열리고 이 기계 밖에서는 열리지 않는다. 왼쪽 목록은 하위 폴더까지 읽을 수 있는 확장자의 파일을 보이고, 고른 파일의 형식·쪽 수·변환 시간·오류 코드를 채운다. 가운데는 기본 뷰어 화면이 그린 쪽 보기다. 쪽 모델이 없는 형식(hwpx, LibreOffice가 없을 때의 오피스 형식 등)은 흐름 보기로 나온다. 오른쪽 탭은 markdown(`to_markdown`), 청크(`docparse.chunk_document`의 절 경로·글자 수·쪽), OKF 요소(docparse 0.4.0 호환 계층이 내는 문서 요소 형식, `docparse.build_document`와 같은 조립), 접어서 여는 정본 JSON이다. 청크·OKF 탭은 기본으로 쪽 보기에서 지금 보는 쪽의 항목만 보인다. 변환은 다른 명령처럼 메모리 상한을 건 엔진 프로세스에서 파일마다 한 번 하고, 결과는 서버 메모리에 둔다. 같은 파일을 다시 고르면 보관한 결과를 쓰고, 파일의 크기·수정 시각·상태 변경 시각(권한만 고쳐도 바뀐다)이 바뀌면 다시 변환한다. 변환에 실패한 파일은 오류 코드와 함께 목록에 남는다. 읽기 권한이 없는 파일처럼 엔진 밖에서 실패한 경우는 `ENGINE_CRASH`로 표시한다. 오피스 형식의 쪽 보기를 보려면 `DOCENGINE_SOFFICE_COMMAND`로 LibreOffice 명령을 준다.
+
+- 결과 보관 상한: 서버는 최근에 고른 결과부터 16건, 합계 512MiB(보관한 파이썬 객체 크기의 합, 프로세스 메모리는 이보다 크다)까지 두고, 넘으면 가장 오래 고르지 않은 결과부터 버린다. 방금 변환한 결과 하나는 크기 상한을 넘어도 남긴다. 상한은 `DOCENGINE_REVIEW_MAX_RESULTS`(1 이상의 정수)와 `DOCENGINE_REVIEW_MAX_MIB`(0보다 큰 수)로 바꾸며, 값이 잘못되면 명령이 종료 코드 2로 끝난다. 버린 파일은 목록에서 처음 상태로 돌아가고, 다시 고르면 다시 변환한다.
+- 기호 링크: 폴더 안의 링크 파일은 링크를 푼 실제 위치가 그 폴더 안일 때만 목록에 오른다. 폴더 밖을 가리키는 링크 파일은 목록에서 빠지고, 폴더를 가리키는 링크는 따라 들어가지 않는다. 폴더 밖 문서를 함께 보려면 링크 대신 복사한다.
+- 접속 제한: 서버는 요청의 Host가 `127.0.0.1` 또는 `localhost`이고 포트가 `--port` 값일 때만 응답하고, 그 밖의 Host에는 400(`BAD_HOST`)을 돌려준다. 외부 도메인 이름을 127.0.0.1로 풀리게 해서 다른 웹 페이지가 이 화면의 문서를 읽는 방식(DNS 재바인딩)을 막으려는 것이다. 변환 요청(POST)에 다른 출처의 Origin이 붙어 있으면 403(`BAD_ORIGIN`)으로 거절한다. 오류 응답을 포함한 모든 응답에 엄격한 CSP(브라우저가 불러올 수 있는 출처를 정하는 응답 헤더, Content-Security-Policy)와 `X-Content-Type-Options: nosniff`를 붙인다.
+
 ## 시험
 
 ```bash
@@ -57,24 +71,36 @@ uv run ruff check src
 
 ## 지금 수준
 
-2026-11-27 개발 기계(CPU 12개, 메모리 27GB)에서 커밋 f486088로 측정한 값이고, 말뭉치가 없는 기계에서는 재현할 수 없다. 자세한 표와 측정 명령은 [docs/mission/together5.md](docs/mission/together5.md)에, 그 전 측정은 [docs/mission/together4.md](docs/mission/together4.md), [docs/mission/together3.md](docs/mission/together3.md), [docs/mission/together2.md](docs/mission/together2.md), [docs/mission/together.md](docs/mission/together.md), [docs/mission/baseline.md](docs/mission/baseline.md)에 있다. hwp 5.0은 rea-hwp 0.2.22(공개 저장소 커밋 b81523f)로 조판한다. 오피스 pptx의 글자 원점처럼 실행마다 흔들리는 문서가 있는 값은 together4.md·together5.md에 그 사실과 함께 적었다.
+2026-11-29 개발 기계(CPU 12개, 메모리 27GB)에서 커밋 eee4365로 측정한 값이고, 말뭉치가 없는 기계에서는 재현할 수 없다. 자세한 표와 측정 명령은 [docs/mission/together6.md](docs/mission/together6.md)에, 그 전 측정은 [docs/mission/together5.md](docs/mission/together5.md), [docs/mission/together4.md](docs/mission/together4.md), [docs/mission/together3.md](docs/mission/together3.md), [docs/mission/together2.md](docs/mission/together2.md), [docs/mission/together.md](docs/mission/together.md), [docs/mission/baseline.md](docs/mission/baseline.md)에 있다. hwp 5.0은 rea-hwp 0.2.22(공개 저장소 커밋 b81523f)로 조판한다. 오피스 pptx의 글자 원점처럼 실행마다 흔들리는 문서가 있는 값은 together4.md·together5.md·together6.md에 그 사실과 함께 적었다.
 
 | 항목 | 값 |
 |---|---|
 | hwp5 548건: 무결 문서 비율 | 97.8% |
-| hwp5 548건: 가장 큰 문서(16,384쪽)의 그리기 시간 | 80~85초(단독 두 번), 처리 시간 상한 240초 |
+| hwp5 548건: 가장 큰 문서(16,384쪽)의 그리기 시간 | 79~80초(단독 두 번), 처리 시간 상한 240초 |
 | pdf, opendataloader-bench 200건: 종합 / 표 TEDS / 제목 F1 | 0.904 / 0.821 / 0.693 |
-| docx 37건(Office 정답 PDF 대조): 무결 / 쪽 수 일치 | 22건 / 27건 |
+| docx 37건(Office 정답 PDF 대조): 무결 / 쪽 수 일치 | 24건 / 29건 |
 | pptx 45건: 무결 | 39건 |
 | xlsx 인쇄 보기 6건: 무결 | 1건 |
 | hwp5 547건 markdown 본문 보존: 누락 / 초과 글자 | 40 / 448(약 388만 글자 중) |
 | hwp5 547건 청크: 절 경로가 채워진 청크 | 8,098 / 10,248(79.0%) |
 
+LLM·RAG용 파싱 출력의 품질은 공개 문서 343건으로 만든 정답 묶음 `parse-gold`로 측정한다(`docengine bench --corpus parse-gold`, 척도 정의는 [docs/spec/parse-quality.md](docs/spec/parse-quality.md), 정답 입력 자료는 저장소에 넣지 않고 [corpus/manifest/parse-gold.csv](corpus/manifest/parse-gold.csv)에 출처와 라이선스만 적었다). 정답은 원본에 적힌 구조(개요 수준, 표 병합 표시)에서 docengine과 따로 만든 것이라, docx·xlsx·hwpx의 값이 1.0에 가깝다는 것은 원본 구조를 잃지 않는다는 뜻이고 서식만으로 만든 제목이나 선 없는 표를 찾는다는 뜻은 아니다. 이미지는 OCR 모델이 있을 때의 값이다.
+
+| 형식(문서 수) | 제목 F1 | 표 칸 일치 | 글자 재현 | 읽는 차례 |
+|---|---|---|---|---|
+| docx(73) | 0.995 | 1.000 | 0.99999 | 1.000 |
+| pptx(73, 매크로 포함 파일 1건 거부) | 0.952 | 1.000 | 0.942 | 0.996 |
+| xlsx(24) | 정답 제목 없음 | 0.971 | 1.000 | 1.000 |
+| hwpx(143) | 0.673 | 0.998 | 0.99989 | 1.000 |
+| 이미지(30) | 0.0(제목을 내지 않음) | 0.176 | 0.904 | 0.955 |
+
+파일마다 쪽 보기와 이 파싱 출력을 눈으로 대조하려면 위 「검토 화면」의 `docengine review <폴더>`를 쓴다. 합친 커밋에서 hwp·hwpx·docx·pptx·xlsx·pdf·이미지 파일과 깨진 파일을 차례로 열어, 외부 요청과 화면 오류 없이 쪽 보기(쪽 모델이 없는 형식은 흐름 보기)와 markdown·청크·OKF·정본 탭이 나오는 것을 확인했다.
+
 본문 보존의 누락 40글자는 한 문서에서 나눈 표마다 되풀이한 머리글 행 글자다. 측정 스크립트를 이 기계에서 다시 만들면서 청크를 나누는 설정이 바뀌어 생긴 값이고, 같은 스크립트로 잰 18f2f1f(네 번째 묶음)도 40이다. 청크 수와 절 경로가 채워진 청크 수는 네 번째 묶음과 같다.
 
 16,384쪽 문서의 그리기 시간은 18f2f1f에서 같은 기계로 192초였다. 쪽마다 같은 그림을 다시 풀고 해시하던 일을 문서 한 건에 한 번으로 줄였다. 이 문서를 뷰 패키지까지 만드는 엔진 프로세스의 주소 공간 최댓값은 3,664MiB로 hwp5 상한(6,144MiB) 안이다. 다른 무거운 작업과 겹쳐 1분 부하가 5~10일 때는 이 고침을 넣은 코드에서 131초까지 늘어난 적이 있다.
 
-오피스 형식의 쪽 보기는 LibreOffice 조판이 Office와 달라 생기는 차이가 크다. 각주의 이어지는 줄은 4칸 들여쓰기로 내므로, 각주 확장이 없는 markdown 파서에서는 코드 블록으로 읽힌다.
+오피스 형식의 쪽 보기는 LibreOffice 조판이 Office와 달라 생기는 차이가 크다. 그래서 LibreOffice로 조판할 때마다 저장소에 든 OFL 파생 글꼴 두 가지(Docengine Tall Sans, Docengine Narrow Mono)를 문서마다 만드는 임시 프로필에 넣고, 정답 PC에 없는 Humnst777 Lt BT와 LibreOffice에 같은 폭의 글꼴이 없는 Consolas를 이 글꼴로 바꿔 그린다. 이 바꾸기는 docx만이 아니라 LibreOffice를 거치는 모든 형식(pptx, 인쇄 영역이 있는 xlsx, odt·odp·ods, OOXML로 바꾼 doc·ppt·xls)에 똑같이 들어간다. `DOCENGINE_FONT_DIR`로 원본 글꼴 폴더를 주면 바꾸기 표와 파생 글꼴을 모두 쓰지 않는다. 각주의 이어지는 줄은 4칸 들여쓰기로 내므로, 각주 확장이 없는 markdown 파서에서는 코드 블록으로 읽힌다.
 
 hwp 제목은 문단 모양의 개요 수준뿐 아니라 번호 체계(「1.」「가.」「제N장」 등), 문단 스타일 이름, 문서 제목 조건으로도 고른다. 기본값은 확신이 높은 강한 제목만 올리고, 기호로 시작하는 줄(「□ …」)이나 글자 크기·굵기만으로 고른 줄은 올리지 않는다. 위 표의 79.0%는 경로가 채워진 비율이고 맞는 비율이 아니다. 경로가 맞는지는 규칙을 다듬으며 읽은 표본 84건에서만 확인했다.
 

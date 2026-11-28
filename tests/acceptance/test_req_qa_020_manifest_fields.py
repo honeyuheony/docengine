@@ -25,7 +25,7 @@ COLUMNS = [
     "redistributable",
     "notes",
 ]
-TRUTH_KINDS = {"reference_pdf", "reviewed_md", "benchmark_gt", "pending"}
+TRUTH_KINDS = {"reference_pdf", "reviewed_md", "benchmark_gt", "structure_gold", "pending"}
 EXPECTED_FILES = {"h1.csv", "p.csv", "o-docx-seed.csv"}
 BUNDLES_WITHOUT_TRUTH = ["H2", "H3", "K", "R"]
 

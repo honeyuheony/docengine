@@ -25,6 +25,10 @@ def _bench(args: argparse.Namespace) -> int:
     if not root:
         print("REA_HWP_CORPUS에 평가 묶음 문서가 있는 폴더를 지정해야 한다.", file=sys.stderr)
         return 2
+    from docengine.bench import structure_pipeline
+
+    if structure_pipeline.is_structure_manifest(manifest):
+        return _structure_bench(args, manifest, Path(root))
     check = [th.strip() for th in args.check_th.split(",") if th.strip()] if args.check_th else []
     baseline = None
     if args.baseline is not None:
@@ -58,10 +62,31 @@ def _bench(args: argparse.Namespace) -> int:
     return 0
 
 
+def _structure_bench(args: argparse.Namespace, manifest: Path, root: Path) -> int:
+    """파싱 품질 묶음(docs/spec/parse-quality.md): 형식별 PQ 값을 출력한다. TH 판정은 하지 않는다."""
+    from docengine.bench import structure_pipeline
+
+    if args.engine != "docengine" or args.check_th or args.baseline is not None:
+        print("파싱 품질 묶음은 --engine docengine만 받고 --check-th·--baseline을 쓰지 않는다.", file=sys.stderr)
+        return 2
+    built = structure_pipeline.run_structure_bench(
+        manifest=manifest, root=root, out=args.out, corpus=args.corpus, limit=args.limit, jobs=args.jobs
+    )
+    for fmt, values in built["formats"].items():
+        shown = "  ".join(f"{name}={values[name]['value']}" for name in ("PQ-01", "PQ-02", "PQ-03", "PQ-04", "PQ-05"))
+        print(
+            f"{fmt}: documents={values['documents']} error={values['error']} unchecked={values['unchecked']}  {shown}"
+        )
+    print(f"report: {args.out / 'report.json'}, {args.out / 'documents.csv'}")
+    return 0
+
+
 #: 하위 명령 10개(REQ-API-020).
 SUBCOMMANDS = ("parse", "md", "chunks", "render", "package", "locate", "find", "breakage-report", "bench", "serve")
 #: docengine bench의 비교 대상. docengine.bench.pipeline.ADAPTERS 키와 같아야 한다(점수판 묶음 없이 명령을 띄우려고 여기 둔다).
 BENCH_ENGINES = ("docengine", "rea-hwp")
+#: 검토 화면은 원본 문서를 그대로 보이므로 이 기계 밖에서 열리지 않게 고정한다.
+REVIEW_HOST = "127.0.0.1"
 
 
 def _write(text: str, out: Path | None) -> None:
@@ -237,6 +262,31 @@ def _serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _review(args: argparse.Namespace) -> int:
+    """파일별 검토 화면을 띄운다. REQ-API-020의 하위 명령 10개 밖의 보조 명령이고 127.0.0.1에만 묶는다."""
+    import uvicorn
+
+    from docengine.review import VIEWER_APP, create_review_app
+
+    if not args.folder.is_dir():
+        print(f"검토할 폴더가 없다: {args.folder}", file=sys.stderr)
+        return 2
+    if not (VIEWER_APP / "index.html").is_file():
+        print(
+            f"기본 뷰어 화면 빌드 산출물 {VIEWER_APP}이 없다. viewer에서 npm ci && npm run build를 먼저 한다.",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        app = create_review_app(args.folder, port=args.port)
+    except ValueError as error:
+        print(f"검토 화면을 띄우지 못했다: {error}", file=sys.stderr)
+        return 2
+    print(f"검토 화면: http://{REVIEW_HOST}:{args.port}/", flush=True)
+    uvicorn.run(app, host=REVIEW_HOST, port=args.port)
+    return 0
+
+
 def _perf(args: argparse.Namespace) -> int:
     """성능·서버 지표(TH-51~58)를 측정한다. REQ-API-020의 하위 명령 10개 밖의 점수판 보조 명령이다."""
     from docengine.bench import perf, report
@@ -335,6 +385,9 @@ def _parser() -> argparse.ArgumentParser:
     serve = commands.add_parser("serve", help="저장하지 않는 변환 서버를 띄운다")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
+    review = commands.add_parser("review", help="폴더 안 문서의 쪽 보기와 파싱 결과를 나란히 보는 검토 화면(127.0.0.1)")
+    review.add_argument("folder", type=Path)
+    review.add_argument("--port", type=int, default=8010)
     perf = commands.add_parser("perf", help="성능·서버 지표(TH-51~58)를 측정해 perf.json을 낸다")
     perf.add_argument("--corpus", default="h1", help="corpus/manifest/<이름>.csv의 이름")
     perf.add_argument("--out", required=True, type=Path)
@@ -361,6 +414,7 @@ _HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "bench": _bench,
     "serve": _serve,
     "perf": _perf,
+    "review": _review,
 }
 
 

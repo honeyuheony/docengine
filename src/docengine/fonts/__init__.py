@@ -11,6 +11,8 @@ from pathlib import Path
 from docengine.model import FontSubstitution
 
 _TABLE_PATH = Path(__file__).with_name("substitution.json")
+#: 조판 백엔드에 함께 넘기는 파생 글꼴(OFL). 만드는 법: tools/make_layout_fonts.py.
+LAYOUT_FONT_DIR = Path(__file__).with_name("layout")
 _MONOSPACE_NAME = re.compile(r"mono|courier|consol|coding|고정폭|code", re.IGNORECASE)
 _SERIF_NAME = re.compile(
     r"명조|바탕|궁서|batang|gungsuh|myeongjo|mincho|song|ming|(?<!sans[ -])serif|times|roman", re.IGNORECASE
@@ -59,10 +61,18 @@ def layout_replacements(aliases: Mapping[str, str]) -> dict[str, str]:
         for name, value in _raw_table().items()
         if value.get("reference_pc") == "same_width" and value["metric_compatible"]
     }
+    # reference_layout은 정답 PC가 그 글꼴 자리에 그린 글자 폭·줄 높이를 재현하는 LAYOUT_FONT_DIR의 글꼴이다(정답 PDF의 내장 글꼴로 측정함).
+    pairs.update(
+        {name: str(value["reference_layout"]) for name, value in _raw_table().items() if value.get("reference_layout")}
+    )
     for name, alias in aliases.items():
         if classify(name).reference_pc == "missing" and normalized_name(name) != normalized_name(alias):
             pairs.setdefault(name, classify(alias).metric_compatible or alias)
     return pairs
+
+
+def layout_font_files() -> list[Path]:
+    return sorted(LAYOUT_FONT_DIR.glob("*.ttf"))
 
 
 def normalized_name(name: str) -> str:

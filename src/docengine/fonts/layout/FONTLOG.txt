@@ -1,0 +1,49 @@
+FONTLOG for the docengine layout fonts
+======================================
+
+These fonts are Modified Versions (SIL OFL 1.1, see OFL.txt in this folder) used only by the
+LibreOffice layout backend of docengine. docengine copies them into the temporary LibreOffice
+profile (user/fonts) so that LibreOffice lays out a document the way the reference PC
+(Korean Windows 11, Word 16) drew it. They are built by tools/make_layout_fonts.py.
+
+Original files: /opt/libreoffice26.2/share/fonts/truetype in the LibreOffice 26.2.6.3 deb package
+https://downloadarchive.documentfoundation.org/libreoffice/old/26.2.6.3/deb/x86_64/LibreOffice_26.2.6.3_Linux_x86-64_deb.tar.gz
+The sha256 of every original file is checked by tools/make_layout_fonts.py.
+
+Common changes for both families
+- Glyph set reduced to Latin, Greek, Cyrillic, common punctuation and symbols
+  (U+0000-024F, U+0250-02FF, U+0300-036F, U+0370-03FF, U+0400-052F, U+1E00-1EFF, U+2000-206F,
+  U+20A0-20CF, U+2100-214F, U+2150-218F, U+2190-21FF, U+2200-22FF, U+25A0-25FF, U+FB00-FB06).
+- Hinting removed. Advance widths of the kept glyphs are unchanged unless stated below.
+- Family, full and PostScript names changed. The trademark notice (name ID 7) removed.
+
+
+Docengine Tall Sans (DocengineTallSans-Regular/Bold/Italic/BoldItalic.ttf)
+---------------------------------------------------------------------------
+Original: Noto Sans 2.015 (NotoSans-Regular/Bold/Italic/BoldItalic.ttf),
+          Copyright 2022 The Noto Project Authors, https://github.com/notofonts/latin-greek-cyrillic
+          No Reserved Font Name is declared. "Noto" is a trademark of Google LLC, so the font was renamed.
+Changed:  hhea ascender/descender/lineGap 1069/-293/0 -> 1621/-1030/0,
+          OS/2 typo ascender/descender/lineGap 1069/-293/0 -> 1621/-1030/0,
+          OS/2 usWinAscent/usWinDescent 1124/395 -> 1621/1030 (unitsPerEm 1000).
+Reason:   Word on the reference PC draws the missing font Humnst777 Lt BT with Sans Serif Collection,
+          whose Latin advance widths and PANOSE equal Noto Sans but whose line height is 2.651 em
+          (hhea of the font embedded in the reference PDFs). LibreOffice reads usWin values, so they
+          are set to the hhea values.
+
+
+Docengine Narrow Mono (DocengineNarrowMono-Regular/Bold/Italic/BoldItalic.ttf)
+-------------------------------------------------------------------------------
+Original: Liberation Mono 2.1.5 (LiberationMono-Regular/Bold/Italic/BoldItalic.ttf),
+          Digitized data copyright (c) 2010 Google Corporation with Reserved Font Arimo, Tinos and Cousine.
+          Copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation.
+          https://github.com/liberationfonts/liberation-fonts
+          The new name uses none of the Reserved Font Names (Liberation, Arimo, Tinos, Cousine).
+Changed:  every glyph outline and advance width scaled horizontally by 1126/1229 (advance 1229 -> 1126,
+          unitsPerEm 2048); hhea ascender/descender/lineGap 1705/-615/0 -> 1521/-527/350,
+          OS/2 typo values (Regular/Italic 1255/-386/0, Bold/Bold Italic 1297/-428/0) -> 1521/-527/350,
+          OS/2 usWinAscent/usWinDescent 1705/615 -> 1884/514;
+          the GPOS table removed because its mark offsets no longer fit the narrowed glyphs.
+Reason:   Consolas, installed on the reference PC, has advance width 1126 for every glyph and these
+          vertical values (font embedded in the reference PDFs). LibreOffice has no font of that width
+          and drew Consolas with the proportional Noto Sans.

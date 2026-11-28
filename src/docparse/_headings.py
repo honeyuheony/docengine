@@ -141,7 +141,8 @@ def _list_levels(elements: Sequence[Element], bodies: Sequence[str]) -> dict[int
 
     묶음을 정하는 방법은 추론이다: 같거나 더 바깥 차례의 다른 기호 줄은 쌓인 기호 항목을 닫는다. 쌓인 항목에 같은 표지가 있으면 그 형제이고
     (번호가 첫 번호로 다시 시작하면 새 묶음) 없으면 맨 위 항목의 자식이다. 표지 없는 줄과 표·그림은 맨 위 항목에 딸린 내용이다.
-    제목(스타일 제목)은 쌓인 항목을 모두 닫는다. 목차 줄은 docparse가 공용 정제에서 지우므로(1차 대조) 묶음에도 내용에도 넣지 않는다.
+    제목(스타일 제목)은 쌓인 항목을 모두 닫는다. 목차 줄은 docparse가 공용 정제에서 지우므로(1차 대조) 묶음에도 내용에도 넣지 않고,
+    딸린 내용 없이 목차 줄만 거느린 맨 위 항목(목차의 장 줄)을 닫는다. 첫 번호부터 모든 줄이 번호로 시작하는 문단은 항목이 아니라 내용이다.
     """
     roots: list[list[_Item]] = []
     stack: list[_Item] = []
@@ -152,9 +153,11 @@ def _list_levels(elements: Sequence[Element], bodies: Sequence[str]) -> dict[int
             base = element.level or 1
             continue
         if element.kind == ElementKind.PARAGRAPH and _TOC_TAIL.search(body):
+            while stack and not stack[-1].has_content:
+                stack.pop()
             continue
         text = body.strip()
-        marker = _list_marker(text) if element.kind == ElementKind.PARAGRAPH else None
+        marker = _list_marker(text) if element.kind == ElementKind.PARAGRAPH and not _embedded_list(text) else None
         if marker is None:
             if stack:
                 stack[-1].has_content = True
@@ -185,6 +188,12 @@ def _list_levels(elements: Sequence[Element], bodies: Sequence[str]) -> dict[int
             levels[item.index] = min(item.base + item.depth, MAX_LEVEL)
             pending.extend(item.children)
     return levels
+
+
+def _embedded_list(text: str) -> bool:
+    """첫 번호로 시작해 모든 줄이 번호인 여러 줄 문단(1열 표·선 없는 칸에서 펴진 목록). 추론: 시험지 답지 「③ …」「④ …」처럼 앞 항목에 이어지는 줄은 항목이다."""
+    lines = text.split("\n")
+    return len(lines) > 1 and _first_number(text) and all(typed_number(line) for line in lines)
 
 
 def _first_number(text: str) -> bool:

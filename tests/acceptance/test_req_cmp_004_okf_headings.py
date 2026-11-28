@@ -438,6 +438,45 @@ def test_table_of_contents_lines_are_neither_headings_nor_group_items() -> None:
     assert [e.kind for e in elements[:2]] == [ElementKind.PARAGRAPH] * 2
 
 
+def test_body_groups_after_a_table_of_contents_are_not_children_of_its_chapter_lines() -> None:
+    # d07(kps-ai)처럼 목차 표가 풀리면 쪽 번호 없는 장 줄만 목차 줄 사이에 남는다. 본문 묶음이 마지막 장 줄의 자식이 되면 안 된다.
+    canonical = hwp(
+        paragraph("p0", "Ⅰ. 사업개요"),
+        paragraph("p1", "   1. 사업일반\t1"),
+        paragraph("p2", "   2. 추진배경\t1"),
+        paragraph("p3", "Ⅱ. 사업추진 방향"),
+        paragraph("p4", "   1. 사업목표\t3"),
+        paragraph("p5", "1. 사업일반"),
+        body_text("p6"),
+        paragraph("p7", "2. 추진배경"),
+        body_text("p8"),
+    )
+
+    assert headings_of(canonical) == [("1. 사업일반", 1), ("2. 추진배경", 1)]
+
+
+def test_table_of_contents_line_keeps_open_items_that_already_own_content() -> None:
+    # 본문 예시 줄이 목차 줄 꼴(끝의 「……」)이어도, 내용을 이미 가진 항목은 닫지 않는다(d11 편람의 공문 예시).
+    canonical = hwp(
+        paragraph("p0", "1. 추진 배경"),
+        body_text("p1"),
+        paragraph("p2", "(결문) 수신자 기획재정부장관, 교육부장관, ……"),
+        paragraph("p3", "가. 세부 배경"),
+        body_text("p4"),
+        paragraph("p5", "나. 세부 경과"),
+        body_text("p6"),
+        paragraph("p7", "2. 추진 계획"),
+        body_text("p8"),
+    )
+
+    assert headings_of(canonical) == [
+        ("1. 추진 배경", 1),
+        ("가. 세부 배경", 2),
+        ("나. 세부 경과", 2),
+        ("2. 추진 계획", 1),
+    ]
+
+
 def okf_paragraph(text: str, source: str | None = None, page: int | None = None) -> OkfElement:
     return OkfElement(ElementKind.PARAGRAPH, 0, text=text, source_paragraph=source, page=page)
 
@@ -466,6 +505,49 @@ def test_list_groups_rise_over_finished_okf_paragraphs_without_source_records() 
     assert [e.kind for e in elements] == [ElementKind.PARAGRAPH, ElementKind.PARAGRAPH, ElementKind.TABLE] + [
         ElementKind.PARAGRAPH
     ] * 2
+
+
+def test_paragraph_of_numbered_lines_is_content_not_a_list_item() -> None:
+    # d10처럼 1열 표에서 펴진 번호 목록 문단은 첫 번호로 바깥 묶음을 끊지 않고 앞 항목에 딸린 내용이 된다.
+    body = "이 문단은 본문이며 묶음 항목에 딸린 내용이 되는 긴 글이다."
+    block = "1. 이식 사례의 종류\n2. 기증자 정보\n3. 관계의 성격"
+    elements = [
+        okf_paragraph("4. 영국"),
+        okf_paragraph("가. 법적 기준"),
+        okf_paragraph(body),
+        okf_paragraph("나. 승인 절차"),
+        okf_paragraph(block),
+        okf_paragraph("다. 사후 보고"),
+        okf_paragraph(body),
+        okf_paragraph("5. 독일"),
+        okf_paragraph(body),
+    ]
+
+    raised = raise_list_headings(elements, is_note_line)
+
+    assert [(e.text, e.level) for e in raised if e.kind == ElementKind.HEADING] == [
+        ("4. 영국", 1),
+        ("가. 법적 기준", 2),
+        ("나. 승인 절차", 2),
+        ("다. 사후 보고", 2),
+        ("5. 독일", 1),
+    ]
+
+
+def test_paragraph_of_numbered_lines_that_continues_the_group_stays_an_item() -> None:
+    # 시험지 답지처럼 「③ …\n④ …」가 앞 항목에 이어지는 형제면 항목으로 남아, 답지 줄 묶음이 딸린 내용 과반을 얻지 않는다.
+    elements = [
+        okf_paragraph("문28）함수의 값은?"),
+        okf_paragraph("① $1$"),
+        OkfElement(ElementKind.IMAGE, 0),
+        okf_paragraph("② $2$"),
+        okf_paragraph("③ $3$\n④ $4$"),
+        okf_paragraph("⑤ $5$"),
+    ]
+
+    raised = raise_list_headings(elements, is_note_line)
+
+    assert [e.text for e in raised if e.kind == ElementKind.HEADING] == []
 
 
 def test_raised_list_heading_leaves_its_note_line_as_the_next_paragraph() -> None:
@@ -761,3 +843,24 @@ def iter_headings(canonical: Canonical, tables: bool = True) -> list[Element]:
 
     walk(canonical.document.body)
     return found
+
+
+@pytest.mark.corpus
+def test_d07_body_groups_after_the_unfolded_table_of_contents_are_headings() -> None:
+    elements = okf_document(company_sample("d07")).elements
+    chapter_lines = [e for e in elements if e.text in {"Ⅰ. 사업개요", "Ⅴ. 사업자 선정 방안"}]
+    body = [(e.kind, e.level) for e in elements if e.source_paragraph in {"0:415", "0:441", "0:476", "0:533"}]
+
+    assert [(e.kind, e.source_paragraph) for e in chapter_lines] == [(ElementKind.PARAGRAPH, None)] * 2
+    assert body == [(ElementKind.HEADING, 1)] * 4
+
+
+@pytest.mark.corpus
+def test_d10_flattened_numbered_list_paragraph_is_content_and_its_group_rises() -> None:
+    elements = okf_document(company_sample("d10")).elements
+    block = next(e for e in elements if e.text.startswith("1. 이식 사례의 종류\n2. "))
+    after = elements[elements.index(block) + 1 :]
+    report = next(e for e in after if e.text.strip() == "다. 사후 보고")
+
+    assert block.kind == ElementKind.PARAGRAPH
+    assert (report.kind, report.level) == (ElementKind.HEADING, 2)

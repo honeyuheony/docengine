@@ -49,13 +49,27 @@ def _hwp_source(data: bytes, canonical: Canonical) -> HwpSource:
 def build_document(path, role: Role = Role.BODY, *, doc_id: str | None = None, image_dir=None) -> OkfDocument:  # type: ignore[no-untyped-def]  # 계약의 path·image_dir에는 형 주석이 없다
     """image_dir를 주면 그림 파일을 그 폴더에 쓰고 요소의 image_path에 적는다."""
     data, canonical, images = _read(path)
+    return document_from_canonical(data, canonical, images, os.fspath(path), role, doc_id=doc_id, image_dir=image_dir)
+
+
+def document_from_canonical(
+    data: bytes,
+    canonical: Canonical,
+    images: dict[str, tuple[bytes, str]],
+    source: str,
+    role: Role = Role.BODY,
+    *,
+    doc_id: str | None = None,
+    image_dir: str | os.PathLike[str] | None = None,
+) -> OkfDocument:
+    """이미 만든 정본으로 build_document와 같은 문서를 조립한다. data는 hwp5 원본 기록을 읽는 데만 쓴다."""
     pictures = None
     if image_dir is not None:
         folder = Path(image_dir)
         folder.mkdir(parents=True, exist_ok=True)
         pictures = picture_files(canonical, images, folder)
     return OkfDocument(
-        source=os.fspath(path),
+        source=source,
         source_kind=source_kind(canonical),
         role=role,
         doc_id=doc_id,

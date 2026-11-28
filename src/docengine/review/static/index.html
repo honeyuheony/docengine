@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>docengine 검토</title>
+    <link rel="stylesheet" href="/static/review.css" />
+  </head>
+  <body>
+    <nav class="files" aria-label="파일 목록">
+      <h1 id="folder">파일</h1>
+      <table>
+        <thead>
+          <tr><th>파일</th><th>형식</th><th>쪽</th><th>초</th><th>오류</th></tr>
+        </thead>
+        <tbody id="file-rows"></tbody>
+      </table>
+    </nav>
+    <main class="view" aria-label="쪽 보기">
+      <p id="view-title" class="title">왼쪽 목록에서 파일을 고른다.</p>
+      <iframe id="viewer" title="쪽 보기" hidden></iframe>
+      <p id="view-error" class="error" role="alert" hidden></p>
+    </main>
+    <section class="parsed" aria-label="파싱 결과">
+      <div class="tabs" role="tablist">
+        <button type="button" role="tab" data-tab="markdown" aria-selected="true">markdown</button>
+        <button type="button" role="tab" data-tab="chunks" aria-selected="false">청크</button>
+        <button type="button" role="tab" data-tab="okf" aria-selected="false">OKF 요소</button>
+        <button type="button" role="tab" data-tab="canonical" aria-selected="false">정본 JSON</button>
+      </div>
+      <label class="page-filter"><input id="page-only" type="checkbox" checked /> <span id="page-label">쪽 보기의 현재 쪽만</span></label>
+      <div id="tab-body" class="tab-body" role="tabpanel" tabindex="0"></div>
+    </section>
+    <script src="/static/review.js"></script>
+  </body>
+</html>

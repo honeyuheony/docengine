@@ -4,6 +4,8 @@
 """
 
 import io
+import itertools
+import json
 import os
 import re
 import sys
@@ -14,7 +16,7 @@ from xml.etree import ElementTree
 import pytest
 
 from docengine import api
-from docengine.engines.render import LibreOfficeBackend, RenderFailed
+from docengine.engines.render import LibreOfficeBackend, RenderFailed, render_first_working
 from docengine.fonts import layout_replacements
 
 W_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
@@ -178,3 +180,122 @@ def test_req_font_001_libreoffice_follows_docx_alt_name() -> None:
     font_table = '<w:font w:name="MinionPro-Regular"><w:altName w:val="Times New Roman"/></w:font>'
     aliases = {"MinionPro-Regular": "Times New Roman"}
     assert "LiberationSerif" in _pdf_fonts(_docx("MinionPro-Regular", "Minion words", font_table), aliases)
+
+
+def test_req_font_001_font_missing_on_reference_pc_gets_the_font_matching_its_office_drawing() -> None:
+    # 정답 PC의 Word는 Humnst777 Lt BT를 Sans Serif Collection(라틴 폭은 Noto Sans, 줄 높이 2.651em)으로 그렸다(govuk financial_close·Annex 정답).
+    pairs = layout_replacements({})
+    assert pairs.get("Humnst777 Lt BT") == "Docengine Tall Sans"
+    assert "Humnst777 BT" not in pairs
+
+
+def _fonts_listing_soffice(folder: Path) -> tuple[Path, Path]:
+    """임시 프로필 user/fonts의 파일 이름을 proof에 적고 실패로 끝나는 가짜 LibreOffice."""
+    proof = folder / "fonts.txt"
+    script = folder / "fake_soffice"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import pathlib, sys, urllib.parse\n"
+        "profile = next(a for a in sys.argv if a.startswith('-env:UserInstallation='))\n"
+        "fonts = pathlib.Path(urllib.parse.urlparse(profile.partition('=')[2]).path) / 'user' / 'fonts'\n"
+        f"pathlib.Path({str(proof)!r}).write_text('\\n'.join(sorted(p.name for p in fonts.iterdir())) if fonts.is_dir() else '')\n"
+        "sys.exit(3)\n"
+    )
+    script.chmod(0o755)
+    return script, proof
+
+
+def test_req_font_001_layout_fonts_reach_libreoffice_profile(tmp_path: Path) -> None:
+    script, proof = _fonts_listing_soffice(tmp_path)
+    with pytest.raises(RenderFailed):
+        LibreOfficeBackend(str(script)).render(b"x", ".docx", None, 30.0)
+    assert proof.read_text("utf-8").split("\n") == [
+        "DocengineNarrowMono-Bold.ttf",
+        "DocengineNarrowMono-BoldItalic.ttf",
+        "DocengineNarrowMono-Italic.ttf",
+        "DocengineNarrowMono-Regular.ttf",
+        "DocengineTallSans-Bold.ttf",
+        "DocengineTallSans-BoldItalic.ttf",
+        "DocengineTallSans-Italic.ttf",
+        "DocengineTallSans-Regular.ttf",
+    ]
+
+
+def test_req_font_001_font_folder_keeps_layout_fonts_out_of_libreoffice_profile(tmp_path: Path) -> None:
+    script, proof = _fonts_listing_soffice(tmp_path)
+    fonts = tmp_path / "licensed"
+    fonts.mkdir()
+    with pytest.raises(RenderFailed):
+        LibreOfficeBackend(str(script)).render(b"x", ".docx", fonts, 30.0)
+    assert proof.read_text("utf-8") == ""
+
+
+def test_req_font_001_font_dir_variable_reaches_libreoffice_instead_of_layout_fonts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fonts = tmp_path / "licensed"
+    fonts.mkdir()
+    proof = tmp_path / "proof.txt"
+    script = tmp_path / "fake_soffice"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys, urllib.parse\n"
+        "profile = next(a for a in sys.argv if a.startswith('-env:UserInstallation='))\n"
+        "user = pathlib.Path(urllib.parse.urlparse(profile.partition('=')[2]).path) / 'user'\n"
+        "listed = sorted(p.name for p in (user / 'fonts').iterdir()) if (user / 'fonts').is_dir() else []\n"
+        "config = pathlib.Path(os.environ['FONTCONFIG_FILE']).read_text() if 'FONTCONFIG_FILE' in os.environ else ''\n"
+        f"pathlib.Path({str(proof)!r}).write_text(json.dumps([listed, config, (user / 'registrymodifications.xcu').read_text()]))\n"
+        "sys.exit(3)\n"
+    )
+    script.chmod(0o755)
+    monkeypatch.delenv("FONTCONFIG_FILE", raising=False)
+    monkeypatch.setenv("DOCENGINE_FONT_DIR", str(fonts))
+    output, failures = render_first_working(
+        [LibreOfficeBackend(str(script))], b"x", ".docx", 30.0, {"Consolas": "Consolas"}
+    )
+    listed, config, profile = json.loads(proof.read_text("utf-8"))
+    assert (output, len(failures)) == (None, 1)
+    assert listed == []
+    assert f"<dir>{fonts}</dir>" in config
+    assert _font_pairs(profile) == {}
+
+
+@needs_real_libreoffice
+def test_req_font_001_libreoffice_spaces_lines_like_office_for_humnst777_light() -> None:
+    import pymupdf  # type: ignore[import-untyped]
+
+    assert REAL_COMMAND is not None
+    words = " ".join(["validation"] * 60)
+    pdf = LibreOfficeBackend(REAL_COMMAND).render(_docx("Humnst777 Lt BT", words), ".docx", None, 120.0).pdf
+    page = pymupdf.open(stream=pdf, filetype="pdf")[0]
+    spans = [line["spans"][0] for block in page.get_text("dict")["blocks"] for line in block.get("lines", [])]
+    # span의 글꼴 이름은 pymupdf가 줄이므로 쪽 자원의 BaseFont로 본다.
+    assert {re.sub(r"^[A-Z]{6}\+", "", font[3]) for font in page.get_fonts()} == {"DocengineTallSans-Regular"}
+    # 정답 PDF에서 10pt 글줄이 26.4pt 간격이었다(Sans Serif Collection hhea 1621+1030, 1000 단위). 바꾸기 전에는 이 문서를 Noto Serif로 그렸다.
+    pitches = {round((b["origin"][1] - a["origin"][1]) / a["size"], 2) for a, b in itertools.pairwise(spans)}
+    assert pitches == {2.65}
+
+
+def test_req_font_001_consolas_gets_a_monospace_font_of_the_same_width() -> None:
+    # 정답 PC에 있는 Consolas(모든 글자 폭 1126/2048em)를 LibreOffice는 비례 폭 Noto Sans로 그렸다(oasis stix·taxii).
+    assert layout_replacements({}).get("Consolas") == "Docengine Narrow Mono"
+
+
+@needs_real_libreoffice
+def test_req_font_001_libreoffice_draws_consolas_at_its_width() -> None:
+    import pymupdf
+
+    assert REAL_COMMAND is not None
+    pdf = LibreOfficeBackend(REAL_COMMAND).render(_docx("Consolas", "il" * 20), ".docx", None, 120.0).pdf
+    page = pymupdf.open(stream=pdf, filetype="pdf")[0]
+    assert {re.sub(r"^[A-Z]{6}\+", "", font[3]) for font in page.get_fonts()} == {"DocengineNarrowMono-Regular"}
+    chars = [
+        (char["origin"][0], span["size"])
+        for block in page.get_text("rawdict")["blocks"]
+        for line in block["lines"]
+        for span in line["spans"]
+        for char in span["chars"]
+    ]
+    # Consolas의 글자 폭은 1126/2048em이다. LibreOffice가 글자 위치를 1/20pt 격자에 놓으므로 줄 전체의 평균 폭으로 본다.
+    (first, size), (last, _) = chars[0], chars[-1]
+    assert abs((last - first) / (len(chars) - 1) / size - 1126 / 2048) < 0.002
