@@ -153,7 +153,7 @@ def _body_size(elements: Sequence[Element]) -> float | None:
     return min(sizes, key=lambda size: (-sizes[size], size)) if sizes else None
 
 
-def _can_be_heading(text: str) -> bool:
+def can_be_heading(text: str) -> bool:
     if (
         _CAPTION.match(text)
         or _LOWERCASE_START.match(text)
@@ -264,13 +264,20 @@ def mark_headings(elements: Sequence[Element]) -> list[Element]:
     for element in candidates:
         text = element.text or ""
         # 쪽을 넘어 이어 붙인 요소는 문단이다.
-        if not _can_be_heading(text) or len(element.anchors) > 1:
+        if not can_be_heading(text) or len(element.anchors) > 1:
             continue
         (size, bold), _ = min(_style_chars(element).items(), key=lambda item: (-item[1], item[0]))
         if size > body * _HEADING_SIZE_RATIO and len(text) < _HEADING_MAX_CHARS:
             enlarged[element.id] = size
         elif bold and size == body and len(text) < _BOLD_HEADING_MAX_CHARS:
             emphasized.add(element.id)
+    return headings_from_candidates(elements, enlarged, emphasized)
+
+
+def headings_from_candidates(
+    elements: Sequence[Element], enlarged: dict[str, float], emphasized: set[str]
+) -> list[Element]:
+    """본문보다 큰 후보(요소 id → 크기)와 굵은 후보에서 표 머리글·목차·머리말·강조 묶음을 빼고 크기 차례로 등급을 매긴다."""
     emphasized = _without_emphasized_blocks(elements, emphasized)
     found = {*enlarged, *emphasized}
     excluded = (

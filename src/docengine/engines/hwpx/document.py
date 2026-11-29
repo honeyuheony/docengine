@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import re
 import zipfile
@@ -18,7 +19,7 @@ from docengine.engines.hwp.markers import is_layout_table
 from docengine.engines.limits import DEFAULT_LIMITS, LimitGuard
 from docengine.engines.ooxml import parse_part
 from docengine.errors import ErrorCode, ParseError
-from docengine.model import Border, Borders, CellInfo, FormatCode, Kind, TableInfo, address
+from docengine.model import Border, Borders, CellInfo, FormatCode, HeadingSource, Kind, TableInfo, address
 
 _SECTION_FILE = re.compile(r"Contents/section(\d+)\.xml")
 #: hp:t 안의 빈 요소 → hwp5 문단 글의 같은 글자(탭 9, 줄바꿈 10, 하이픈 24, 묶음 빈칸 30, 고정폭 빈칸 31).
@@ -47,6 +48,7 @@ class HwpxNode:
     text: str | None = None
     children: list[HwpxNode] = field(default_factory=list)
     heading_level: int | None = None
+    heading_source: HeadingSource | None = None
     table: TableInfo | None = None
     cell: CellInfo | None = None
     #: 제목 판정에 쓰는 문단 겉모양. 글자 모양을 읽지 못한 문단과 문단이 아닌 요소는 None.
@@ -178,7 +180,15 @@ class _TreeBuilder:
             outline = self.outline_levels.get(paragraph.get("paraPrIDRef", "")) if kind == Kind.PARAGRAPH else None
             if outline is not None and text.strip():
                 level = min(outline + 1, _MAX_HEADING_LEVEL)
-                nodes.append(HwpxNode(paragraph_address, Kind.HEADING, text=text, heading_level=level))
+                nodes.append(
+                    HwpxNode(
+                        paragraph_address,
+                        Kind.HEADING,
+                        text=text,
+                        heading_level=level,
+                        heading_source=HeadingSource.OUTLINE_LEVEL,
+                    )
+                )
             else:
                 look = self.look_of(paragraph, text, shapes) if kind == Kind.PARAGRAPH else None
                 nodes.append(HwpxNode(paragraph_address, kind, text=text, look=look))
@@ -311,11 +321,23 @@ def read_tree(data: bytes, guard: LimitGuard | None = None) -> HwpxTree:
 
 
 def _promote_by_look(body: list[HwpxNode]) -> None:
-    """hwp5 TreeBuilder._promote_by_look과 같은 규칙: 개요 제목이 없는 문서에서만 겉모양으로 제목을 고른다."""
-    if any(node.heading_level for node in _all_nodes(body)):
+    """hwp5 TreeBuilder._promote_by_look과 같은 규칙: 표 밖에 개요 제목이 없는 문서에서만 겉모양으로 제목을 고른다."""
+    if any(node.heading_level for node in _outside_tables(body)):
         return
-    for node, level, _source in look_headings(body, lambda node: node.look).headings:
-        node.kind, node.heading_level = Kind.HEADING, level
+    promoted = look_headings(body, lambda node: node.look)
+    for node, level, source in promoted.headings:
+        node.kind, node.heading_level, node.heading_source = Kind.HEADING, level, source
+    # 제목이 든 상자를 md가 표로 내면 청크 나누기가 그 제목을 보지 못한다. 배치용 표는 md가 본문과 제목 줄로 낸다.
+    for box in promoted.boxes:
+        if box.table is not None:
+            box.table = dataclasses.replace(box.table, layout_table=True)
+
+
+def _outside_tables(nodes: Iterable[HwpxNode]) -> Iterator[HwpxNode]:
+    for node in nodes:
+        yield node
+        if node.kind is not Kind.TABLE:
+            yield from _outside_tables(node.children)
 
 
 def _all_nodes(nodes: Iterable[HwpxNode]) -> Iterator[HwpxNode]:

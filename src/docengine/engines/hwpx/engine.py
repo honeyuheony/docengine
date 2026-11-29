@@ -6,7 +6,7 @@ from docengine.engines.base import Engine, EngineContext, EngineOptions
 from docengine.engines.flow_document import flow_canonical, flow_element
 from docengine.engines.hwpx.document import HwpxNode, read_tree
 from docengine.errors import WarningCode
-from docengine.model import Canonical, Element, FormatCode, HeadingInfo, HeadingSource, WarningRecord
+from docengine.model import Canonical, Element, FormatCode, HeadingInfo, WarningRecord
 
 ENGINE_NAME = "docengine-hwpx"
 ENGINE_VERSION = "1"
@@ -15,7 +15,9 @@ NO_PAGES = WarningRecord(WarningCode.RENDER_DEGRADED, "hwpx 조판 엔진이 없
 
 
 def _element(node: HwpxNode) -> Element:
-    heading = HeadingInfo(node.heading_level, HeadingSource.OUTLINE_LEVEL) if node.heading_level else None
+    heading = (
+        HeadingInfo(node.heading_level, node.heading_source) if node.heading_level and node.heading_source else None
+    )
     return flow_element(
         node.id,
         node.kind,

@@ -10,7 +10,7 @@
 | `p.csv` | P 공개 벤치마크(opendataloader-bench 200건, OmniDocBench 1651쪽) | 1851 | `fetch_corpus.py --bundle p --out <폴더>`로 내려받은 폴더 |
 | `p-pdf.csv` | P의 opendataloader-bench PDF 200건을 입력 PDF 자체로 채점하는 묶음(TH-04 대리 측정) | 200 | `p.csv`와 같은 폴더 |
 | `o-docx-seed.csv` | O 오피스 화질 묶음의 docx 시작 표본 | 37 | M0 조판 시간 측정에 쓴 docx 폴더(예: `/home/kwh1019/proj/docengine/data/docx-sample/lo-timing-20261101`) |
-| `parse-gold.csv` | 파싱 품질 정답 묶음(docx 73, pptx 73, xlsx 24, hwpx 143, 이미지 30). 채점 척도는 `docs/spec/parse-quality.md` | 343 | 아래 「parse-gold 폴더 구성」의 폴더 |
+| `parse-gold.csv` | 파싱 품질 정답 묶음(docx 73, pptx 73, xlsx 24, hwpx 143, 이미지 56: 영어 30, 한국어 26). 채점 척도는 `docs/spec/parse-quality.md` | 369 | 아래 「parse-gold 폴더 구성」의 폴더 |
 | `benchmarks.yaml` | P 묶음 벤치마크 세 개의 고정 revision·규모·라이선스·확인 방법 | 3 | — |
 
 `p-pdf.csv`의 정답은 입력 PDF 자체이고(`truth_location`이 `location`과 같다), 점수판은 정답을 MuPDF로 읽고 PDF 엔진은 문서를 PDFium으로 읽는다. 16.2절 표에 TH-04를 쓰는 묶음이 없어 이 묶음의 TH-04 값은 대리 측정이다.
@@ -43,7 +43,7 @@ H1은 rea-hwp 말뭉치의 `manifest.csv` 561행 가운데 `other/` 아래 13건
 | `docx-sample`, `pptx-sample`, `xlsx-judge` | o-office와 같은 표본(GOV.UK·LibreOffice·Apache POI) |
 | `docx-judge/docling`, `pptx-judge/docling` | docling 커밋 0fa0918의 `tests/data` 표본(MIT) |
 | `odl-bench` | opendataloader-bench 커밋 7af1d8f(이미지 표본의 원본 PDF와 정답 md) |
-| `hwp-corpus` | rea-hwp 말뭉치 폴더. `_clones/hwpjs`(hwpjs 커밋 e095e1c, MIT)의 hwpx를 쓴다 |
+| `hwp-corpus` | rea-hwp 말뭉치 폴더. `_clones/hwpjs`(hwpjs 커밋 e095e1c, MIT)의 hwpx와, 한국어 이미지 표본의 원본인 `ref2022/`(말뭉치 hwp를 한글 2022로 변환한 PDF)·`manifest.csv`(그 hwp의 출처·이용 조건)를 쓴다 |
 | `bench/parse-gold/inputs` | 이 묶음을 만들며 내려받은 표본: Apache POI 커밋 39edce9의 `test-data/slideshow` pptx, rhwp 커밋 981ce66의 `fuzz/corpus/parse_hwpx`, hwpxlib 커밋 5c41a49의 hwpx. 행마다 `source`에 커밋을 고정한 주소가 있다 |
 | `bench/parse-gold/image`, `bench/parse-gold/gold` | `tools/parse_gold build`가 만든 이미지 표본(PNG)과 정답 JSON |
 

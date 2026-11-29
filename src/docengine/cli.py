@@ -72,7 +72,7 @@ def _structure_bench(args: argparse.Namespace, manifest: Path, root: Path) -> in
     built = structure_pipeline.run_structure_bench(
         manifest=manifest, root=root, out=args.out, corpus=args.corpus, limit=args.limit, jobs=args.jobs
     )
-    for fmt, values in built["formats"].items():
+    for fmt, values in [*built["formats"].items(), *built["groups"].items()]:
         shown = "  ".join(f"{name}={values[name]['value']}" for name in ("PQ-01", "PQ-02", "PQ-03", "PQ-04", "PQ-05"))
         print(
             f"{fmt}: documents={values['documents']} error={values['error']} unchecked={values['unchecked']}  {shown}"

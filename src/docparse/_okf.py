@@ -10,7 +10,7 @@ from docengine.model import Canonical, FormatCode, Kind
 from docengine.model import Element as CanonicalElement
 from docengine.model.traverse import iter_draw_items
 from docengine.model.types import NOTE_KINDS, Image
-from docparse._headings import compat_heading_levels, raise_list_headings
+from docparse._headings import compat_heading_levels, raise_engine_headings, raise_list_headings
 from docparse._unfold import RowBlock, is_text_box_table, normalize, row_blocks
 from docparse.document import Cell, Element, ElementKind, Table
 
@@ -138,11 +138,16 @@ class _Flattener:
         source: HwpSource,
         pictures: Mapping[str, Path | None] | None,
         visible_tables: bool = False,
+        engine_headings: bool = False,
     ) -> None:
         self.source = source
         self.pictures = pictures
         #: 참이면 docparse 기본 출력처럼 칸 선으로 표를 나누고 선 없는 행을 푼다. 거짓이면 파일 격자 그대로다.
         self.visible_tables = visible_tables
+        #: 참이면 docparse 규칙이 끝난 뒤 남은 문단 가운데 정본 제목이던 것을 엔진 단계의 제목으로 바꾼다(hwp5만 해당).
+        self.engine_headings = engine_headings
+        #: id(OKF 문단) → (그 문단, 엔진 제목 단계). 정리 단계 뒤에도 같은 객체로 남은 문단만 바꾼다.
+        self.engine_heading_paragraphs: dict[int, tuple[Element, int]] = {}
         self.elements: list[Element] = []
         #: 정본 문단 id → 그 문단에서 만든 OKF 요소. 자리를 모르는 수식을 같은 문단 글에 덧붙일 때 찾는다.
         self.by_source: dict[str, Element] = {}
@@ -190,6 +195,9 @@ class _Flattener:
         if self.heading_levels is not None:
             # 5) 개조식 묶음 승격은 공용 층이라 풀린 문단과 펴진 문단도 대상이다(4절). 6) 경로는 그 뒤에 센다.
             self.elements = raise_list_headings(self.elements, _is_note_line)
+        if self.engine_heading_paragraphs:
+            # 묶음 승격 뒤라서 docparse 규칙이 정한 제목과 단계는 그대로 두고, 남은 문단만 바꾼다.
+            self.elements = raise_engine_headings(self.elements, self.engine_levels(), _is_note_line)
         for order, (okf, path) in enumerate(zip(self.elements, element_section_paths(self.elements), strict=True), 1):
             okf.reading_order = order
             okf.section_path = path
@@ -328,6 +336,15 @@ class _Flattener:
             self.walk(child, cell)
         self.emit_notes_of([element.id])
 
+    def engine_levels(self) -> dict[int, int]:
+        """요소 차례 → 엔진 제목 단계. 묶음 승격이 제목으로 바꾼 문단은 새 객체라서 들지 않는다."""
+        levels: dict[int, int] = {}
+        for index, element in enumerate(self.elements):
+            kept = self.engine_heading_paragraphs.get(id(element))
+            if kept is not None and kept[0] is element:
+                levels[index] = kept[1]
+        return levels
+
     def heading_level(self, element: CanonicalElement) -> int | None:
         """OKF 제목 등급. 호환 계층 판정이 없는 문서는 정본 제목 등급이고, 있으면 판정이 문단을 제목으로, 제목을 문단으로 바꾼다."""
         if self.heading_levels is not None:
@@ -352,7 +369,12 @@ class _Flattener:
         item = element.list_item if element.kind is not Kind.HEADING else None
         marker = item.marker if item is not None else None
         depth = item.depth + 1 if item is not None else None
-        self.emit(element, ElementKind.PARAGRAPH, numbered=numbered, text=text, list_marker=marker, list_level=depth)
+        paragraph = self.emit(
+            element, ElementKind.PARAGRAPH, numbered=numbered, text=text, list_marker=marker, list_level=depth
+        )
+        if self.engine_headings and self.heading_levels is not None and element.kind is Kind.HEADING:
+            level = element.heading.level if element.heading is not None else 1
+            self.engine_heading_paragraphs[id(paragraph)] = (paragraph, level)
 
     def add_formula(self, formula: CanonicalElement) -> None:
         text = _formula_text(formula)
@@ -628,9 +650,10 @@ def okf_elements(
     pictures: Mapping[str, Path | None] | None = None,
     *,
     visible_tables: bool = False,
+    engine_headings: bool = False,
 ) -> list[Element]:
     """pictures를 주면 그림 요소에 image_path나 image_error를 채운다. visible_tables는 docparse HwpExtractor의 같은 이름 필드다."""
-    return _Flattener(canonical, source, pictures, visible_tables).run(
+    return _Flattener(canonical, source, pictures, visible_tables, engine_headings).run(
         canonical.document.body, canonical.document.furniture
     )
 

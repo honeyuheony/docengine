@@ -1,6 +1,6 @@
 """REQ-ENG-013: hwpx는 hwp5와 같은 문서 모델을 만든다.
 
-같은 내용을 hwp5와 hwpx로 저장한 쌍(hwpjs 시험 자료)에서 두 문서 모델의 요소 id·종류·글이 100% 같은지 본다.
+같은 내용을 hwp5와 hwpx로 저장한 쌍(hwpjs 시험 자료)에서 두 문서 모델의 요소 id·종류·글과 제목 단계·출처가 100% 같은지 본다.
 조판 모델(쪽)과 H2 무결 문서 비율(TH-02)은 hwpx 조판과 짝 정답 PDF가 없어 이 시험 밖이다.
 """
 
@@ -12,9 +12,10 @@ from functools import cache
 import pytest
 from external_inputs import corpus_root
 
+from docengine import api
 from docengine.engines.hwp import convert
 from docengine.engines.hwpx import HwpxNode, read_tree
-from docengine.model import Kind, iter_all_elements
+from docengine.model import Document, HeadingSource, Kind, iter_all_elements
 
 CORPUS = corpus_root()
 PAIR_DIR = "_clones/hwpjs/legacy/rust/crates/hwp-core/tests/fixtures"
@@ -61,6 +62,45 @@ def all_hwpx_rows(name: str) -> tuple[Row, ...]:
 @pytest.mark.corpus
 def test_hwpx_pair_has_same_ids_kinds_and_text(name: str) -> None:
     assert all_hwpx_rows(name) == hwp5_rows(name)
+
+
+HeadingRow = tuple[str, int, HeadingSource]
+
+
+def heading_rows(document: Document) -> tuple[HeadingRow, ...]:
+    return tuple((e.id, e.heading.level, e.heading.source) for e in iter_all_elements(document) if e.heading)
+
+
+@cache
+def hwp5_document(name: str) -> Document:
+    return convert(pair_bytes(name, "hwp")).canonical.document
+
+
+def hwpx_document(name: str) -> Document:
+    return api.parse(pair_bytes(name, "hwpx"), "a.hwpx").document
+
+
+@pytest.mark.parametrize("name", PAIRS)
+@pytest.mark.corpus
+def test_hwpx_pair_has_same_heading_levels_and_sources(name: str) -> None:
+    assert heading_rows(hwpx_document(name)) == heading_rows(hwp5_document(name))
+
+
+def layout_rows(document: Document) -> tuple[tuple[str, bool], ...]:
+    return tuple((e.id, e.table.layout_table) for e in iter_all_elements(document) if e.table is not None)
+
+
+@pytest.mark.parametrize("name", PAIRS)
+@pytest.mark.corpus
+def test_hwpx_pair_marks_same_tables_as_layout_tables(name: str) -> None:
+    assert layout_rows(hwpx_document(name)) == layout_rows(hwp5_document(name))
+
+
+@pytest.mark.corpus
+def test_pairs_cover_headings_chosen_by_look() -> None:
+    sources = {source for name in PAIRS for _, _, source in heading_rows(hwp5_document(name))}
+
+    assert {HeadingSource.OUTLINE_LEVEL, HeadingSource.FONT_EMPHASIS, HeadingSource.NUMBER_MARKER} <= sources
 
 
 @pytest.mark.corpus

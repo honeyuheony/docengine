@@ -8,6 +8,7 @@ import http.server
 import io
 import json
 import os
+import re
 import stat
 import sys
 import threading
@@ -36,7 +37,7 @@ from docengine.engines.render import (
     render_first_working,
 )
 from docengine.engines.render.converted import ConvertedEngine
-from docengine.engines.render.pages import _TextPool, visible_symbols
+from docengine.engines.render.pages import _PAGE_TOKEN, _TextPool, visible_symbols
 from docengine.errors import ErrorCode, ParseError, WarningCode
 from docengine.model import DECORATION, Canonical, Element, FontClass, FormatCode, GlyphRun, IdStability, Kind, Method
 from docengine.model.serialize import from_json, merge, split
@@ -603,6 +604,167 @@ def test_req_link_009_decomposed_hangul_maps_composed_glyph_to_its_first_jamo() 
         (0, 0), (0, 2), (0, 5), (0, 6), (0, 7), (0, 8),
         (1, 0), (1, 1), (1, 3), (1, 4),
     ]  # fmt: skip
+
+
+def _two_page_pdf(first: list[str], second: list[str]) -> bytes:
+    """두 쪽짜리 PDF. 쪽마다 글줄 하나씩 Helvetica로 그린다."""
+    streams = [
+        "".join(f"BT /F1 12 Tf 72 {720 - 20 * index} Td ({line}) Tj ET\n" for index, line in enumerate(lines)).encode()
+        for lines in (first, second)
+    ]
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> >> >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources << /Font << /F1 7 0 R >> >> >>",
+        *(b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"endstream" for stream in streams),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Producer (LibreOffice 26.2.6.3) >>",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += str(number).encode() + b" 0 obj\n" + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 " + str(len(objects) + 1).encode() + b"\n0000000000 65535 f \n"
+    for offset in offsets:
+        out += f"{offset:010d} 00000 n \n".encode()
+    out += b"trailer\n<< /Size " + str(len(objects) + 1).encode() + b" /Root 1 0 R /Info 8 0 R >>\nstartxref\n"
+    out += str(xref).encode() + b"\n%%EOF\n"
+    return bytes(out)
+
+
+def test_req_link_009_repeated_passage_links_to_unused_copy_not_earlier_used_copy(
+    tmp_path: Path, clean_environment: pytest.MonkeyPatch
+) -> None:
+    # 같은 문단이 두 절에 있고 1쪽이 앞 사본을 이미 썼다. 2쪽 단어를 그 사본과 맞추면 잇지 못한 긴 단어가
+    # 문서 전체 검색으로 가서, 쪽에 그리지 않은 목차 줄 「Endpoints 12」가 2쪽을 얻는다.
+    repeated = "this Endpoint supports filtering as defined in section"
+    unrelated = " ".join(f"f{number:04d}" for number in range(200))
+    first_page = ["Alpha beta gamma delta epsilon zeta eta theta", repeated, "Closing words of the first part here"]
+    paragraphs = ["Endpoints 12", first_page[0], repeated, first_page[2], unrelated, repeated]
+    clean_environment.setenv(
+        "DOCENGINE_SOFFICE_COMMAND", str(_fake_soffice(tmp_path, _two_page_pdf(first_page, [repeated])))
+    )
+    canonical = api.parse(_docx(paragraphs), filename="a.docx")
+    elements = list(iter_all_elements(canonical.document))
+    toc, later_copy = elements[0], elements[5]
+    assert toc.anchors == ()
+    assert [anchor.page for anchor in later_copy.anchors] == [2]
+    words = [(match.start(), match.end()) for match in re.finditer(r"\S+", repeated)]
+    assert [(entry.start, entry.end) for entry in later_copy.glyph_map] == words
+
+
+def test_req_link_009_word_with_one_used_letter_still_holds_its_passage_together(
+    tmp_path: Path, clean_environment: pytest.MonkeyPatch
+) -> None:
+    # 1쪽의 쪽 번호 「1」이 이웃 찾기로 「1st」의 첫 글자를 가져간다. 그 단어를 차례 맞추기에서 빼면 문단이 짧은 앞
+    # 조각(4단어)과 뒤로 갈라지고, 지난 쪽 끝(last 뒤)에서 먼 짧은 조각은 버려진다. 2쪽 끝 문단(after)이 커서를 다시
+    # 멀리 보내 이웃 찾기도 「For ships … before」에 닿지 못한다.
+    letters = "abcdeghijkmnpqruvwxyz"
+    unrelated = " ".join(a + b + c for a in letters[:7] for b in letters[7:14] for c in letters[14:20])
+    first = "Alpha beta gamma delta epsilon zeta eta theta iota kappa"
+    passage = "For ships constructed before 1st July 2004 the record must provide the history of the ship"
+    last = "Omega psi chi phi upsilon tau sigma rho pi omicron"
+    after = "Closing remarks follow on the second page of this short form"
+    clean_environment.setenv(
+        "DOCENGINE_SOFFICE_COMMAND",
+        str(_fake_soffice(tmp_path, _two_page_pdf([first, "Page 1 of 3", last], [passage, after]))),
+    )
+    canonical = api.parse(_docx([first, passage, unrelated, last, after]), filename="a.docx")
+    element = list(iter_all_elements(canonical.document))[1]
+    words = [(match.start(), match.end()) for match in re.finditer(r"\S+", passage)]
+    words[4] = (29, 30)  # 「1st」 가운데 1쪽 쪽 번호가 가져간 「1」만 이 문단에 이어진다
+    assert [(entry.start, entry.end) for entry in element.glyph_map] == words
+
+
+def test_req_link_009_contents_line_with_dot_leader_links_title_and_page_number(
+    tmp_path: Path, clean_environment: pytest.MonkeyPatch
+) -> None:
+    # 조판한 목차 줄은 제목과 쪽 번호 사이를 점선으로 채워 「899N0034......24」를 한 단어로 그린다. 문서 글은 「899N0034 24」다.
+    line = "How to resolve Validation 899N0034 24"
+    clean_environment.setenv(
+        "DOCENGINE_SOFFICE_COMMAND",
+        str(_fake_soffice(tmp_path, _pdf(["Contents", "How to resolve Validation 899N0034......24"]))),
+    )
+    canonical = api.parse(_docx(["Contents", line]), filename="a.docx")
+    contents_line = list(iter_all_elements(canonical.document))[1]
+    words = [(match.start(), match.end()) for match in re.finditer(r"\S+", line)]
+    assert [(entry.start, entry.end) for entry in contents_line.glyph_map] == words
+
+
+def test_req_link_009_contents_line_with_ellipsis_leader_links_title_and_page_number(
+    tmp_path: Path, clean_environment: pytest.MonkeyPatch
+) -> None:
+    # 말줄임표(…) 둘 이상도 리더다. 0xBC는 Helvetica 표준 부호화의 말줄임표다.
+    line = "How to resolve Validation 899N0034 24"
+    content = b"BT /F1 12 Tf 72 720 Td (Contents) Tj ET\nBT /F1 12 Tf 72 700 Td (How to resolve Validation 899N0034\xbc\xbc\xbc24) Tj ET\n"
+    clean_environment.setenv("DOCENGINE_SOFFICE_COMMAND", str(_fake_soffice(tmp_path, _pdf_from_content(content))))
+    canonical = api.parse(_docx(["Contents", line]), filename="a.docx")
+    contents_line = list(iter_all_elements(canonical.document))[1]
+    words = [(match.start(), match.end()) for match in re.finditer(r"\S+", line)]
+    assert [(entry.start, entry.end) for entry in contents_line.glyph_map] == words
+
+
+@pytest.mark.parametrize(
+    "dotted",
+    [
+        "Name of applicant ........................",
+        "Date ........ Signature ........",
+        "Introduction ........ 3",
+        "values a, b, c, ... and so on .... more",
+    ],
+    ids=["form-blank", "two-form-blanks", "typed-contents-line", "four-dot-ellipsis"],
+)
+def test_req_link_009_dots_written_in_document_text_keep_their_glyph_map(
+    tmp_path: Path, clean_environment: pytest.MonkeyPatch, dotted: str
+) -> None:
+    # 기입란·손으로 친 목차처럼 문서 글 자체에 든 점선은 쪽에도 같은 단어로 그려진다. 리더로 보고 버리면 그 점의 글자 대응이 사라진다.
+    paragraphs = ["Application form for the grant", dotted, "Closing words here"]
+    clean_environment.setenv("DOCENGINE_SOFFICE_COMMAND", str(_fake_soffice(tmp_path, _pdf(paragraphs))))
+    canonical = api.parse(_docx(paragraphs), filename="a.docx")
+    element = list(iter_all_elements(canonical.document))[1]
+    words = [(match.start(), match.end()) for match in re.finditer(r"\S+", dotted)]
+    assert [(entry.start, entry.end) for entry in element.glyph_map] == words
+
+
+def test_req_link_009_contents_leader_does_not_take_dots_of_distant_form_blank(
+    tmp_path: Path, clean_environment: pytest.MonkeyPatch
+) -> None:
+    # 1쪽 목차 줄의 리더는 문서 글에 없다. 점 여덟 개는 긴 단어라 문서 전체에서 찾으면 2쪽 기입란의 점을 가져가 그 칸이 1쪽을 얻는다.
+    letters = "abcdeghijkmnpqruvwxyz"
+    filler = [a + b + c for a in letters[:7] for b in letters[7:14] for c in letters[14:21]]
+    unrelated = " ".join(filler)
+    second_page = [" ".join(filler[start : start + 12]) for start in range(0, len(filler), 12)]
+    blank = "Name ........"
+    clean_environment.setenv(
+        "DOCENGINE_SOFFICE_COMMAND",
+        str(_fake_soffice(tmp_path, _two_page_pdf(["Contents", "Introduction........3"], [*second_page, blank]))),
+    )
+    canonical = api.parse(_docx(["Contents", "Introduction 3", unrelated, blank]), filename="a.docx")
+    element = list(iter_all_elements(canonical.document))[3]
+    assert [anchor.page for anchor in element.anchors] == [2]
+    assert [(entry.start, entry.end) for entry in element.glyph_map] == [(0, 4), (5, 13)]
+
+
+def test_req_link_009_three_dots_stay_inside_the_word_and_four_dots_split_it() -> None:
+    # 점 셋은 말줄임이라 문서 글처럼 한 단어로 둔다. 점 넷부터 리더로 끊는다.
+    assert [match.group() for match in _PAGE_TOKEN.finditer("wait...what 899N0034....24")] == [
+        "wait...what", "899N0034", "....", "24",
+    ]  # fmt: skip
+    assert [match.group() for match in _PAGE_TOKEN.finditer("so… on 3……4")] == ["so…", "on", "3", "……", "4"]
+
+
+def test_req_link_009_take_from_middle_of_word_frees_that_word_once_all_letters_are_used() -> None:
+    # 「1st」의 「1」을 먼저 쓰고 「st」를 단어 가운데부터 쓴다. 그 단어를 보지 않으면 다 쓴 단어가 차례 맞추기에 남는다.
+    pool = _TextPool(consuming=True)
+    pool.add(Element("p", Kind.PARAGRAPH, "p", Method.SOURCE_STRUCTURE, (), text="before 1st July"))
+    pool.finish()
+    pool.take(6, 1)
+    assert pool.free_words == ["before", "1st", "July"]
+    pool.take(7, 2)
+    assert pool.free_words == ["before", "", "July"]
 
 
 def _fake_converter(folder: Path, converted: bytes, sleep: float = 0.0) -> Path:

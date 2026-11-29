@@ -9,7 +9,7 @@ from dataclasses import replace
 from docengine.engines.base import EngineContext
 from docengine.engines.image.decode import open_image
 from docengine.engines.image.page_model import PageOcr, PagePicture, page_from_text
-from docengine.engines.image.page_tables import page_text_and_tables
+from docengine.engines.image.page_structure import page_text_tables_and_headings
 from docengine.engines.image.vlm import VlmGate
 from docengine.errors import WarningCode
 from docengine.model import (
@@ -51,7 +51,7 @@ def convert(data: bytes, ocr: PageOcr, ctx: EngineContext, engine_name: str, eng
             decoded.sha256,
             decoded.media_type,
         )
-        runs, read_elements = page_text_and_tables(
+        runs, read_elements = page_text_tables_and_headings(
             number,
             decoded.upright,
             picture.width_pt / picture.pixel_width,

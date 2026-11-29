@@ -140,6 +140,89 @@ def test_hwpx_with_outline_keeps_only_outline_headings() -> None:
     assert found == [("개요 제목", 1)]
 
 
+def hwpx_heading_sources(paragraphs: list[tuple[str, str, str]]) -> list[tuple[str, HeadingSource]]:
+    document = api.parse(hwpx_bytes(paragraphs), "a.hwpx").document
+    return [(e.text or "", e.heading.source) for e in iter_all_elements(document) if e.heading is not None]
+
+
+def test_hwpx_heading_chosen_by_large_text_records_font_emphasis_source() -> None:
+    found = hwpx_heading_sources([("0", "1", "추진 배경")] + [("0", "0", BODY_TEXT)] * 3)
+
+    assert found == [("추진 배경", HeadingSource.FONT_EMPHASIS)]
+
+
+def test_hwpx_outline_heading_records_outline_level_source() -> None:
+    found = hwpx_heading_sources([("1", "0", "개요 제목")] + [("0", "0", BODY_TEXT)] * 3)
+
+    assert found == [("개요 제목", HeadingSource.OUTLINE_LEVEL)]
+
+
+def test_hwpx_outline_paragraph_only_inside_a_table_cell_still_lets_body_text_be_promoted() -> None:
+    cell = (
+        '<hp:tc><hp:cellAddr colAddr="0" rowAddr="0"/><hp:subList><hp:p paraPrIDRef="1" styleIDRef="0">'
+        '<hp:run charPrIDRef="0"><hp:t>서식 칸 개요</hp:t></hp:run></hp:p></hp:subList></hp:tc>'
+    )
+    form = f'<hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:tbl rowCnt="1" colCnt="1"><hp:tr>{cell}'
+    form += "</hp:tr></hp:tbl></hp:run></hp:p>"
+    body = (
+        '<hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="1"><hp:t>추진 배경</hp:t></hp:run></hp:p>'
+        + f'<hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>{BODY_TEXT}</hp:t></hp:run></hp:p>' * 3
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("mimetype", "application/hwp+zip")
+        archive.writestr("Contents/header.xml", HEADER)
+        archive.writestr("Contents/section0.xml", f'<hs:sec xmlns:hs="{HS}" xmlns:hp="{HP}">{body}{form}</hs:sec>')
+    document = api.parse(buffer.getvalue(), "a.hwpx").document
+
+    found = [(e.text, e.heading.source) for e in iter_all_elements(document) if e.heading is not None]
+
+    assert found == [("추진 배경", HeadingSource.FONT_EMPHASIS), ("서식 칸 개요", HeadingSource.OUTLINE_LEVEL)]
+
+
+#: 표지 글상자·차례가 있는 보고서 서식. 개요 문단은 본문 표 칸 안에 하나뿐이다(문서를 읽고 정함).
+REPORT_TEMPLATE = CORPUS / "oss/hwp.js/packages__parser__src____tests____data__basicsReport.hwp"
+
+
+@pytest.mark.corpus
+def test_hwp5_outline_paragraph_only_inside_a_table_cell_still_lets_look_headings_be_chosen() -> None:
+    assert REPORT_TEMPLATE.is_file(), f"H1 표본 {REPORT_TEMPLATE}이 없다. REA_HWP_CORPUS에 rea-hwp 말뭉치 폴더를 준다."
+    document = convert(REPORT_TEMPLATE.read_bytes(), ocr_images=False).canonical.document
+
+    sources = {e.heading.source for e in iter_all_elements(document) if e.heading is not None}
+
+    assert sources == {HeadingSource.OUTLINE_LEVEL, HeadingSource.FONT_EMPHASIS}
+
+
+def hwpx_title_box_bytes() -> bytes:
+    """「1 | 추진 배경」 1×2 제목 상자 뒤에 본문 문단 셋."""
+    cells = "".join(
+        f'<hp:tc><hp:cellAddr colAddr="{col}" rowAddr="0"/><hp:subList><hp:p paraPrIDRef="0" styleIDRef="0">'
+        f'<hp:run charPrIDRef="1"><hp:t>{text}</hp:t></hp:run></hp:p></hp:subList></hp:tc>'
+        for col, text in enumerate(["1", "추진 배경"])
+    )
+    box = f'<hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:tbl rowCnt="1" colCnt="2"><hp:tr>{cells}'
+    box += "</hp:tr></hp:tbl></hp:run></hp:p>"
+    body = f'<hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>{BODY_TEXT}</hp:t></hp:run></hp:p>' * 3
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("mimetype", "application/hwp+zip")
+        archive.writestr("Contents/header.xml", HEADER)
+        archive.writestr("Contents/section0.xml", f'<hs:sec xmlns:hs="{HS}" xmlns:hp="{HP}">{box}{body}</hs:sec>')
+    return buffer.getvalue()
+
+
+def test_hwpx_heading_in_title_box_is_a_markdown_heading_block() -> None:
+    canonical = api.parse(hwpx_title_box_bytes(), "a.hwpx")
+
+    heading_ids = [e.id for e in iter_all_elements(canonical.document) if e.kind is Kind.HEADING]
+    heading_blocks = [b for b in blocks_of(canonical) if b.heading_level is not None]
+
+    assert heading_ids == ["s0.p0.c0/r0c1/p0"]
+    assert len(heading_blocks) == 1
+    assert heading_ids[0] in heading_blocks[0].element_ids
+
+
 #: 제목 상자(칸 2~3개 표)가 많은 공개 표본. 정본 제목마다 md 제목 블록이 하나씩 있어야 청크 절 경로가 맞는다.
 BOX_HEAVY = [
     CORPUS / "public/kr_156489570_196686770.hwp",

@@ -216,6 +216,21 @@ def summarize(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     return formats
 
 
+#: 한 형식 안에서 출처가 달라 따로 보는 묶음: 문서 id 앞부분 → 묶음 이름. 이미지는 영어(ODL)와 한국어(한컴 PDF) 쪽이다.
+SOURCE_GROUPS = {"parse-gold:image/odl-": "image:odl", "parse-gold:image/ko-": "image:ko"}
+
+
+def summarize_groups(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """SOURCE_GROUPS 묶음별 PQ 값. 묶음에 들지 않는 문서는 형식별 값(summarize)에만 있다."""
+    grouped = [
+        row | {"format": group}
+        for row in rows
+        for prefix, group in SOURCE_GROUPS.items()
+        if str(row.get("doc_id", "")).startswith(prefix)
+    ]
+    return summarize(grouped)
+
+
 def _score_all(chosen: Sequence[CorpusDocument], out: Path, jobs: int) -> list[dict[str, Any]]:
     rows: dict[str, dict[str, Any]] = {}
     context = multiprocessing.get_context("spawn")
@@ -307,6 +322,7 @@ def run_structure_bench(*, manifest: Path, root: Path, out: Path, corpus: str, l
         },
         "reference_targets": REFERENCE_TARGETS,
         "formats": summarize(rows),
+        "groups": summarize_groups(rows),
         "documents": rows,
     }
     (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")

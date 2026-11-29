@@ -15,6 +15,7 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from parse_gold.hwpx import apply_look_headings, look_heading_marks
 from parse_gold.select import IMAGE_DPI, REPO, Selected, select_all, sha256
 
 MANIFEST = REPO / "corpus" / "manifest" / "parse-gold.csv"
@@ -42,6 +43,10 @@ METHODS = {
     "xlsx": "tools/parse_gold xlsx: 시트 XML·공유 문자열 직접 읽기(저장된 값, mergeCell 범위, 시트 차례)",
     "hwpx": "tools/parse_gold hwpx: section·header XML 직접 읽기(개요 문단 머리, hp:tbl 칸·병합, 구역 차례)",
     "image": f"tools/parse_gold image: opendataloader-bench 정답 md를 블록으로 옮김, 입력은 그 PDF 1쪽을 pymupdf로 {IMAGE_DPI}dpi 그림",
+    "image-hancom": (
+        "tools/parse_gold image(한컴 PDF): 정답 PDF 한 쪽의 글 층(글), pymupdf find_tables(그은 선 표), "
+        f"개요 책갈피(제목)를 블록으로 옮김, 입력은 그 쪽을 pymupdf로 {IMAGE_DPI}dpi 그림"
+    ),
 }
 #: 손으로 정답을 대조한 문서. 결과는 docs/mission/parsegold6.md 「손 대조」.
 REVIEWED = frozenset(
@@ -76,13 +81,22 @@ def _render_image(root: Path, item: Selected) -> None:
     target = root / item.location
     target.parent.mkdir(parents=True, exist_ok=True)
     with pymupdf.open(root / item.image_from[0]) as pdf:
-        pdf[0].get_pixmap(dpi=IMAGE_DPI).save(target)
+        pdf[item.image_page].get_pixmap(dpi=IMAGE_DPI).save(target)
+
+
+def _reviewer(doc_id: str, looked: bool) -> str:
+    if looked:
+        return "사람이 화면에서 겉모양 제목을 표시함(tools/parse_gold/hwpx_headings.csv, docs/mission/hwpxhead7.md)"
+    if doc_id in REVIEWED:
+        return "손 대조(docs/mission/parsegold6.md)"
+    return "기록 없음(생성기 출력, 사람 검수 없음)"
 
 
 def build(root: Path) -> int:
     rows = []
     failed = []
     names: set[str] = set()
+    marks = look_heading_marks()
     for item in select_all(root):
         if item.image_from is not None:
             _render_image(root, item)
@@ -93,6 +107,9 @@ def build(root: Path) -> int:
             except Exception as error:  # noqa: BLE001 - 읽지 못한 문서는 목록에서 빼고 이름과 이유를 출력한다.
                 failed.append((item.doc_id, f"{type(error).__name__}: {error}"))
                 continue
+        looked = item.doc_id in marks
+        if looked:
+            apply_look_headings(gold, marks.pop(item.doc_id))
         document = root / item.location
         name = _file_name(item.doc_id)
         if name in names:
@@ -116,14 +133,14 @@ def build(root: Path) -> int:
                 "truth_kind": "structure_gold",
                 "truth_location": f"{GOLD_DIR}/{item.format}/{name}",
                 "truth_sha256": sha256(truth),
-                "truth_method": METHODS[item.format],
-                "truth_reviewer": "손 대조(docs/mission/parsegold6.md)"
-                if item.doc_id in REVIEWED
-                else "기록 없음(생성기 출력, 사람 검수 없음)",
+                "truth_method": METHODS[item.method or item.format],
+                "truth_reviewer": _reviewer(item.doc_id, looked),
                 "redistributable": item.redistributable,
                 "notes": f"정답에서 뺀 것: {notes}" if notes else "",
             }
         )
+    if marks:
+        raise ValueError(f"겉모양 제목 목록의 문서가 정답 세트에 없다: {sorted(marks)}")
     with MANIFEST.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=FIELDS, lineterminator="\n")
         writer.writeheader()

@@ -24,11 +24,26 @@ from docparse.extractors.select import translate_parse_error
 from docparse.layout import TableLook
 from docparse.render_rea import rea_layout
 
+#: 1이면 hwp5 문서에서 docparse 규칙으로 정한 제목에 엔진 제목을 더한다. 없거나 0이면 docparse 0.4.0과 같은 출력이다.
+#: 계약 시그니처를 바꾸지 않으려고 키워드 인자가 아니라 환경 변수로 받는다(docs/compat/mapping.md 「엔진 제목 선택지」).
+ENGINE_HEADINGS_ENV = "DOCPARSE_ENGINE_HEADINGS"
+
 
 @dataclass(frozen=True)
 class TableGrid:
     elements: tuple[Element, ...]
     tables: dict[str, TableLook]
+
+
+def engine_headings_from_env() -> bool:
+    raw = os.environ.get(ENGINE_HEADINGS_ENV, "").strip()
+    if raw in ("", "0"):
+        return False
+    if raw == "1":
+        return True
+    raise ValueError(
+        f"{ENGINE_HEADINGS_ENV} 값은 0이나 1이어야 합니다(지금 {raw!r}). 끄려면 변수를 지우거나 0을 줍니다."
+    )
 
 
 def _read(path: str | os.PathLike[str]) -> tuple[bytes, Canonical, dict[str, tuple[bytes, str]]]:
@@ -61,8 +76,10 @@ def document_from_canonical(
     *,
     doc_id: str | None = None,
     image_dir: str | os.PathLike[str] | None = None,
+    engine_headings: bool | None = None,
 ) -> OkfDocument:
-    """이미 만든 정본으로 build_document와 같은 문서를 조립한다. data는 hwp5 원본 기록을 읽는 데만 쓴다."""
+    """이미 만든 정본으로 build_document와 같은 문서를 조립한다. data는 hwp5 원본 기록만, engine_headings가 None이면 환경 변수를 읽는다."""
+    with_engine_headings = engine_headings_from_env() if engine_headings is None else engine_headings
     pictures = None
     if image_dir is not None:
         folder = Path(image_dir)
@@ -79,6 +96,7 @@ def document_from_canonical(
             _hwp_source(data, canonical),
             pictures,
             visible_tables=canonical.metadata.format is FormatCode.HWP5,
+            engine_headings=with_engine_headings,
         ),
         # 근거: 계약 표본 출력에서 build_document(path)의 title은 NoneType이었다. docparse가 값을 채우는 경우는 미확인.
         title=None,
@@ -94,7 +112,10 @@ def read_table_grid(path) -> TableGrid:  # type: ignore[no-untyped-def]  # 계�
 def _table_grid(data: bytes, canonical: Canonical) -> TableGrid:
     """표는 파일 격자 그대로다. tables의 열쇠는 표의 source_paragraph라서 hwp 밖 형식의 표는 서식을 넣지 못한다."""
     located = _hwp_source(data, canonical)
-    elements = in_record_order(okf_elements(canonical, located), furniture_tables(canonical, located))
+    elements = in_record_order(
+        okf_elements(canonical, located, engine_headings=engine_headings_from_env()),
+        furniture_tables(canonical, located),
+    )
     unkeyed = [e for e in elements if e.kind == ElementKind.TABLE and e.source_paragraph is None]
     if unkeyed:
         GAP_LOGGER.warning(

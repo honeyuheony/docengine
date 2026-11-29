@@ -1,5 +1,6 @@
 """조판 백엔드가 만든 PDF에서 쪽 모델을 만들고 문서 모델 요소와 잇는다(REQ-ENG-043, REQ-LINK-009)."""
 
+import bisect
 import collections
 import dataclasses
 import difflib
@@ -70,6 +71,9 @@ _SYMBOL_CHARACTERS = str.maketrans(
     }
 )
 _TOKEN = re.compile(r"\S+")
+#: 쪽 단어. 목차 점선 리더(점 넷 이상, 말줄임표 둘 이상)에서 끊는다. 문서 글은 제목과 쪽 번호 사이가 탭이다. 점 셋은 말줄임이라 단어에 남긴다.
+#: 리더도 따로 한 단어로 남긴다. 기입란·손으로 친 목차처럼 문서 글에 든 점선은 그 단어와 맞아야 글자 대응이 생긴다.
+_PAGE_TOKEN = re.compile(r"(?P<leader>\.{4,}|…{2,})|(?:(?!\.{4}|…{2})\S)+")
 _PRODUCER_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)+")
 #: 쪽에 그리지 않는 요소. 메모·노트는 슬라이드나 본문 쪽에 없고, 차트 표는 그림으로 그려져 글자 층이 일정하지 않다.
 _NOT_DRAWN = frozenset({Kind.COMMENT, Kind.NOTES, Kind.CHART})
@@ -124,6 +128,8 @@ class _TextPool:
     offsets: "array[int]" = field(default_factory=lambda: array("I"))
     words: list[str] = field(default_factory=list)
     word_starts: "array[int]" = field(default_factory=lambda: array("I"))
+    #: words에서 모든 글자를 이미 쓴 단어를 빈 문자열로 바꾼 목록. 쪽 단어(공백 없음)와 맞지 않는다.
+    free_words: list[str] = field(default_factory=list)
     text: str = ""
     used: bytearray = field(default_factory=bytearray)
     word_cursor: int = 0
@@ -145,6 +151,7 @@ class _TextPool:
         self.text = "".join(self.pieces)
         self.pieces = []
         self.used = bytearray(len(self.text))
+        self.free_words = list(self.words)
 
     def is_free(self, position: int, length: int) -> bool:
         return not self.consuming or not any(self.used[position : position + length])
@@ -160,6 +167,13 @@ class _TextPool:
     def take(self, position: int, length: int) -> None:
         if self.consuming:
             self.used[position : position + length] = b"\x01" * length
+            # 한 글자만 쓴 단어(쪽 번호가 가져간 「1st」의 1 등)까지 빼면 그 단어를 낀 문단이 짧은 조각으로 갈라진다.
+            word = max(bisect.bisect_right(self.word_starts, position) - 1, 0)
+            while word < len(self.word_starts) and self.word_starts[word] < position + length:
+                start = self.word_starts[word]
+                if 0 not in self.used[start : start + len(self.words[word])]:
+                    self.free_words[word] = ""
+                word += 1
 
 
 @dataclass(frozen=True)
@@ -168,6 +182,8 @@ class _Token:
     start: int
     end: int
     word: str
+    #: 점선 리더. 점만 있는 단어는 문서 곳곳에 있어 반복 글이나 문서 전체에서 찾으면 다른 요소(먼 기입란 등)에 붙는다.
+    leader: bool = False
 
 
 @dataclass
@@ -216,9 +232,9 @@ class _Linker:
     def _align_page(self, runs: list[GlyphRun]) -> dict[str, list[tuple[int, int, str, _TextPool, int]]]:
         """쪽의 단어를 문서 단어와 차례대로 맞추고, 남은 단어는 이웃 자리, 반복 글, 문서 전체 순서로 찾는다."""
         tokens = [
-            _Token(run.id, match.start(), match.end(), _flat(match.group()))
+            _Token(run.id, match.start(), match.end(), _flat(match.group()), match.group("leader") is not None)
             for run in runs
-            for match in _TOKEN.finditer(run.text)
+            for match in _PAGE_TOKEN.finditer(run.text)
         ]
         found: list[tuple[_TextPool, int] | None] = [None] * len(tokens)
         body = self.body
@@ -250,7 +266,8 @@ class _Linker:
         """(쪽 단어 번호, 문서 단어 번호, 길이)를 돌려준다. 짧은 일치가 멀리 있으면 같은 단어가 우연히 맞은 것이라 뺀다."""
         body = self.body
         base = max(body.word_cursor - _WORDS_BEHIND, 0)
-        matcher = difflib.SequenceMatcher(None, words, body.words[base : body.word_cursor + ahead], autojunk=False)
+        # 이미 쓴 단어를 빼고 맞춘다. 앞 절에 같은 글이 있으면 그 사본을 골라 이 쪽 단어를 잇지 못하고 먼 자리로 보낸다.
+        matcher = difflib.SequenceMatcher(None, words, body.free_words[base : body.word_cursor + ahead], autojunk=False)
         accepted: list[tuple[int, int, int]] = []
         previous, previous_token = body.word_cursor, 0
         for block in matcher.get_matching_blocks():
@@ -287,6 +304,8 @@ class _Linker:
             if position is not None:
                 body.take(position, len(token.word))
                 found[index] = (body, position)
+                continue
+            if token.leader:
                 continue
             position = self.repeating.find_in(token.word, 0, len(self.repeating.text))
             if position is not None:

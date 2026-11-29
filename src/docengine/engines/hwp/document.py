@@ -127,8 +127,9 @@ class TreeBuilder:
         return DocumentTree(self.body, self.furniture, self.notes, self.located, self.cell_firsts)
 
     def _promote_by_look(self) -> None:
-        """개요 제목이 하나도 없는 문서에서만 스타일 이름·글자 크기·굵기로 고른 문단을 제목으로 올린다."""
-        if any(node.heading_level for node in _all_nodes(self.body)):
+        """표 밖에 개요 제목이 하나도 없는 문서에서만 스타일 이름·글자 크기·굵기로 고른 문단을 제목으로 올린다."""
+        # 서식 표 칸 안의 개요 문단은 md·채점에서 표 칸 글이라, 그것만으로 본문 제목 판정을 끄지 않는다.
+        if any(node.heading_level for node in _outside_tables(self.body)):
             return
         promoted = look_headings(self.body, _look_of)
         for node, level, source in promoted.headings:
@@ -493,10 +494,11 @@ _ALIGNMENT_CELL_LIMIT = 1_000_000
 _UNREACHABLE = -(2**62)
 
 
-def _all_nodes(nodes: Sequence[Node]) -> Iterator[Node]:
+def _outside_tables(nodes: Sequence[Node]) -> Iterator[Node]:
     for node in nodes:
         yield node
-        yield from _all_nodes(node.children)
+        if node.kind is not Kind.TABLE:
+            yield from _outside_tables(node.children)
 
 
 def _look_of(node: Node) -> ParagraphLook | None:

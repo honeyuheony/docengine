@@ -5,6 +5,7 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -13,8 +14,10 @@ TOOLS = REPO_ROOT / "tools"
 sys.path.insert(0, str(TOOLS))
 
 from parse_gold.benchmark_md import read_benchmark_md
+from parse_gold.blocks import Cell, GoldDocument
 from parse_gold.docx import read_docx
-from parse_gold.hwpx import read_hwpx
+from parse_gold.hancom_pdf import read_pdf_page
+from parse_gold.hwpx import apply_look_headings, look_heading_marks, read_hwpx, text_digest
 from parse_gold.pptx import read_pptx
 from parse_gold.xlsx import read_xlsx
 
@@ -380,6 +383,70 @@ def test_hwpx_reads_outline_headings_tables_text_boxes_and_drops_footnotes(tmp_p
     assert gold.notes["각주를 뺌"] == 1
 
 
+def test_hwpx_outline_level_ten_is_capped_at_canonical_level_nine(tmp_path: Path) -> None:
+    header = HWPX_HEADER.replace(
+        "</hh:paraProperties>",
+        '<hh:paraPr id="4"><hh:heading type="OUTLINE" idRef="0" level="9"/></hh:paraPr></hh:paraProperties>',
+    )
+    section = f"<hs:sec {HWPX}>" + hp("개요9", 2) + hp("개요10", 4) + "</hs:sec>"
+    path = write_zip(tmp_path / "a.hwpx", {"Contents/header.xml": header, "Contents/section0.xml": section})
+
+    gold = read_hwpx(path)
+
+    assert gold.blocks == [
+        {"kind": "heading", "level": 3, "text": "개요9"},
+        {"kind": "heading", "level": 9, "text": "개요10"},
+    ]
+
+
+def gold_with_paragraphs() -> GoldDocument:
+    gold = GoldDocument("hwpx")
+    gold.paragraph("붙임 1")
+    gold.table(1, 1, [Cell(0, 0, 1, 1, "칸")])
+    gold.paragraph("행사 개요")
+    gold.paragraph("본문 문장이다.")
+    return gold
+
+
+def test_look_heading_marks_turn_marked_paragraph_into_heading_counting_text_blocks_only() -> None:
+    gold = gold_with_paragraphs()
+
+    apply_look_headings(gold, [(1, 2, text_digest("행사 개요"))])
+
+    assert [block for block in gold.blocks if block["kind"] != "table"] == [
+        {"kind": "paragraph", "text": "붙임 1"},
+        {"kind": "heading", "level": 2, "text": "행사 개요"},
+        {"kind": "paragraph", "text": "본문 문장이다."},
+    ]
+
+
+def test_look_heading_mark_whose_text_changed_is_refused() -> None:
+    with pytest.raises(ValueError, match="블록 1"):
+        apply_look_headings(gold_with_paragraphs(), [(1, 2, text_digest("다른 글"))])
+
+
+@pytest.mark.corpus
+def test_look_heading_marks_of_a_real_form_bundle_mark_both_lines_of_a_split_title() -> None:
+    corpus = Path(os.environ["REA_HWP_CORPUS"])
+    doc_id = "parse-gold:hwpx/legacy/rust/crates/hwp-core/tests/fixtures/table-bug.hwpx"
+    gold = read_hwpx(corpus / "_clones/hwpjs/legacy/rust/crates/hwp-core/tests/fixtures/table-bug.hwpx")
+
+    apply_look_headings(gold, look_heading_marks()[doc_id])
+
+    # 붙임 1~8의 서식 제목(16~24pt, 본문 10~12pt). 붙임 3 표지 제목은 24pt 굵은 두 문단이다. 붙임 9·10 제목은 표 안이다.
+    assert [block["text"].strip() for block in gold.blocks if block["kind"] == "heading"] == [
+        "2026학년도 자율(전공)동아리 개설 신청서",
+        "2026학년도 자율(전공)동아리 보고서",
+        "2026학년도",
+        "자율(전공) 동아리 프로젝트 보고서",
+        "2026학년도 전공(심화)동아리 지도 일지",
+        "SW전문가 멘토 지원서",
+        "개인정보 수집 및 활용 동의서",
+        "멘토링 활동 계획서(  월)",
+        "2026학년도 자율(전공)동아리 멘토 활동 일지(  월)",
+    ]
+
+
 def test_benchmark_md_splits_headings_paragraphs_and_html_tables() -> None:
     markdown = (
         "# **Title**\n\nfirst line\nsecond line\n\n"
@@ -402,6 +469,137 @@ def test_benchmark_md_splits_headings_paragraphs_and_html_tables() -> None:
         {"kind": "heading", "level": 2, "text": "Next"},
         {"kind": "paragraph", "text": "after"},
     ]
+
+
+def korean_text(page: Any, point: tuple[float, float], text: str, size: float = 12) -> None:
+    page.insert_text(point, text, fontname="korea", fontsize=size)
+
+
+def test_hancom_pdf_reads_outline_headings_merged_cells_and_joined_lines(tmp_path: Path) -> None:
+    import pymupdf
+
+    document = pymupdf.open()
+    page = document.new_page(width=595, height=842)
+    korean_text(page, (72, 130), "1. 추진 배경", 15)
+    korean_text(page, (72, 160), "첫 문단 첫 줄")
+    korean_text(page, (72, 176), "첫 문단 둘째 줄")
+    korean_text(page, (72, 220), "둘째 문단")
+    # 3×3 격자. 첫 행은 왼쪽 두 칸 사이 세로선이 없어 한 칸(열 병합 2)이다.
+    for y in (300, 330, 360, 390):
+        page.draw_line((72, y), (372, y))
+    for x in (72, 372):
+        page.draw_line((x, 300), (x, 390))
+    page.draw_line((172, 330), (172, 390))
+    page.draw_line((272, 300), (272, 390))
+    for point, text in (
+        ((80, 320), "구분"),
+        ((280, 320), "금액"),
+        ((80, 350), "가"),
+        ((180, 350), "나"),
+        ((280, 350), "100"),
+    ):
+        korean_text(page, point, text, 11)
+    document.set_toc(
+        [[1, "output", 1], [2, "개요", 1], [3, "1. 추진 배경", 1], [2, "책갈피", 1], [3, "첫 문단 첫 줄", 1]]
+    )
+    document.save(tmp_path / "x.pdf")
+
+    gold = read_pdf_page(tmp_path / "x.pdf", 0)
+
+    assert gold.blocks == [
+        {"kind": "heading", "level": 1, "text": "1. 추진 배경"},
+        {"kind": "paragraph", "text": "첫 문단 첫 줄 첫 문단 둘째 줄"},
+        {"kind": "paragraph", "text": "둘째 문단"},
+        {
+            "kind": "table",
+            "rows": 3,
+            "cols": 3,
+            "cells": [
+                [0, 0, 1, 2, "구분"],
+                [0, 2, 1, 1, "금액"],
+                [1, 0, 1, 1, "가"],
+                [1, 1, 1, 1, "나"],
+                [1, 2, 1, 1, "100"],
+                [2, 0, 1, 1, ""],
+                [2, 1, 1, 1, ""],
+                [2, 2, 1, 1, ""],
+            ],
+        },
+    ]
+
+
+def test_hancom_pdf_orders_blocks_by_position_not_by_drawing_order(tmp_path: Path) -> None:
+    import pymupdf
+
+    document = pymupdf.open()
+    page = document.new_page(width=595, height=842)
+    korean_text(page, (72, 300), "본문")
+    # 한컴 PDF처럼 쪽 위의 떠 있는 상자를 본문보다 나중에 그린다.
+    page.draw_rect(pymupdf.Rect(60, 60, 300, 100))
+    korean_text(page, (72, 85), "보 도 자 료", 20)
+    document.save(tmp_path / "x.pdf")
+
+    gold = read_pdf_page(tmp_path / "x.pdf", 0)
+
+    assert gold.blocks == [{"kind": "paragraph", "text": "보 도 자 료"}, {"kind": "paragraph", "text": "본문"}]
+
+
+def test_hancom_pdf_does_not_read_a_highlight_background_as_a_table(tmp_path: Path) -> None:
+    import pymupdf
+
+    document = pymupdf.open()
+    page = document.new_page(width=595, height=842)
+    # 한컴 PDF가 강조한 절 제목 뒤에 칠하는 노란 사각형 두 개(글 칸과 빈 칸)
+    page.draw_rect(pymupdf.Rect(72, 100, 200, 125), color=None, fill=(1, 1, 0))
+    page.draw_rect(pymupdf.Rect(200, 100, 500, 125), color=None, fill=(1, 1, 0.6))
+    korean_text(page, (80, 118), "1. 추진배경", 13)
+    document.save(tmp_path / "x.pdf")
+
+    gold = read_pdf_page(tmp_path / "x.pdf", 0)
+
+    assert gold.blocks == [{"kind": "paragraph", "text": "1. 추진배경"}]
+
+
+def test_hancom_pdf_joins_dotted_rules_into_cell_borders(tmp_path: Path) -> None:
+    import pymupdf
+
+    document = pymupdf.open()
+    page = document.new_page(width=595, height=842)
+    for y in (300, 330, 360):
+        page.draw_line((72, y), (372, y))
+    for x in (72, 372):
+        page.draw_line((x, 300), (x, 360))
+    # 가운데 세로선은 0.5pt 조각과 0.7pt 틈으로 그린 점선이다(hwpctl_ParameterSetID_Item 1쪽과 같은 모양).
+    y = 300.0
+    while y < 360:
+        page.draw_line((222, y), (222, y + 0.5))
+        y += 1.2
+    for point, text in (((80, 320), "항목"), ((230, 320), "설명"), ((80, 350), "가"), ((230, 350), "나")):
+        korean_text(page, point, text, 11)
+    document.save(tmp_path / "x.pdf")
+
+    (table,) = read_pdf_page(tmp_path / "x.pdf", 0).blocks
+
+    assert (table["rows"], table["cols"]) == (2, 2)
+    assert table["cells"] == [[0, 0, 1, 1, "항목"], [0, 1, 1, 1, "설명"], [1, 0, 1, 1, "가"], [1, 1, 1, 1, "나"]]
+
+
+def test_hancom_pdf_splits_a_label_and_value_written_as_one_piece_into_their_cells(tmp_path: Path) -> None:
+    import pymupdf
+
+    document = pymupdf.open()
+    page = document.new_page(width=595, height=842)
+    for y in (300, 330):
+        page.draw_line((72, y), (372, y))
+    for x in (72, 172, 372):
+        page.draw_line((x, 300), (x, 330))
+    # 한컴 서식처럼 이름 칸 글과 값 칸 글을 공백 여러 칸으로 이은 한 조각. 조각 가운데는 둘째 칸에 있다.
+    korean_text(page, (80, 320), "소재지" + " " * 12 + "(전화: )", 11)
+    document.save(tmp_path / "x.pdf")
+
+    (table,) = read_pdf_page(tmp_path / "x.pdf", 0).blocks
+
+    assert table["cells"] == [[0, 0, 1, 1, "소재지"], [0, 1, 1, 1, "(전화: )"]]
 
 
 def test_parse_gold_sources_do_not_import_docengine() -> None:
@@ -429,6 +627,7 @@ def test_parse_gold_build_runs_without_loading_docengine(tmp_path: Path) -> None
         "from parse_gold.pptx import read_pptx\n"
         "from parse_gold.xlsx import read_xlsx\n"
         "from parse_gold.benchmark_md import read_benchmark_md\n"
+        "from parse_gold.hancom_pdf import read_pdf_page\n"
         f"blocks = read_docx(__import__('pathlib').Path({str(document)!r})).blocks\n"
         "loaded = sorted(m for m in sys.modules if m.split('.')[0] in ('docengine', 'docparse'))\n"
         "print(json.dumps({'blocks': blocks, 'loaded': loaded}, ensure_ascii=False))\n"

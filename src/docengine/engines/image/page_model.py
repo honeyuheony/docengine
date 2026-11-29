@@ -64,7 +64,7 @@ _LINE_SEPARATOR = " "
 _BLACK = "#000000"
 
 
-def _rows(lines: Sequence[OcrLine]) -> list[list[OcrLine]]:
+def rows_of_lines(lines: Sequence[OcrLine]) -> list[list[OcrLine]]:
     """세로 중심이 앞 줄 상자 안에 들면 같은 행으로 묶는다. 다단은 구별하지 못하며 쪽 배치 판별 모델이 들어오면 바꾼다."""
     rows: list[list[OcrLine]] = []
     for line in sorted(lines, key=lambda item: ((item.box[1] + item.box[3]) / 2, item.box[0])):
@@ -153,7 +153,7 @@ def paragraph_element(
 
 
 def paragraphs_of_lines(lines: Sequence[OcrLine]) -> list[list[OcrLine]]:
-    return _paragraphs(_rows(lines))
+    return _paragraphs(rows_of_lines(lines))
 
 
 def text_from_lines(

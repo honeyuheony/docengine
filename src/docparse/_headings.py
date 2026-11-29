@@ -68,14 +68,40 @@ def raise_list_headings(elements: Sequence[Element], is_note_line: Callable[[str
     원본 기록 위치가 없는 문단(선 없는 표 행을 푼 문단 등)도 대상이다. 문단 끝의 각주 줄은 판정에서 빼고, 올린 제목에서는
     떼어 같은 기록 위치·쪽의 바로 뒤 문단으로 남긴다(3차 대조 부록 1.8).
     """
-    bodies: list[tuple[str, list[str]]] = []
-    for element in elements:
-        lines = element.text.split("\n")
-        cut = len(lines)
-        while cut > 1 and is_note_line(lines[cut - 1]):
-            cut -= 1
-        bodies.append(("\n".join(lines[:cut]), lines[cut:]))
+    bodies = [_split_note_lines(element.text, is_note_line) for element in elements]
     levels = _list_levels(elements, [body for body, _ in bodies])
+    return _with_headings(elements, bodies, levels)
+
+
+def raise_engine_headings(
+    elements: Sequence[Element], engine_levels: Mapping[int, int], is_note_line: Callable[[str], bool]
+) -> list[Element]:
+    """engine_levels(요소 차례 → 엔진 제목 단계)의 문단을 제목으로 바꾼 새 목록. 이미 제목인 요소는 docparse 규칙의 단계를 지킨다."""
+    levels = {
+        index: max(1, min(level, MAX_LEVEL))
+        for index, level in engine_levels.items()
+        if elements[index].kind == ElementKind.PARAGRAPH
+    }
+    bodies = [
+        _split_note_lines(element.text, is_note_line) if index in levels else (element.text, [])
+        for index, element in enumerate(elements)
+    ]
+    return _with_headings(elements, bodies, levels)
+
+
+def _split_note_lines(text: str, is_note_line: Callable[[str], bool]) -> tuple[str, list[str]]:
+    """(끝의 각주 줄을 뺀 글, 그 각주 줄들). 첫 줄은 각주 줄이어도 글로 남긴다."""
+    lines = text.split("\n")
+    cut = len(lines)
+    while cut > 1 and is_note_line(lines[cut - 1]):
+        cut -= 1
+    return "\n".join(lines[:cut]), lines[cut:]
+
+
+def _with_headings(
+    elements: Sequence[Element], bodies: Sequence[tuple[str, list[str]]], levels: Mapping[int, int]
+) -> list[Element]:
+    """levels의 차례에 있는 요소를 각주 줄을 뺀 글의 제목으로 바꾸고, 떼어 낸 각주 줄은 같은 기록 위치·쪽의 바로 뒤 문단으로 둔다."""
     raised: list[Element] = []
     for index, element in enumerate(elements):
         level = levels.get(index)

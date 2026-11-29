@@ -8,7 +8,7 @@ import pytest
 from docengine.bench.corpus import CorpusDocument
 from docengine.bench.structure import Block
 from docengine.bench.structure_pipeline import _causes as causes_of
-from docengine.bench.structure_pipeline import score_blocks, score_document, summarize
+from docengine.bench.structure_pipeline import score_blocks, score_document, summarize, summarize_groups
 from docengine.bench.structure_runner import body_blocks
 from docengine.model import Border, Borders, CellInfo, Element, HeadingInfo, HeadingSource, Kind, Method, TableInfo
 
@@ -117,6 +117,21 @@ def test_summarize_counts_engine_errors_as_zero_and_leaves_out_unchecked_documen
     assert values["PQ-03s"]["value"] == pytest.approx(1.0)
     assert values["PQ-05"]["value"] == pytest.approx(0.5)
     assert values["causes"] == {"letters_lost": 11}
+
+
+def test_summarize_groups_splits_english_and_korean_image_pages() -> None:
+    rows = [
+        row("image", "scored", 1, 1, 1, (9, 10)) | {"doc_id": "parse-gold:image/odl-1.png"},
+        row("image", "scored", 0, 2, 0, (5, 10)) | {"doc_id": "parse-gold:image/ko-public__a-p1.png"},
+        row("docx", "scored", 1, 1, 1, (1, 1)) | {"doc_id": "parse-gold:docx/a.docx"},
+    ]
+
+    groups = summarize_groups(rows)
+
+    assert sorted(groups) == ["image:ko", "image:odl"]
+    assert groups["image:odl"]["PQ-04"]["value"] == pytest.approx(0.9)
+    assert groups["image:ko"]["PQ-04"]["value"] == pytest.approx(0.5)
+    assert groups["image:ko"]["PQ-01"]["value"] == pytest.approx(0.0)
 
 
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'

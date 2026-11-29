@@ -12,6 +12,7 @@ from pathlib import Path
 from parse_gold.benchmark_md import read_benchmark_md
 from parse_gold.blocks import GoldDocument
 from parse_gold.docx import read_docx
+from parse_gold.hancom_pdf import hangul_count, outline_titles, read_pdf_page
 from parse_gold.hwpx import read_hwpx
 from parse_gold.pptx import read_pptx
 from parse_gold.xlsx import read_xlsx
@@ -52,6 +53,16 @@ ODL_QUOTA = {"table": 12, "heading": 12, "plain": 6}
 #: 쪽을 그림으로 만드는 해상도. 검증 안 됨: 흔한 스캔 해상도(200dpi)를 골랐다.
 IMAGE_DPI = 200
 UNKNOWN_RIGHTS = "unknown"
+#: 한국어 이미지 표본: rea-hwp 말뭉치의 hwp를 한글 2022로 변환한 정답 PDF와 그 원본 목록(root 기준).
+HANCOM_PDFS = "hwp-corpus/ref2022"
+HANCOM_MANIFEST = "hwp-corpus/manifest.csv"
+HANCOM_SOURCE = "{url}를 한글 2022(Hwp 2022 12.0.0.535)로 변환한 PDF의 {page}쪽을 {dpi}dpi PNG로 그림"
+#: 개요 책갈피가 있는 쪽(제목 정답이 있는 쪽), 법령 서식 첫 쪽, 보도자료 첫 쪽 가운데 표가 있는 쪽과 없는 쪽을 경로 차례로 이만큼씩 고른다.
+HANCOM_QUOTA = {"outline": 6, "form": 4, "table": 14, "plain": 6}
+#: 한글이 이보다 적은 쪽은 한국어 표본으로 치지 않는다. 검증 안 됨: 쪽 글의 3분의 1 남짓을 어림한 값.
+HANCOM_MIN_HANGUL = 150
+#: 개요 쪽은 책갈피 제목이 이만큼 이상 걸린 쪽만 고른다.
+HANCOM_MIN_TITLES = 2
 
 
 @dataclass(frozen=True)
@@ -64,8 +75,12 @@ class Selected:
     redistributable: str
     #: 문서 경로(이미지 표본은 정답 md 경로) → 정답 블록.
     read: Callable[[Path], GoldDocument]
-    #: 이미지 표본만: (그림으로 만들 PDF, 정답 md). root 기준 경로다.
+    #: 이미지 표본만: (그림으로 만들 PDF, 정답 원본). root 기준 경로다.
     image_from: tuple[str, str] | None = None
+    #: 이미지 표본만: 그림으로 만들 쪽(0부터).
+    image_page: int = 0
+    #: 목록의 truth_method를 고르는 이름. 비우면 형식 이름이다.
+    method: str = ""
 
 
 READERS: dict[str, Callable[[Path], GoldDocument]] = {
@@ -176,6 +191,76 @@ def _odl_images(root: Path) -> list[Selected]:
     return chosen
 
 
+def _hancom_rows(root: Path) -> dict[str, dict[str, str]]:
+    """확장자를 뗀 말뭉치 경로 → 원본 목록 행."""
+    with (root / HANCOM_MANIFEST).open(encoding="utf-8", newline="") as stream:
+        return {row["path"].rsplit(".", 1)[0]: row for row in csv.DictReader(stream)}
+
+
+def _outline_page(pdf: Path) -> tuple[int, int] | None:
+    """(쪽 번호 0부터, 책갈피 제목 수). 제목이 가장 많은 쪽, 같으면 앞쪽이다."""
+    import pymupdf  # type: ignore[import-untyped]  # 점수판 묶음(bench)에만 있다
+
+    with pymupdf.open(pdf) as document:
+        counts = [(len(outline_titles(document, number)), -number) for number in range(1, document.page_count + 1)]
+        titles, page = max(counts, default=(0, 0))
+        if titles < HANCOM_MIN_TITLES or hangul_count(document[-page - 1]) < HANCOM_MIN_HANGUL:
+            return None
+        return -page - 1, titles
+
+
+def _first_page_hangul(pdf: Path) -> int:
+    import pymupdf  # type: ignore[import-untyped]  # 점수판 묶음(bench)에만 있다
+
+    with pymupdf.open(pdf) as document:
+        return hangul_count(document[0])
+
+
+def _hancom_item(root: Path, pdf: Path, page: int, rows: dict[str, dict[str, str]]) -> Selected:
+    relative = pdf.relative_to(root / HANCOM_PDFS).with_suffix("").as_posix()
+    row = rows[relative]
+    name = re.sub(r"[^0-9A-Za-z가-힣._-]+", "_", relative.replace("/", "__"))
+    location = pdf.relative_to(root).as_posix()
+    return Selected(
+        doc_id=f"parse-gold:image/ko-{name}-p{page + 1}.png",
+        format="image",
+        location=f"bench/parse-gold/image/ko-{name}-p{page + 1}.png",
+        source=HANCOM_SOURCE.format(url=row["source_url"], page=page + 1, dpi=IMAGE_DPI),
+        license=row["license_or_terms"],
+        redistributable=UNKNOWN_RIGHTS,
+        read=lambda path, page=page: read_pdf_page(path, page),
+        image_from=(location, location),
+        image_page=page,
+        method="image-hancom",
+    )
+
+
+def _hancom_images(root: Path) -> list[Selected]:
+    rows = _hancom_rows(root)
+    quota = dict(HANCOM_QUOTA)
+    chosen = []
+    for pdf in sorted((root / HANCOM_PDFS).rglob("*.pdf")):
+        if quota["outline"] == 0:
+            break
+        found = _outline_page(pdf)
+        if found is not None:
+            quota["outline"] -= 1
+            chosen.append(_hancom_item(root, pdf, found[0], rows))
+    taken = {item.image_from for item in chosen}
+    for pdf in sorted((root / HANCOM_PDFS / "public").glob("*.pdf")):
+        item = _hancom_item(root, pdf, 0, rows)
+        if item.image_from in taken or _first_page_hangul(pdf) < HANCOM_MIN_HANGUL:
+            continue
+        if pdf.name.startswith("law_"):
+            group = "form"
+        else:
+            group = "table" if any(block["kind"] == "table" for block in item.read(pdf).blocks) else "plain"
+        if quota[group] > 0:
+            quota[group] -= 1
+            chosen.append(item)
+    return chosen
+
+
 def select_all(root: Path) -> list[Selected]:
     office_xlsx = _office("xlsx")
     taken = {item.location for item in office_xlsx}
@@ -245,4 +330,5 @@ def select_all(root: Path) -> list[Selected]:
         *rhwp,
         *hwpxlib,
         *_odl_images(root),
+        *_hancom_images(root),
     ]

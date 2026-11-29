@@ -1,14 +1,18 @@
 """hwpx 구역 XML(Contents/section*.xml)과 머리 정보(header.xml)를 직접 읽어 정답 블록을 만든다(KS X 6101).
 
-제목은 문단 모양(paraPrIDRef)의 문단 머리가 개요(heading type OUTLINE)인 문단이고, 단계는 level + 1이다.
+제목은 문단 모양(paraPrIDRef)의 문단 머리가 개요(heading type OUTLINE)인 문단이고, 단계는 level + 1(상한 9)이다.
+개요가 없는 문서 일부는 사람이 화면에서 표시한 겉모양 제목(hwpx_headings.csv)을 build가 더한다(apply_look_headings).
 글상자(drawText)와 그림·도형 캡션은 그것을 품은 문단 바로 뒤에, 표 캡션은 표 바로 뒤에 문단으로 둔다.
 """
 
 from __future__ import annotations
 
+import csv
+import hashlib
 import re
 import xml.etree.ElementTree as ET
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
 
 from parse_gold.blocks import Cell, GoldDocument, attribute, child, children, local
@@ -25,6 +29,10 @@ _CONTROL_TEXT = {
 #: 글상자(drawText)를 가질 수 있는 그리기 개체.
 _DRAWINGS = frozenset({"rect", "ellipse", "arc", "polygon", "curve", "connectLine", "container", "textart"})
 _INLINE = {"tab": "\t", "lineBreak": "\n", "nbSpace": " ", "fwSpace": " ", "hyphen": "-"}
+#: 제목 단계 상한. 정본 명세의 제목 단계(1~9, REQ-MOD-009)와 같다. 개요 10수준은 9단계로 낸다.
+MAX_LEVEL = 9
+#: 사람이 표시한 겉모양 제목 목록. 열: doc_id, block(표를 뺀 글 블록 차례), level, text_sha256(블록 글 SHA-256 앞 16자), evidence.
+LOOK_HEADINGS = Path(__file__).with_name("hwpx_headings.csv")
 
 
 def _outline_levels(archive: zipfile.ZipFile) -> dict[str, int]:
@@ -36,7 +44,7 @@ def _outline_levels(archive: zipfile.ZipFile) -> dict[str, int]:
             continue
         heading = next((item for item in element.iter() if local(item.tag) == "heading"), None)
         if heading is not None and attribute(heading, "type") == "OUTLINE":
-            levels[attribute(element, "id") or ""] = int(attribute(heading, "level") or 0) + 1
+            levels[attribute(element, "id") or ""] = min(int(attribute(heading, "level") or 0) + 1, MAX_LEVEL)
     return levels
 
 
@@ -172,3 +180,34 @@ def read_hwpx(path: Path) -> GoldDocument:
         for section in _sections(archive):
             reader.paragraphs(ET.fromstring(archive.read(section)))
     return reader.gold
+
+
+def look_heading_marks(path: Path = LOOK_HEADINGS) -> dict[str, list[tuple[int, int, str]]]:
+    """doc_id → (글 블록 차례, 단계, 글 해시) 목록. block이 빈 행은 검토했지만 제목이 없는 문서를 뜻한다."""
+    marks: dict[str, list[tuple[int, int, str]]] = {}
+    with path.open(encoding="utf-8", newline="") as stream:
+        for row in csv.DictReader(stream):
+            found = marks.setdefault(row["doc_id"], [])
+            if row["block"]:
+                found.append((int(row["block"]), int(row["level"]), row["text_sha256"]))
+    return marks
+
+
+def text_digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def apply_look_headings(gold: GoldDocument, marks: Sequence[tuple[int, int, str]]) -> None:
+    """표시한 글 블록(표를 뺀 차례)을 그 단계의 제목으로 바꾼다. 문단이 아니거나 글 해시가 다르면 목록이 문서와 어긋난 것이라 멈춘다."""
+    text_blocks = [block for block in gold.blocks if block["kind"] != "table"]
+    for index, level, digest in marks:
+        if not 0 <= index < len(text_blocks) or not 1 <= level <= MAX_LEVEL:
+            raise ValueError(f"겉모양 제목 표시가 문서 밖을 가리킨다: 블록 {index}, 단계 {level}")
+        block = text_blocks[index]
+        if block["kind"] != "paragraph" or text_digest(block["text"]) != digest:
+            raise ValueError(
+                f"겉모양 제목 표시가 블록 {index}의 글과 맞지 않는다: {block['kind']} {text_digest(block['text'])}"
+            )
+        text = block["text"]
+        block.clear()
+        block.update({"kind": "heading", "level": level, "text": text})

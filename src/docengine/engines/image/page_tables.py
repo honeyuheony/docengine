@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -133,7 +133,20 @@ def page_text_and_tables(
     return [*runs, *found.runs], insert_in_reading_place(elements, found.tables)
 
 
-def read_tables(number: int, picture: PillowImage, scale: PageScale, lines: Sequence[OcrLine]) -> PageTables:
+def _inside_any(line: OcrLine, grids: Sequence[Grid], scale: PageScale) -> bool:
+    x = (line.box[0] + line.box[2]) / 2 * scale.x
+    y = (line.box[1] + line.box[3]) / 2 * scale.y
+    return any(grid.box[0] <= x <= grid.box[2] and grid.box[1] <= y <= grid.box[3] for grid in grids)
+
+
+def read_tables(
+    number: int,
+    picture: PillowImage,
+    scale: PageScale,
+    lines: Sequence[OcrLine],
+    more_grids: Callable[[Sequence[OcrLine], PageScale], list[Grid]] | None = None,
+) -> PageTables:
+    """more_grids는 그은 선 표 밖 줄에서 선 없는 표 격자를 더 찾는다(이미지 엔진만 쓴다)."""
     points = [
         ((line.x[i] + _char_right(line, i)) / 2 * scale.x, (line.box[1] + line.box[3]) / 2 * scale.y)
         for line in lines
@@ -141,6 +154,11 @@ def read_tables(number: int, picture: PillowImage, scale: PageScale, lines: Sequ
     ]
     horizontal, vertical = find_rules(picture, scale)
     grids = grids_with_text(grids_from_rules(horizontal, vertical), points)
+    if more_grids is not None:
+        grids = sorted(
+            [*grids, *more_grids([line for line in lines if not _inside_any(line, grids, scale)], scale)],
+            key=lambda grid: (grid.ys[0], grid.xs[0]),
+        )
     if not grids:
         return PageTables([], [], list(lines))
     outside: list[OcrLine] = []
