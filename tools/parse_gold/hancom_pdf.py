@@ -27,6 +27,9 @@ DOT_GAP_PT = 1.5
 DOTTED_MIN_PT = 5.0
 #: 이보다 얇은 칠하기 사각형만 선으로 본다. 측정함: kr_156369052 1쪽의 노란 강조 배경, law_17337787 1쪽의 흰 칸 배경이 표로 잡혔다.
 THIN_FILL_PT = 2.0
+#: 두 변이 모두 이 길이(pt) 이하이고 얇지 않은 칠한 도형은 벡터로 그린 글자 모양이라 표 안에서는 선 후보에서 뺀다. 보도자료 kr_156369049 1쪽에서
+#: 「전」「화」를 그린 도형(10×11pt)의 변이 find_tables의 좌표 묶기(3pt)로 이웃 세로선(417.9pt)을 411.0pt로 끌어가 전화번호 여덟 칸이 한 칸이 됐다.
+GLYPH_SHAPE_MAX_PT = 15.0
 #: 칸 경계 좌표를 같은 값으로 묶는 폭(pt). find_tables가 이웃 칸 경계를 소수점 아래에서 다르게 낼 때가 있다.
 GRID_SNAP_PT = 1.0
 
@@ -109,15 +112,36 @@ def _dotted_lines(page: Any) -> list[tuple[tuple[float, float], tuple[float, flo
     return lines
 
 
+def _wide_fill(drawing: dict[str, Any]) -> bool:
+    return bool(drawing["type"] == "f" and min(drawing["rect"].width, drawing["rect"].height) > THIN_FILL_PT)
+
+
+def _glyph_shape(drawing: dict[str, Any]) -> bool:
+    rect = drawing["rect"]
+    return (
+        "f" in drawing["type"]
+        and max(rect.width, rect.height) <= GLYPH_SHAPE_MAX_PT
+        and min(rect.width, rect.height) > THIN_FILL_PT
+    )
+
+
 def _tables(page: Any) -> list[_Table]:
     """그은 선으로 둘러싼 표. pymupdf는 열이 하나뿐인 표를 표로 내지 않아 그 글은 문단이 된다."""
+    import pymupdf  # type: ignore[import-untyped]  # 점수판 묶음(bench)에만 있다
+
     tables = []
     # use_layout=False: pymupdf 2.0 기본값은 쪽 배치 분석으로 표를 잘라 마지막 행이 빈 표를 엉뚱한 격자로 읽는다(합성 표로 확인).
     # 넓게 칠한 사각형(강조 배경·흰 칸 배경)의 변은 그은 선이 아니라 뺀다. 얇게 칠한 사각형은 선 대신 쓰여 남긴다.
-    paths = [
-        d for d in page.get_drawings() if d["type"] != "f" or min(d["rect"].width, d["rect"].height) <= THIN_FILL_PT
-    ]
-    for found in page.find_tables(use_layout=False, paths=paths, add_lines=_dotted_lines(page)).tables:
+    paths = [d for d in page.get_drawings() if not _wide_fill(d)]
+    dotted = _dotted_lines(page)
+    for found in page.find_tables(use_layout=False, paths=paths, add_lines=dotted).tables:
+        box = pymupdf.Rect(found.bbox)
+        lines_only = [d for d in paths if not (_glyph_shape(d) and box.contains(d["rect"]))]
+        # 표 안에 글자 모양 도형이 있을 때만 그것을 빼고 같은 자리에서 다시 찾는다. 쪽 전체에서 빼면 차트 축·점선이 표로 잡혔다(kr_156369027).
+        if len(lines_only) < len(paths):
+            clip = pymupdf.Rect(box.x0 - 1, box.y0 - 1, box.x1 + 1, box.y1 + 1)
+            again = page.find_tables(clip=clip, use_layout=False, paths=lines_only, add_lines=dotted).tables
+            found = again[0] if len(again) == 1 else found
         cells = [tuple(cell) for cell in found.cells if cell is not None]
         xs = _snap([value for cell in cells for value in (cell[0], cell[2])])
         ys = _snap([value for cell in cells for value in (cell[1], cell[3])])

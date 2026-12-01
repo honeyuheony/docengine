@@ -6,17 +6,17 @@ image_url에 넘기고 돌려받은 값으로 바꾼다. agent-w는 그림 폴�
 
 import base64
 import hashlib
-import os
 import re
 from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 
 from docparse.render_rea import build_rea_layout, render_rea_page_html
 
 pytestmark = pytest.mark.corpus
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 D01 = CORPUS / "oss" / "rhwp" / "143E433F503322BD33.hwp"
 IMAGE_HREF = re.compile(r'<image\b[^>]*?\bhref="([^"]*)"')
 

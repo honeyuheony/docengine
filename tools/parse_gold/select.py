@@ -57,6 +57,13 @@ UNKNOWN_RIGHTS = "unknown"
 HANCOM_PDFS = "hwp-corpus/ref2022"
 HANCOM_MANIFEST = "hwp-corpus/manifest.csv"
 HANCOM_SOURCE = "{url}를 한글 2022(Hwp 2022 12.0.0.535)로 변환한 PDF의 {page}쪽을 {dpi}dpi PNG로 그림"
+#: 말뭉치 목록이 hwp-rs 주소를 blob/HEAD로 적는다. 2026-11-30 HEAD(e41e7b4, 2022-11-11 뒤로 커밋 없음)에서 받은 파일의
+#: SHA-256이 말뭉치 목록 값과 같음을 확인하고 그 커밋으로 고정한다.
+HEAD_PINS = {
+    "https://github.com/hahnlee/hwp-rs/blob/HEAD/": (
+        "https://github.com/hahnlee/hwp-rs/blob/e41e7b427e131bea298c708d8a1c5e71dbf625b7/"
+    ),
+}
 #: 개요 책갈피가 있는 쪽(제목 정답이 있는 쪽), 법령 서식 첫 쪽, 보도자료 첫 쪽 가운데 표가 있는 쪽과 없는 쪽을 경로 차례로 이만큼씩 고른다.
 HANCOM_QUOTA = {"outline": 6, "form": 4, "table": 14, "plain": 6}
 #: 한글이 이보다 적은 쪽은 한국어 표본으로 치지 않는다. 검증 안 됨: 쪽 글의 3분의 1 남짓을 어림한 값.
@@ -191,6 +198,13 @@ def _odl_images(root: Path) -> list[Selected]:
     return chosen
 
 
+def _pinned(url: str) -> str:
+    for head, commit in HEAD_PINS.items():
+        if url.startswith(head):
+            return commit + url.removeprefix(head)
+    return url
+
+
 def _hancom_rows(root: Path) -> dict[str, dict[str, str]]:
     """확장자를 뗀 말뭉치 경로 → 원본 목록 행."""
     with (root / HANCOM_MANIFEST).open(encoding="utf-8", newline="") as stream:
@@ -225,7 +239,7 @@ def _hancom_item(root: Path, pdf: Path, page: int, rows: dict[str, dict[str, str
         doc_id=f"parse-gold:image/ko-{name}-p{page + 1}.png",
         format="image",
         location=f"bench/parse-gold/image/ko-{name}-p{page + 1}.png",
-        source=HANCOM_SOURCE.format(url=row["source_url"], page=page + 1, dpi=IMAGE_DPI),
+        source=HANCOM_SOURCE.format(url=_pinned(row["source_url"]), page=page + 1, dpi=IMAGE_DPI),
         license=row["license_or_terms"],
         redistributable=UNKNOWN_RIGHTS,
         read=lambda path, page=page: read_pdf_page(path, page),

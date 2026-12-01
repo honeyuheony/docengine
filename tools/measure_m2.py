@@ -26,12 +26,11 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-MAIN_REPO = Path("/home/kwh1019/proj/docengine")
-ODL = MAIN_REPO / "data/odl-bench"
-ODB = MAIN_REPO / "data/omnidocbench-data"
-OCR_MODELS = MAIN_REPO / "data/models/ocr"
-H1 = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
-MANIFEST = Path(__file__).resolve().parents[1] / "corpus/manifest/h1.csv"
+REPO = Path(__file__).resolve().parents[1]
+ODL = REPO / "data/odl-bench"
+ODB = REPO / "data/omnidocbench-data"
+OCR_MODELS = REPO / "data/models/ocr"
+MANIFEST = REPO / "corpus/manifest/h1.csv"
 #: 전체 채점 시간을 줄이려는 표본 조건. night-b06 판정기와 같은 값이다.
 H1_MAX_BYTES = 1_500_000
 TEXT_LOSS_LIMIT = 0.005
@@ -203,9 +202,17 @@ def document_text_loss(data: bytes) -> dict[str, Any]:
     }
 
 
+def h1_corpus() -> Path:
+    corpus = os.environ.get("REA_HWP_CORPUS")
+    if not corpus:
+        raise SystemExit("REA_HWP_CORPUS에 rea-hwp 말뭉치 폴더를 준다")
+    return Path(corpus)
+
+
 def _h1_pdfs() -> list[tuple[str, Path]]:
+    h1 = h1_corpus()
     with MANIFEST.open(encoding="utf-8", newline="") as stream:
-        paths = [(row["doc_id"], H1 / row["truth_location"]) for row in csv.DictReader(stream) if row["truth_location"]]
+        paths = [(row["doc_id"], h1 / row["truth_location"]) for row in csv.DictReader(stream) if row["truth_location"]]
     return [(doc, path) for doc, path in paths if path.exists() and path.stat().st_size < H1_MAX_BYTES]
 
 
@@ -295,14 +302,15 @@ def measure_scan_tables(out: Path) -> dict[str, Any]:
     from docengine import api
 
     os.environ.setdefault("DOCENGINE_OCR_MODEL_DIR", str(OCR_MODELS))
+    h1 = h1_corpus()
     with MANIFEST.open(encoding="utf-8", newline="") as stream:
         rows = sorted(csv.DictReader(stream), key=lambda row: row["sha256"])
     rows = [row for row in rows if row["truth_location"] and int(row["bytes"]) < H1_MAX_BYTES][:SCAN_SAMPLE]
     docs = unreadable = wanted_total = found_total = same_shape = false_table_pages = 0
     for index, row in enumerate(rows):
         try:
-            truth = api.parse(H1 / row["location"])
-            reference = pymupdf.open(H1 / row["truth_location"])
+            truth = api.parse(h1 / row["location"])
+            reference = pymupdf.open(h1 / row["truth_location"])
             image = out / f"scan-{index}.png"
             reference[0].get_pixmap(dpi=300).save(image)
             read = api.parse(image)

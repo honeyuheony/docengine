@@ -4,11 +4,10 @@
 표본은 그 비교에 쓴 공개 rhwp 문서 d01~d12다.
 """
 
-import os
 from collections import Counter
-from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 
 import docparse
 from docengine.api import parse
@@ -20,7 +19,7 @@ from docparse.document import ElementKind, Table
 #: 모든 시험이 말뭉치의 공개 rhwp 표본을 읽는다.
 pytestmark = pytest.mark.corpus
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 SAMPLES = CORPUS / "_clones" / "rhwp" / "samples"
 #: 회사 출력 비교의 표본 id → 공개 rhwp 표본 파일 이름.
 COMPANY_SAMPLES = {

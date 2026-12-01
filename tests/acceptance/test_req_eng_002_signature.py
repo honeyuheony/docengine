@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from external_inputs import REPO
 from test_req_eng_001_engine_interface import PDF_BYTES, FakePdfEngine
 
 from docengine.engines import EngineOptions, EngineRegistry, detect, run
@@ -22,8 +23,8 @@ FREESECT = 0xFFFFFFFF
 NOSTREAM = 0xFFFFFFFF
 FATSECT = 0xFFFFFFFD
 
-DOCX_SAMPLE_DIR = Path("/home/kwh1019/proj/docengine/data/docx-sample")
-PDF_SAMPLE_DIR = Path("/home/kwh1019/proj/docengine/data/odl-bench/pdfs")
+DOCX_SAMPLE_DIR = REPO / "data" / "docx-sample"
+PDF_SAMPLE_DIR = REPO / "data" / "odl-bench" / "pdfs"
 #: 말뭉치 manifest.csv의 MIT 표본, 한글 5.0.3.2로 저장한 문서.
 HWP_SAMPLE = "oss/rhwp/143E433F503322BD33.hwp"
 

@@ -4,12 +4,12 @@
 """
 
 import logging
-import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 
 import docparse
 from docparse._gap import CompatGapError
@@ -21,7 +21,7 @@ from docparse.extractors.hwp import HwpExtractor
 from docparse.extractors.select import UnknownFormatError
 from docparse.render_rea import REA_LAYOUT_FORMAT, build_rea_layout, render_rea_page_html
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 D01 = CORPUS / "oss" / "rhwp" / "143E433F503322BD33.hwp"
 SAMPLES = CORPUS / "_clones" / "rhwp" / "samples"
 #: 계약 표본 출력의 키.

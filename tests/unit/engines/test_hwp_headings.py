@@ -358,6 +358,140 @@ def test_chapter_marker_makes_bold_body_size_line_heading_but_article_marker_doe
     assert [text for text, _, _ in found] == ["제1장 총칙"]
 
 
+def test_repeated_bold_body_size_numbered_lines_with_body_are_headings_with_weak_headings_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(look_headings_module, "WEAK_HEADINGS", False)
+    found = headings(
+        para(BODY), para("가. 과업목적", bold=True), para(BODY), para("나. 과업범위", bold=True), para(BODY)
+    )
+
+    assert found == [
+        ("가. 과업목적", 1, HeadingSource.NUMBER_MARKER),
+        ("나. 과업범위", 1, HeadingSource.NUMBER_MARKER),
+    ]
+
+
+def test_repeated_bold_body_size_article_lines_are_not_headings() -> None:
+    found = headings(para(BODY), para("제1조(목적)", bold=True), para(BODY), para("제2조(정의)", bold=True), para(BODY))
+
+    assert found == []
+
+
+def test_bold_body_size_numbered_list_without_body_between_lines_is_not_headings() -> None:
+    found = headings(
+        para(BODY),
+        para("1. 사업계획서", bold=True),
+        para("2. 재무제표", bold=True),
+        para("3. 법인등기부등본", bold=True),
+        para(BODY),
+    )
+
+    assert found == []
+
+
+def regulation(*, closing: str) -> list[FakeNode]:
+    """규제영향분석서의 규제 하나: 괄호 서식 머리와 개요 표, 로마 숫자 장, 번호 절."""
+    return [
+        para("< 규제 개요 >", bold=True),
+        big_table(),
+        para("Ⅰ. 규제의 필요성", bold=True),
+        para("1. 추진배경", bold=True),
+        para(BODY),
+        para("가. 현황", bold=True),
+        para(BODY),
+        para("나. 문제점", bold=True),
+        para(BODY),
+        para(closing, bold=True),
+        para(BODY),
+    ]
+
+
+def test_repeated_form_head_restarting_numbering_closes_numbered_sections_with_weak_headings_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(look_headings_module, "WEAK_HEADINGS", False)
+    found = levels(
+        para("도심 복합개발 지원법 시행령", size=20),
+        para(BODY),
+        *regulation(closing="2. 종합결론"),
+        *regulation(closing="2. 종합결론"),
+    )
+
+    one = [
+        ("< 규제 개요 >", 2),
+        ("Ⅰ. 규제의 필요성", 2),
+        ("1. 추진배경", 3),
+        ("가. 현황", 4),
+        ("나. 문제점", 4),
+        ("2. 종합결론", 3),
+    ]
+    assert found == [("도심 복합개발 지원법 시행령", 1), *one, *one]
+
+
+def test_repeated_enclosed_label_inside_numbered_section_is_not_heading(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(look_headings_module, "WEAK_HEADINGS", False)
+    part = [
+        para("1. 대안의 검토", bold=True),
+        para(BODY),
+        para("< 해외사례 분석 >", bold=True),
+        para(BODY),
+        para("2. 비용편익 분석", bold=True),
+        para(BODY),
+    ]
+
+    found = levels(para(BODY), *part, *part)
+
+    assert [text for text, _ in found] == ["1. 대안의 검토", "2. 비용편익 분석"] * 2
+
+
+def test_repeated_form_head_without_body_is_not_heading(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(look_headings_module, "WEAK_HEADINGS", False)
+    part = [para("< 규제 개요 >", bold=True), para("Ⅰ. 규제의 필요성", bold=True), para(BODY)]
+
+    found = levels(para(BODY), *part, *part)
+
+    assert found == [("Ⅰ. 규제의 필요성", 1), ("Ⅰ. 규제의 필요성", 1)]
+
+
+def test_enclosed_line_used_once_is_not_heading(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(look_headings_module, "WEAK_HEADINGS", False)
+    found = levels(para(BODY), *regulation(closing="2. 종합결론"), para("3. 향후계획", bold=True), para(BODY))
+
+    assert "< 규제 개요 >" not in [text for text, _ in found]
+
+
+def form_part(head: FakeNode) -> list[FakeNode]:
+    """괄호 줄 뒤에 본문이 오고 번호 제목이 1로 다시 시작하는 서식 하나."""
+    return [
+        head,
+        para(BODY),
+        para("Ⅰ. 규제의 필요성", bold=True),
+        para(BODY),
+        para("1. 추진배경", bold=True),
+        para(BODY),
+    ]
+
+
+def test_repeated_enclosed_line_not_bold_is_not_form_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 굵지 않은 표 제목 줄(「<규제대안 1 : …>」)이 서식 머리 조건을 모두 채워도 고르지 않는다.
+    monkeypatch.setattr(look_headings_module, "WEAK_HEADINGS", False)
+    part = form_part(para("<규제대안 1 : 현행 유지>"))
+
+    found = levels(para(BODY), *part, *part)
+
+    assert "<규제대안 1 : 현행 유지>" not in [text for text, _ in found]
+
+
+def test_repeated_bold_enclosed_caption_is_not_form_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(look_headings_module, "WEAK_HEADINGS", False)
+    part = form_part(para("<표 1 대안별 비용 비교>", bold=True))
+
+    found = levels(para(BODY), *part, *part)
+
+    assert "<표 1 대안별 비용 비교>" not in [text for text, _ in found]
+
+
 def test_same_numbering_system_shares_level_regardless_of_size() -> None:
     found = levels(
         para(BODY),
@@ -1043,7 +1177,9 @@ def test_title_box_right_after_separate_marker_box_inherits_attachment() -> None
     assert found == [("채용 공고", 1), ("9. 안내 사항", 2), ("응시 결격사유 관련 법령", 2)]
 
 
-def test_weak_headings_off_keeps_only_strong_headings(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_weak_headings_off_keeps_strong_headings_and_repeated_symbol_lines_with_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(look_headings_module, "WEAK_HEADINGS", False)
     nodes = [
         para("문서 제목", size=20),
@@ -1058,7 +1194,39 @@ def test_weak_headings_off_keeps_only_strong_headings(monkeypatch: pytest.Monkey
 
     found = headings(*nodes)
 
-    assert [text for text, _, _ in found] == ["문서 제목", "1. 첫 절"]
+    assert [text for text, _, _ in found] == ["문서 제목", "□ 첫 주제", "1. 첫 절", "□ 둘째 주제"]
+
+
+def test_single_symbol_line_with_body_is_dropped_with_weak_headings_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(look_headings_module, "WEAK_HEADINGS", False)
+    found = headings(para(BODY), para("□ 추진 배경", size=14, bold=True), para(BODY), para(BODY))
+
+    assert found == []
+
+
+def test_repeated_symbol_lines_without_body_are_dropped_with_weak_headings_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(look_headings_module, "WEAK_HEADINGS", False)
+    found = headings(
+        para(BODY),
+        para("□ 추진 배경", size=14, bold=True),
+        para("□ 추진 계획", size=14, bold=True),
+        para("□ 기대 효과", size=14, bold=True),
+    )
+
+    assert found == []
+
+
+def test_repeated_unnumbered_large_lines_with_body_are_dropped_with_weak_headings_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(look_headings_module, "WEAK_HEADINGS", False)
+    found = headings(
+        para(BODY), para("추진 배경", size=14, bold=True), para(BODY), para("추진 계획", size=14, bold=True), para(BODY)
+    )
+
+    assert found == []
 
 
 def test_weak_argument_overrides_the_module_switch_for_one_call(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1066,14 +1234,14 @@ def test_weak_argument_overrides_the_module_switch_for_one_call(monkeypatch: pyt
     monkeypatch.setattr(look_headings_module, "WEAK_HEADINGS", False)
     section = FakeNode(
         Kind.SECTION,
-        [para(BODY), para("□ 추진 배경", size=13), para(BODY), para("□ 추진 계획", size=13), para(BODY)],
+        [para(BODY), para("추진 배경", size=13), para(BODY), para("추진 계획", size=13), para(BODY)],
     )
 
     default = look_headings([section], lambda node: node.look).headings
     weak = look_headings([section], lambda node: node.look, weak=True).headings
 
     assert default == []
-    assert [node.look.text for node, _, _ in weak if node.look] == ["□ 추진 배경", "□ 추진 계획"]
+    assert [node.look.text for node, _, _ in weak if node.look] == ["추진 배경", "추진 계획"]
 
 
 def test_table_of_contents_lines_are_reported_apart_from_headings() -> None:

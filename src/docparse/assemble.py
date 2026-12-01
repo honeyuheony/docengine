@@ -36,14 +36,18 @@ class TableGrid:
 
 
 def engine_headings_from_env() -> bool:
+    """0·1 밖의 값은 끔으로 읽는다. 설정 오타 하나로 모든 변환이 실패하지 않게 하고, agent-w가 parser_warnings로 세는 로거에 남긴다."""
     raw = os.environ.get(ENGINE_HEADINGS_ENV, "").strip()
-    if raw in ("", "0"):
-        return False
     if raw == "1":
         return True
-    raise ValueError(
-        f"{ENGINE_HEADINGS_ENV} 값은 0이나 1이어야 합니다(지금 {raw!r}). 끄려면 변수를 지우거나 0을 줍니다."
-    )
+    if raw not in ("", "0"):
+        GAP_LOGGER.warning(
+            "%s 값은 0이나 1이어야 합니다(지금 %r). 엔진 제목을 더하지 않고 docparse 0.4.0과 같은 출력을 냅니다. "
+            "켜려면 1을, 끄려면 0을 주거나 변수를 지웁니다.",
+            ENGINE_HEADINGS_ENV,
+            raw,
+        )
+    return False
 
 
 def _read(path: str | os.PathLike[str]) -> tuple[bytes, Canonical, dict[str, tuple[bytes, str]]]:

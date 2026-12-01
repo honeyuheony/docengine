@@ -4,15 +4,13 @@
 「)」로 끝나며 앞에 줄바꿈이 있을 때만 나눈다(docs/compat/mapping.md).
 """
 
-import os
-from pathlib import Path
-
 import pytest
+from external_inputs import corpus_root
 
 import docparse
 from docparse.outline import NOTE_OPEN, split_note_line
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 D01 = CORPUS / "oss" / "rhwp" / "143E433F503322BD33.hwp"
 
 

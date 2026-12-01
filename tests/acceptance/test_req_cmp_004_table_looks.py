@@ -5,10 +5,9 @@
 """
 
 import logging
-import os
-from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 from rea_hwp import HwpDocument, tags
 from rea_hwp.models.controls import CellListHeader
 
@@ -18,7 +17,7 @@ from docparse.layout import Border, CellLook, Run, TableLook
 
 pytestmark = pytest.mark.corpus
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 #: 회사 출력 비교의 d01(짧은 기사·각주·표·그림). 같은 파일이 공개 rhwp 표본에 있다.
 D01 = CORPUS / "oss" / "rhwp" / "143E433F503322BD33.hwp"
 SAMPLES = CORPUS / "_clones" / "rhwp" / "samples"

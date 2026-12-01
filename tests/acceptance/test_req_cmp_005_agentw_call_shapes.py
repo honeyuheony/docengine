@@ -8,11 +8,11 @@ agent-w 코드와 파일은 옮기지 않았다. 회사가 쓴 호출 스크립�
 
 import dataclasses
 import importlib.metadata
-import os
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 
 import docparse
 from docparse.document import Element, ElementKind, OkfDocument
@@ -23,7 +23,7 @@ from docparse.outline import recompute_section_paths, release_orphan_cell_pictur
 from docparse.render import render_text
 from docparse.render_rea import build_rea_layout, render_rea_page_html
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 #: 회사 출력 비교의 d01(짧은 기사·각주·표·그림). 같은 파일이 공개 rhwp 표본에 있다.
 D01 = CORPUS / "oss" / "rhwp" / "143E433F503322BD33.hwp"
 

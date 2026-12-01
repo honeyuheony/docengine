@@ -5,15 +5,19 @@
 
 from __future__ import annotations
 
+import itertools
 import re
+import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from docengine.engines.image.aligned_tables import find_aligned_grids
+from docengine.engines.image.aligned_tables import figure_ink, find_aligned_grids
+from docengine.engines.image.page_columns import column_blocks
 from docengine.engines.image.page_model import (
     OcrLine,
     PageScale,
+    dark_in_box,
     glyph_run,
     insert_in_reading_place,
     paragraph_element,
@@ -30,6 +34,8 @@ if TYPE_CHECKING:
     from PIL.Image import Image as PillowImage
 
 #: 줄 안에서 잉크가 가장 많은 행의 이 비율 이상인 행을 글자 몸통으로 본다(라틴 글자는 x-height, 한글은 글자 높이).
+#: 측정함: parse-gold 이미지 제목 F1(영어/한국어)이 0.25에서 0.667/0.364, 0.35에서 0.737/0.351, 0.5에서 0.842/0.385였다.
+#: 0.5는 표본 밖 확인 세트에서 맞은 제목을 하나 잃어 바꾸지 않았다.
 _BODY_ROW_SHARE = 0.35
 #: 측정함: 영어 30건에서 본문보다 큰 제목은 몸통이 1.17~4.3배, 쪽 번호·수식 줄이 1.15~1.5배였다. 1.25 아래는 수식 줄이 섞인다.
 _ENLARGED_RATIO = 1.25
@@ -47,12 +53,16 @@ _LEVEL_STEP = 0.25
 _SPLIT_SIZE_RATIO = 1.2
 #: 추측한 값을 그대로 둔다(page_model._PARAGRAPH_GAP_RATIO와 같다).
 _PARAGRAPH_GAP_RATIO = 0.8
+#: 폭이 글줄 높이의 이 배수보다 좁은 그은 선 격자는 로고·아이콘 속 선이다. 측정함: 표본 세 묶음의 그은 선 표는 가장 좁은 것이 6.7배, 로고 격자는 1.4~3.7배였다.
+_MIN_RULED_TABLE_WIDTH = 5.0
 #: 제목 행의 앞 상자로 허용하는 절 번호(「7」「4.1」「IV.」「A.」「가.」「제3장」). 측정함: 영어 30건의 장 번호가 글과 다른 상자로 읽혔다.
 _SECTION_NUMBER = re.compile(r"(?:\d+(?:\.\d+)*\.?|[IVXLC]+\.?|[A-Z]\.|[가-하]\.|제\s*\d+\s*[편장절관조])")
 #: 깊은 절 번호(「4.4.2.4.」)가 글보다 길면 can_be_heading이 숫자 위주 글로 본다. 번호를 떼고 판정한다.
 _SECTION_NUMBER_PREFIX = re.compile(r"^\s*(?:\d+(?:\.\d+)*\.?|[IVXLC]+\.|[A-Z]\.|[가-하]\.|제\s*\d+\s*[편장절관조])\s*")
 #: 글자 뒤 마침표로 끝나는 글은 문장이다(굵게 강조한 본문 문장). 측정함: 한국어 보도자료의 굵은 강조 문장이 제목으로 잡혔다.
 _SENTENCE_END = re.compile(r"[^\W\d_]\.\s*$")
+#: 행 끝의 문장 끝 부호. 이 부호로 끝난 행 다음에서는 문장이 이어지지 않는다.
+_SENTENCE_STOP = re.compile(r"[.!?。]\W*$")
 #: 측정함: 영어 30건에서 본문보다 큰 수식 줄(「S = kB ln Ω, (2)」)이 제목으로 잡혔다.
 _FORMULA = re.compile(r"[=<>±×÷∑∫√≤≥]")
 
@@ -72,17 +82,11 @@ def gray_pixels(picture: PillowImage) -> NDArray[numpy.int16]:
 
 
 def line_ink(gray: NDArray[numpy.int16], line: OcrLine) -> LineInk | None:
-    """줄 상자 안을 밝기 중간값으로 두 값으로 나눠 잰다. 색 글자·옅은 회색 글자도 같은 기준으로 잰다."""
     import numpy as np
 
-    x0, y0, x1, y1 = (round(value) for value in line.box)
-    crop = gray[max(0, y0) : y1, max(0, x0) : x1]
-    if crop.size == 0:
+    dark = dark_in_box(gray, line.box)
+    if dark is None:
         return None
-    low, high = np.percentile(crop, (5, 95))
-    if high - low < 32:
-        return None
-    dark = crop < (low + high) / 2
     rows = dark.sum(axis=1)
     body_rows = np.flatnonzero(rows >= rows.max() * _BODY_ROW_SHARE)
     padded = np.pad(dark.astype(np.int8), ((0, 0), (1, 1)))
@@ -130,21 +134,60 @@ def _same_style(above: _Style | None, below: _Style | None, body: _Style | None)
     return max(above.size, below.size) <= min(above.size, below.size) * _SPLIT_SIZE_RATIO
 
 
+def _fills_column(row: Sequence[OcrLine], right_edge: float, line_height: float) -> bool:
+    """단 오른쪽 끝에서 한 줄 높이 안까지 닿고 상자 사이가 한 줄 높이보다 좁은 행은 줄을 채운 행이다."""
+    spread = any(after.box[0] - before.box[2] >= line_height for before, after in itertools.pairwise(row))
+    return not spread and max(line.box[2] for line in row) >= right_edge - line_height
+
+
+def _not_much_smaller(above: _Style | None, below: _Style | None) -> bool:
+    return above is None or below is None or below.size * _SPLIT_SIZE_RATIO >= above.size
+
+
+def _row_text(row: Sequence[OcrLine]) -> str:
+    return " ".join(line.text.strip() for line in row).strip()
+
+
+def _sentence_runs_on(
+    above: Sequence[OcrLine], below: Sequence[OcrLine], right_edge: float, line_height: float
+) -> bool:
+    """윗행이 줄을 채우고 문장 끝 부호 없이 끝나며, 아래 행이 짧은 대문자 시작 행(제목 모양)이 아니면 문장이 이어진다."""
+    if not _fills_column(above, right_edge, line_height) or _SENTENCE_STOP.search(_row_text(above)):
+        return False
+    text = _row_text(below)
+    starts_like_a_title = text[:1].isupper() and not _SENTENCE_STOP.search(text)
+    return not starts_like_a_title or _fills_column(below, right_edge, line_height)
+
+
 def paragraphs_by_style(lines: Sequence[OcrLine], inks: dict[int, LineInk], body: _Style | None) -> list[list[OcrLine]]:
-    """page_model의 빈 줄 높이 규칙에 더해, 굵기나 몸통 크기가 바뀌는 행에서도 문단을 나눈다. 잉크를 못 재면 빈 줄 높이만 본다."""
+    """page_model의 빈 줄 높이 규칙에 더해, 문장이 이어지지 않는 행에서 굵기나 몸통 크기가 바뀌면 문단을 나눈다."""
     paragraphs: list[list[OcrLine]] = []
     previous_bottom = previous_height = 0.0
     previous_style: _Style | None = None
+    previous_row: list[OcrLine] = []
+    # 단 오른쪽 끝은 줄 끝의 90 백분위로 잡는다. 한두 줄 튀어나온 쪽 번호·머리말이 끝을 정하지 않게 한다.
+    rights = sorted(line.box[2] for line in lines)
+    right_edge = rights[round(0.9 * (len(rights) - 1))] if rights else 0.0
+    # 줄 높이는 덩어리의 상자 높이 중앙값이다. 회전 표·그림 상자가 섞인 행의 높이를 쓰면 줄을 채웠다고 잘못 본다.
+    line_height = statistics.median(line.box[3] - line.box[1] for line in lines) if lines else 0.0
     for row in rows_of_lines(lines):
         top = min(line.box[1] for line in row)
         style = _style(row, inks)
         gap = top - previous_bottom > previous_height * _PARAGRAPH_GAP_RATIO
-        if not paragraphs or gap or not _same_style(previous_style, style, body):
+        # 문장이 이어지면 굵게 강조한 단어나 대문자·숫자가 많아 크게 측정된 행이 있어도 같은 문단이다.
+        # 윗행이 1.2배 넘게 크게 측정됐으면 아래 행이 소문자로 시작할 때만 잇는다. 한국어 큰 제목 아래 부제는 문장이 이어지지 않는다.
+        runs_on = (
+            bool(previous_row)
+            and _sentence_runs_on(previous_row, row, right_edge, line_height)
+            and (_not_much_smaller(previous_style, style) or _row_text(row)[:1].islower())
+        )
+        if not paragraphs or gap or not (runs_on or _same_style(previous_style, style, body)):
             paragraphs.append([])
         paragraphs[-1].extend(row)
         previous_bottom = max(line.box[3] for line in row)
         previous_height = previous_bottom - top
         previous_style = style
+        previous_row = row
     return paragraphs
 
 
@@ -186,11 +229,23 @@ def page_text_tables_and_headings(
 ) -> tuple[list[GlyphRun], list[Element]]:
     """쪽 글·표·제목을 읽는 차례로 합쳐 돌려준다. 그은 선 표는 page_tables가 찾는다."""
     scale = PageScale(scale_x, scale_y)
-    found = read_tables(number, picture, scale, lines, more_grids=find_aligned_grids)
     gray = gray_pixels(picture)
-    inks = {id(line): ink for line in found.lines_outside if (ink := line_ink(gray, line)) is not None}
-    body = _style(found.lines_outside, inks)
-    groups = paragraphs_by_style(found.lines_outside, inks, body)
+    figure = figure_ink(gray, lines)
+    found = read_tables(
+        number,
+        picture,
+        scale,
+        lines,
+        more_grids=lambda outside, scale: [
+            grid for column in column_blocks(outside, gray) for grid in find_aligned_grids(column, scale, figure)
+        ],
+        min_ruled_width_lines=_MIN_RULED_TABLE_WIDTH,
+    )
+    columns = column_blocks(found.lines_outside, gray)
+    text_lines = [line for column in columns for line in column]
+    inks = {id(line): ink for line in text_lines if (ink := line_ink(gray, line)) is not None}
+    body = _style(text_lines, inks)
+    groups = [paragraph for column in columns for paragraph in paragraphs_by_style(column, inks, body)]
     runs: list[GlyphRun] = []
     paragraphs: list[tuple[Element, list[OcrLine]]] = []
     for block, members in enumerate(groups):

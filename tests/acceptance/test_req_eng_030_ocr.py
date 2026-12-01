@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 import pytest
+from external_inputs import REPO
 
 numpy = pytest.importorskip("numpy")
 pytest.importorskip("PIL")
@@ -19,8 +20,8 @@ from docengine.engines.image.ocr import OnnxPageOcr, _mask_components
 from docengine.errors import ErrorCode, ParseError
 from docengine.model import to_json
 
-#: 이 기계의 모델 폴더. 다른 기계는 DOCENGINE_OCR_MODEL_DIR로 위치를 준다.
-MODEL_FOLDER = Path(os.environ.get(MODEL_DIR_ENV, "/home/kwh1019/proj/docengine/data/models/ocr"))
+#: 저장소 data 아래 모델 폴더. 다른 위치는 DOCENGINE_OCR_MODEL_DIR로 준다.
+MODEL_FOLDER = Path(os.environ.get(MODEL_DIR_ENV) or REPO / "data" / "models" / "ocr")
 needs_models = pytest.mark.skipif(not (MODEL_FOLDER / DETECTION_MODEL.name).is_file(), reason="OCR 모델 파일이 없다")
 
 

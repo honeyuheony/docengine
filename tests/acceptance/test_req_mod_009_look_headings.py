@@ -1,11 +1,11 @@
 """REQ-MOD-009: 개요 수준을 쓰지 않은 hwp5 문서는 문단 스타일 이름·글자 크기·굵기로 제목을 정하고 출처를 남긴다."""
 
 import io
-import os
 import zipfile
 from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 
 from docengine import api
 from docengine.engines.hwp import convert
@@ -13,7 +13,7 @@ from docengine.engines.hwpx import read_tree
 from docengine.model import HeadingSource, Kind, iter_all_elements
 from docengine.understand.markdown import blocks_of
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 #: 개요 문단이 없는 짧은 기사. 글상자의 기사 제목과 「소제목」 스타일 소제목 둘이 제목이다(문서를 읽고 정함).
 ARTICLE = CORPUS / "oss/rhwp/143E433F503322BD33.hwp"
 
@@ -109,23 +109,20 @@ def hwpx_headings(paragraphs: list[tuple[str, str, str]]) -> list[tuple[str, int
 
 
 @pytest.mark.corpus
-def test_symbol_lines_are_headings_only_when_weak_headings_are_turned_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    # 3분기 해외직접투자 보도자료: 붙임 표 제목 「□ 업종별 동향」 등은 기호 줄(약한 제목)이다. 기본값(끔)은 강한 제목만 쓴다.
+def test_repeated_symbol_lines_with_body_are_headings_with_weak_headings_off() -> None:
+    # 3분기 해외직접투자 보도자료(한글 2022 PDF와 맞대 정함): 참고 1의 표마다 붙은 15pt 「□ 업종별·국가별·지역별 동향」과
+    # 참고 2의 정의 항목 머리 「□ (정의) …」는 절 머리다. 표가 「□ 지역별 동향」 뒤에 몰린 첫 묶음 셋은 빈 절 정리(규칙 4)가 뺀다.
     data = (CORPUS / "oss/rhwp/hwp-multi-001.hwp").read_bytes()
+    document = convert(data, ocr_images=False).canonical.document
 
-    def symbol_headings() -> list[str]:
-        document = convert(data, ocr_images=False).canonical.document
-        return [
-            e.text or ""
-            for e in iter_all_elements(document)
-            if e.heading is not None and (e.text or "").startswith("□")
-        ]
+    found = [
+        ((e.text or "").strip(), e.heading.level)
+        for e in iter_all_elements(document)
+        if e.heading is not None and (e.text or "").startswith("□")
+    ]
 
-    default = symbol_headings()
-    monkeypatch.setattr("docengine.engines.hwp.headings.WEAK_HEADINGS", True)
-
-    assert default == []
-    assert len(symbol_headings()) > 0
+    trends = [("□ 업종별 동향(상위 5개)", 3), ("□ 국가별 동향(상위 5개)", 3), ("□ 지역별 동향", 3)]
+    assert found == [*trends * 3, ("□ (정의) 거주자*가 하는 ① 또는 ②의 거래·행위 또는 지급", 3)]
 
 
 def test_hwpx_without_outline_promotes_large_text() -> None:
@@ -278,3 +275,76 @@ def test_attachment_box_title_becomes_section_of_its_contents() -> None:
     paths = {tuple(c["section_path"]) for c in api.chunk(canonical) if "시도별 1‧2차접종 현황" in str(c["text"])}
 
     assert paths == {("60세 이상 12월 집중접종으로 74.7% 3차접종", "코로나19 예방접종 현황")}
+
+
+#: 건설공사 품질시험기준 별표. 본문 12pt 문서에서 「1. 공 통」「가. 토공사 및 기초공사」 같은 12pt 굵은 번호 줄이 표마다 앞에 붙는 절 머리다(한글 2022 PDF와 맞대 정함).
+QUALITY_TEST_TABLE = "oss/rhwp/table_scattered_header_rowbreak.hwp"
+
+
+@pytest.mark.corpus
+def test_hwp5_bold_body_size_numbered_lines_are_section_headings() -> None:
+    path = CORPUS / QUALITY_TEST_TABLE
+    assert path.is_file(), f"H1 표본 {path}이 없다. REA_HWP_CORPUS에 rea-hwp 말뭉치 폴더를 준다."
+    document = convert(path.read_bytes(), ocr_images=False).canonical.document
+
+    found = [((e.text or "").strip(), e.heading.level) for e in iter_all_elements(document) if e.heading is not None]
+
+    assert found[:4] == [
+        ("건설공사 품질시험기준(제8조제1항 관련)", 1),
+        ("1. 공 통", 2),
+        ("가. 토공사 및 기초공사", 3),
+        ("나. 철근콘크리트공사", 3),
+    ]
+    assert ("(1) 흙 및 혼합골재", 4) in found
+    assert len(found) == 22
+
+
+BOLD_HEADER = HEADER.replace(
+    '<hh:charPr id="1" height="1400"/>',
+    '<hh:charPr id="1" height="1400"/><hh:charPr id="2" height="1000"><hh:bold/></hh:charPr>',
+)
+
+
+def test_hwpx_bold_body_size_numbered_lines_are_headings() -> None:
+    lines = [("가. 과업목적", "2"), (BODY_TEXT, "0"), ("나. 과업범위", "2"), (BODY_TEXT, "0"), (BODY_TEXT, "0")]
+    body = "".join(
+        f'<hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="{char}"><hp:t>{text}</hp:t></hp:run></hp:p>'
+        for text, char in lines
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("mimetype", "application/hwp+zip")
+        archive.writestr("Contents/header.xml", BOLD_HEADER)
+        archive.writestr("Contents/section0.xml", f'<hs:sec xmlns:hs="{HS}" xmlns:hp="{HP}">{body}</hs:sec>')
+    document = api.parse(buffer.getvalue(), "a.hwpx").document
+
+    found = [(e.text, e.heading.level, e.heading.source) for e in iter_all_elements(document) if e.heading is not None]
+
+    assert found == [("가. 과업목적", 1, HeadingSource.NUMBER_MARKER), ("나. 과업범위", 1, HeadingSource.NUMBER_MARKER)]
+
+
+#: 규제영향분석서(규제 10개). 규제마다 「< 규제 개요 >」 표, 「<조문 대비표>」, 「Ⅰ.」~「Ⅳ.」 장이 되풀이된다(한글 2022 PDF와 맞대 정함).
+REGULATORY_ANALYSIS = "oss/rhwp/80168_regulatory_analysis.hwp"
+
+
+@pytest.mark.corpus
+def test_repeated_form_head_starts_each_regulation_and_keeps_roman_chapters() -> None:
+    path = CORPUS / REGULATORY_ANALYSIS
+    assert path.is_file(), f"H1 표본 {path}이 없다. REA_HWP_CORPUS에 rea-hwp 말뭉치 폴더를 준다."
+    canonical = convert(path.read_bytes(), ocr_images=False).canonical
+
+    top = [(e.text or "").strip() for e in iter_all_elements(canonical.document) if e.heading and e.heading.level == 2]
+    overview_paths = [c["section_path"] for c in api.chunk(canonical) if "규제사무명" in str(c["text"])]
+
+    # 2쪽 첫 규제의 개요는 목차 구역으로 잘못 묶여 빠진다(docs/mission/weakhead8.md 10절). 둘째 규제(17~32쪽)부터 본다.
+    assert top.count("< 규제 개요 >") == 9
+    first = top.index("< 규제 개요 >")
+    assert top[first : first + 6] == [
+        "< 규제 개요 >",
+        "Ⅰ. 규제의 필요성 및 대안선택",
+        "Ⅱ. 규제의 적정성",
+        "Ⅲ. 규제의 실효성",
+        "Ⅳ. 추진계획 및 종합결론",
+        "< 규제 개요 >",
+    ]
+    assert overview_paths[3:] == [["도심 복합개발 지원에 관한 법률 시행령", "< 규제 개요 >"]] * 13

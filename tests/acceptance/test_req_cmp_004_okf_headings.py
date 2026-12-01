@@ -26,6 +26,8 @@ from docengine.model import (
     HeadingSource,
     IdStability,
     Kind,
+    ListItemInfo,
+    MarkerType,
     Metadata,
     Method,
     NoteRef,
@@ -598,6 +600,28 @@ def footnote(element_id: str, text: str) -> Element:
     )
 
 
+def engine_heading_items(source: HeadingSource) -> list[tuple[ElementKind, str | None]]:
+    """목록 표지 「□」를 단 엔진 제목 문단(출처 source)을 호환 계층이 문단으로 낼 때의 (종류, 표지)."""
+    item = ListItemInfo("□", 0, MarkerType.BULLET)
+    heading = HeadingInfo(1, source)
+    canonical = hwp(
+        body_text("p0"),
+        paragraph("p1", "□ 추진 배경", 14.0, True, kind=Kind.HEADING, heading=heading, list_item=item),
+        body_text("p2"),
+    )
+    return [(e.kind, e.list_marker) for e in okf_elements(canonical, HwpSource()) if e.text.endswith("추진 배경")]
+
+
+@pytest.mark.parametrize("source", [HeadingSource.FONT_EMPHASIS, HeadingSource.NUMBER_MARKER])
+def test_compat_paragraph_keeps_list_marker_of_engine_heading_chosen_by_look(source: HeadingSource) -> None:
+    assert engine_heading_items(source) == [(ElementKind.PARAGRAPH, "□")]
+
+
+@pytest.mark.parametrize("source", [HeadingSource.OUTLINE_LEVEL, HeadingSource.PARAGRAPH_STYLE])
+def test_compat_paragraph_drops_list_marker_of_outline_or_style_engine_heading(source: HeadingSource) -> None:
+    assert engine_heading_items(source) == [(ElementKind.PARAGRAPH, None)]
+
+
 def test_footnote_of_a_document_title_line_that_becomes_a_paragraph_rides_in_its_text() -> None:
     text = "국민연금법 당정 합의안 시행되면"
     title = engine_heading("tb/p0", text, 1, 20.0)
@@ -693,14 +717,18 @@ def test_d01_body_subheadings_and_note_line_are_level_one_and_title_line_is_para
 
 
 @pytest.mark.corpus
-def test_symbol_headed_press_release_without_docengine_headings_gets_headings_and_section_paths() -> None:
+def test_symbol_headed_press_release_gets_headings_and_section_paths() -> None:
     canonical = api.parse(SYMBOL_HEADED.read_bytes(), SYMBOL_HEADED.name)
     document = docparse.build_document(SYMBOL_HEADED)
     first = "■ 기능성 및 안전성 담보를 통한 식품산업 활성화"
     first_at = [e.text for e in document.elements].index(first)
     after_first = document.elements[first_at + 1 :]
 
-    assert iter_headings(canonical, tables=False) == []
+    assert [(e.text, e.heading.level) for e in iter_headings(canonical, tables=False)] == [
+        (first, 1),
+        ("■ 소비자 선택권 보장 및 피해예방", 1),
+        ("■ 기능성 표시식품 관리 강화", 1),
+    ]
     assert [(e.text, e.level) for e in document.elements if e.kind == ElementKind.HEADING] == [
         (first, 1),
         ("■ 소비자 선택권 보장 및 피해예방", 1),
@@ -713,6 +741,22 @@ def test_symbol_headed_press_release_without_docengine_headings_gets_headings_an
     assert all(e.section_path[0].startswith("■ ") for e in body_after_first)
     assert [e.section_path for e in after_first if e.kind == ElementKind.HEADING] == [(), ()]
     assert next(e for e in after_first if e.text.lstrip().startswith("○ 먼저")).section_path == (first,)
+
+
+#: 사회복지관 방역 현장점검 보도자료. 엔진은 「□ 점검 개요」「□ 세부 일정」을 겉모양(기호 줄)으로 제목으로 고르고, 호환 계층은 문단으로 낸다.
+SYMBOL_ITEMS = CORPUS / "public/kr_156489599_196605864.hwp"
+
+
+@pytest.mark.corpus
+def test_press_release_symbol_items_chosen_by_engine_keep_list_markers_in_compat_output() -> None:
+    canonical = api.parse(SYMBOL_ITEMS.read_bytes(), SYMBOL_ITEMS.name)
+    document = docparse.build_document(SYMBOL_ITEMS)
+
+    engine = {e.text.strip() for e in iter_headings(canonical, tables=False) if (e.text or "").startswith("□")}
+    items = [(e.kind, e.list_marker, e.list_level) for e in document.elements if e.text.strip() in engine]
+
+    assert engine == {"□ 점검 개요", "□ 세부 일정"}
+    assert items == [(ElementKind.PARAGRAPH, "□", 1), (ElementKind.PARAGRAPH, "□", 1)]
 
 
 @pytest.mark.corpus

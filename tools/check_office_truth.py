@@ -25,7 +25,7 @@ from docengine import api
 from docengine.model.serialize import to_dict
 from docengine.model.traverse import invariant_problems, iter_all_elements
 
-DATA = Path("/home/kwh1019/proj/docengine/data")
+DATA = Path(__file__).resolve().parents[1] / "data"
 TRUTH_DIRS = {
     "pptx": DATA / "pptx-judge" / "docling",
     "odt": DATA / "odf-judge" / "docling",

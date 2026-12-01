@@ -340,7 +340,7 @@ class _LocalOnly:
         headers = Headers(scope=scope)
         host = headers.get("host", "")
         if not self._host_allowed(host):
-            message = f"검토 서버는 Host {host!r}를 받지 않는다. http://127.0.0.1:<포트>/로 연다"
+            message = f"검토 서버가 받지 않는 Host다: {host!r}. http://127.0.0.1:<포트>/로 연다"
             await JSONResponse({"error": "BAD_HOST", "message": message}, 400)(scope, receive, send)
             return
         # 브라우저는 다른 출처로 보내는 POST에 늘 Origin을 붙이므로, Origin 없는 요청은 브라우저 밖(curl 등)으로 보고 받는다.

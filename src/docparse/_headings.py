@@ -30,6 +30,8 @@ MAX_TITLE_CHARS = 40
 #: 제목처럼 읽히지 않는 끝(3차 대조: 마침표, 「다」「음」「함」「임」).
 _TITLE_UNLIKE_END = re.compile(r"[.다음함임]$")
 _COLON = re.compile(r"[:：]")
+#: 문장 끝(마침표·물음표·느낌표 뒤가 공백이거나 글 끝). 앞이 숫자인 「2026. 12. 1.」은 날짜·번호라서 넣지 않는다.
+_SENTENCE_END = re.compile(r"(?<!\d)[.?!](?=\s|$)")
 #: 개조식 기호 머리. 「※」와 * 계열은 넣지 않는다(3차 대조: 올리지 않는 참고 줄이고 앞 항목에 딸린 내용이다).
 #: 뒤에 공백이 와야 하는 기호는 따로 둔다(「-1」「ㅇ나」 같은 글과 구별한다).
 _SYMBOL_HEADS = frozenset("□■◆◇▶▷▣▢￭○●◎◦▪▫∙•❍◈")
@@ -77,16 +79,93 @@ def raise_engine_headings(
     elements: Sequence[Element], engine_levels: Mapping[int, int], is_note_line: Callable[[str], bool]
 ) -> list[Element]:
     """engine_levels(요소 차례 → 엔진 제목 단계)의 문단을 제목으로 바꾼 새 목록. 이미 제목인 요소는 docparse 규칙의 단계를 지킨다."""
-    levels = {
-        index: max(1, min(level, MAX_LEVEL))
-        for index, level in engine_levels.items()
-        if elements[index].kind == ElementKind.PARAGRAPH
+    candidates = {
+        index: level for index, level in engine_levels.items() if elements[index].kind == ElementKind.PARAGRAPH
     }
     bodies = [
-        _split_note_lines(element.text, is_note_line) if index in levels else (element.text, [])
+        _split_note_lines(element.text, is_note_line) if index in candidates else (element.text, [])
         for index, element in enumerate(elements)
     ]
-    return _with_headings(elements, bodies, levels)
+    return _with_headings(elements, bodies, _fitted_engine_levels(elements, bodies, candidates))
+
+
+def _fitted_engine_levels(
+    elements: Sequence[Element], bodies: Sequence[tuple[str, list[str]]], candidates: Mapping[int, int]
+) -> dict[int, int]:
+    """올릴 엔진 제목의 차례 → 주변 제목에 맞춘 단계. docparse 제목의 단계는 바꾸지 않는다(측정: docs/mission/headopt8.md).
+
+    추론 규칙: 각주 줄을 뺀 글이 MAX_TITLE_CHARS보다 길면 대개 본문 문장이라 올리지 않되, 빼면 내용이 앞 제목 아래로 잘못 들어가는 줄은 올린다.
+    같은 표지로 가장 최근에 나온 제목이 아직 열려 있으면 그 형제라서 같은 단계다(이미 닫힌 형제 너머의 같은 표지로 올라가지 않는다).
+    첫 번호로 다시 시작하는 줄은 그 제목도 엔진 제목이고 엔진 단계가 같을 때만 형제로 본다. 바로 뒤 요소가 더 얕은 제목이면 그 단계로 맞춘다.
+    """
+    fitted: dict[int, int] = {}
+    open_headings: list[tuple[int, int]] = []
+    latest_by_marker: dict[str, tuple[int, int]] = {}
+    for index, element in enumerate(elements):
+        marker: str | None
+        if element.kind == ElementKind.HEADING:
+            level: int | None = element.level or 1
+            marker = _list_marker(element.text.strip())
+        elif index in candidates:
+            text = bodies[index][0].strip()
+            marker = _list_marker(text)
+            latest = latest_by_marker.get(marker) if marker is not None else None
+            sibling_level = _sibling_level(latest, open_headings, candidates, index, text)
+            level = _fitted_level(elements, bodies, index, candidates[index], sibling_level)
+            if len(text) > MAX_TITLE_CHARS and not _long_line_raised(text, level, open_headings):
+                level = None
+            else:
+                fitted[index] = level
+        else:
+            level = None
+        if level is not None:
+            while open_headings and open_headings[-1][0] >= level:
+                open_headings.pop()
+            open_headings.append((level, index))
+            if marker is not None:
+                latest_by_marker[marker] = (level, index)
+    return fitted
+
+
+def _fitted_level(
+    elements: Sequence[Element],
+    bodies: Sequence[tuple[str, list[str]]],
+    index: int,
+    engine_level: int,
+    sibling_level: int | None,
+) -> int:
+    level = sibling_level if sibling_level is not None else max(1, min(engine_level, MAX_LEVEL))
+    following = elements[index + 1] if index + 1 < len(elements) else None
+    if not bodies[index][1] and following is not None and following.kind == ElementKind.HEADING:
+        level = min(level, following.level or 1)
+    return level
+
+
+def _sibling_level(
+    latest: tuple[int, int] | None,
+    open_headings: Sequence[tuple[int, int]],
+    candidates: Mapping[int, int],
+    index: int,
+    text: str,
+) -> int | None:
+    """같은 표지로 가장 최근에 나온 제목 latest(단계, 차례)가 형제일 때 그 단계. 닫혔거나, 첫 번호로 다시 시작하는데 엔진 단계가 다르면 None."""
+    if latest is None or latest not in open_headings:
+        return None
+    if _first_number(text) and candidates.get(latest[1]) != candidates[index]:
+        return None
+    return latest[0]
+
+
+def _long_line_raised(text: str, level: int, open_headings: Sequence[tuple[int, int]]) -> bool:
+    """MAX_TITLE_CHARS를 넘는 줄은 문장 끝이 없고, 빼면 그 뒤 내용이 형제나 더 깊은 제목 아래로 넘어갈 때만 올린다(측정: docs/mission/headopt8.md)."""
+    if not open_headings or open_headings[-1][0] < level:
+        return False
+    head = _ROMAN_NUMBER.match(text) or typed_number(text)
+    if isinstance(head, re.Match):
+        text = text[head.end() :]
+    elif head is not None:
+        text = text.lstrip()[len(head.marker) :]
+    return _SENTENCE_END.search(text) is None
 
 
 def _split_note_lines(text: str, is_note_line: Callable[[str], bool]) -> tuple[str, list[str]]:

@@ -19,7 +19,7 @@ def _bench(args: argparse.Namespace) -> int:
 
     manifest = manifest_path(args.corpus)
     if not manifest.is_file():
-        print(f"평가 묶음 목록 {manifest}이 없다. --corpus에 corpus/manifest 아래 csv 이름을 준다.", file=sys.stderr)
+        print(f"평가 묶음 목록이 없다: {manifest}. --corpus에 corpus/manifest 아래 csv 이름을 준다.", file=sys.stderr)
         return 2
     root = os.environ.get("REA_HWP_CORPUS")
     if not root:
@@ -294,7 +294,7 @@ def _perf(args: argparse.Namespace) -> int:
 
     manifest = manifest_path(args.corpus)
     if not manifest.is_file():
-        print(f"평가 묶음 목록 {manifest}이 없다. --corpus에 corpus/manifest 아래 csv 이름을 준다.", file=sys.stderr)
+        print(f"평가 묶음 목록이 없다: {manifest}. --corpus에 corpus/manifest 아래 csv 이름을 준다.", file=sys.stderr)
         return 2
     root = os.environ.get("REA_HWP_CORPUS")
     if not root:

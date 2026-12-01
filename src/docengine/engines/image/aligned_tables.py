@@ -10,10 +10,15 @@ import re
 import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from docengine.engines.image.page_model import OcrLine, PageScale, rows_of_lines
 from docengine.engines.pdf.tables import Grid, GridCell
 from docengine.model import Border, Borders
+
+if TYPE_CHECKING:
+    import numpy
+    from numpy.typing import NDArray
 
 #: 열 사이로 보는 가로 틈의 하한(줄 높이 배수). 측정함: 영어 표의 가장 좁은 열 틈(번호 열과 이름 열)은 0.44배였다.
 _MIN_COLUMN_GAP = 0.3
@@ -43,6 +48,17 @@ _PAGE_NUMBER = re.compile(r"[.·…\s]*(?:\d{1,4}|[ivxlcdm]{1,6})", re.IGNORECAS
 _MAX_TWO_COLUMN_CELL_CHARS = 30
 #: 칸 글 평균이 이보다 길면 표가 아니라 들여쓴 본문 묶음이다. 검증 안 됨: 어림한 값.
 _MAX_CELL_CHARS = 45
+#: 칸이 이 비율보다 적게 차고 줄의 _MIN_NUMBER_LINE_SHARE 이상이 숫자면 차트 눈금·값 라벨이다.
+#: 측정함: 표본 밖 차트 둘(ODL 071 0.31·0.71, 128 0.44·0.83), 진짜 선 없는 표는 영어 0.77 이상·한국어 0.45 이상 차 있었다.
+_MIN_FILLED_CELL_SHARE = 0.5
+_MIN_NUMBER_LINE_SHARE = 0.6
+_NUMBER = re.compile(r"[\d\s.,%()+\-−–]+")
+#: 표 위 _FIGURE_BAND_LINES 줄 높이 띠의 글 밖 그림 잉크가 이 비율 이상이면 차트 축 아래 범주 라벨이다.
+#: 측정함: 표본 밖 ODL 038 차트 0.319, 위에 차트가 있는 진짜 표 parse-gold 078 0.187, 정답에 없는 머리 상자 kr_156369178 0.250, 다른 격자 35개 0.05 이하. 사례가 적어 검증은 약하다.
+_MAX_FIGURE_INK_ABOVE = 0.25
+_FIGURE_BAND_LINES = 2.0
+#: 그림 잉크로 보는 밝기 상한. 측정에 쓴 값이며 다른 값으로 비교하지 않았다.
+_FIGURE_DARK_LEVEL = 160
 _NO_BORDER = Border("none", 0.0, "#000000")
 _NO_BORDERS = Borders(_NO_BORDER, _NO_BORDER, _NO_BORDER, _NO_BORDER)
 
@@ -200,7 +216,33 @@ def _has_prose_column(lines: Sequence[OcrLine], edges: Sequence[float]) -> bool:
     return False
 
 
-def _grid(lines: Sequence[OcrLine], height: float, scale: PageScale) -> Grid | None:
+def figure_ink(gray: NDArray[numpy.int16], lines: Sequence[OcrLine]) -> NDArray[numpy.bool_]:
+    """OCR 상자 밖의 어두운 화소(차트 막대·그림선·표 선)."""
+    import numpy as np
+
+    outside_text = np.ones(gray.shape, dtype=bool)
+    for line in lines:
+        x0, y0, x1, y1 = (round(value) for value in line.box)
+        outside_text[max(0, y0) : y1, max(0, x0) : x1] = False
+    ink: NDArray[numpy.bool_] = (gray < _FIGURE_DARK_LEVEL) & outside_text
+    return ink
+
+
+def _chart_labels(lines: Sequence[OcrLine], rows: Sequence[Sequence[_Block]], columns: int) -> bool:
+    filled = {
+        (number, col) for number, row in enumerate(rows) for block in row for col in range(block.first, block.last + 1)
+    }
+    numbers = sum(bool(_NUMBER.fullmatch(line.text.strip())) for line in lines)
+    return len(filled) < len(rows) * columns * _MIN_FILLED_CELL_SHARE and numbers >= len(lines) * _MIN_NUMBER_LINE_SHARE
+
+
+def _under_a_figure(ink: NDArray[numpy.bool_], left: float, top: float, right: float, height: float) -> bool:
+    first_row, last_row = round(top - height * _FIGURE_BAND_LINES), round(top)
+    band = ink[max(0, first_row) : max(0, last_row), max(0, round(left)) : max(0, round(right))]
+    return bool(band.size) and float(band.mean()) >= _MAX_FIGURE_INK_ABOVE
+
+
+def _grid(lines: Sequence[OcrLine], height: float, scale: PageScale, ink: NDArray[numpy.bool_] | None) -> Grid | None:
     split_rows = len(rows_of_lines(lines))
     edges = _column_edges(lines, height, split_rows)
     if edges is None:
@@ -221,8 +263,12 @@ def _grid(lines: Sequence[OcrLine], height: float, scale: PageScale) -> Grid | N
         < _MIN_TABLE_ROWS
     ):
         return None
+    if _chart_labels(lines, rows, columns):
+        return None
     pad = height * 0.25
     tops = [min(block.top for block in row) for row in rows]
+    if ink is not None and _under_a_figure(ink, edges[0] - pad, tops[0] - pad, edges[-1] + pad, height):
+        return None
     bottoms = [max(block.bottom for block in row) for row in rows]
     ys_px = [
         tops[0] - pad,
@@ -253,15 +299,30 @@ def _grid(lines: Sequence[OcrLine], height: float, scale: PageScale) -> Grid | N
     return Grid(xs, ys, tuple(cells), cell_at_position)
 
 
-def find_aligned_grids(lines: Sequence[OcrLine], scale: PageScale) -> list[Grid]:
-    """lines는 그은 선 표 밖의 OCR 줄이다. 격자 좌표는 쪽 좌표(pt)다."""
+def find_aligned_grids(
+    lines: Sequence[OcrLine], scale: PageScale, ink: NDArray[numpy.bool_] | None = None
+) -> list[Grid]:
+    """lines는 그은 선 표 밖의 OCR 줄이다. ink(figure_ink)를 주면 차트 축 아래 라벨을 뺀다. 격자 좌표는 쪽 좌표(pt)다."""
     if not lines:
         return []
     height = statistics.median(line.box[3] - line.box[1] for line in lines)
     grids = []
     for region in _regions(lines, height):
         # 칸 안 줄·행 간격은 구간 안 글 높이로 잰다. 쪽 중앙값에는 큰 제목 줄이 섞인다.
-        grid = _grid(region, statistics.median(line.box[3] - line.box[1] for line in region), scale)
+        grid = _grid(region, statistics.median(line.box[3] - line.box[1] for line in region), scale, ink)
         if grid is not None:
             grids.append(grid)
     return grids
+
+
+def reads_as_one_table(lines: Sequence[OcrLine]) -> bool:
+    """줄 전체가 선 없는 표 하나의 행으로 읽히는지(그림 잉크 판정 없이). 단 나누기가 2열 표를 두 단으로 가르지 않게 한다."""
+    if not lines:
+        return False
+    height = statistics.median(line.box[3] - line.box[1] for line in lines)
+    regions = _regions(lines, height)
+    return (
+        len(regions) == 1
+        and len(regions[0]) == len(lines)
+        and _grid(regions[0], height, PageScale(1.0, 1.0), None) is not None
+    )

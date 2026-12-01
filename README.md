@@ -71,7 +71,7 @@ uv run ruff check src
 
 ## 지금 수준
 
-2026-11-30 개발 기계(CPU 12개, 메모리 27GB)에서 커밋 23cefda로 측정한 값이고, 말뭉치가 없는 기계에서는 재현할 수 없다. 자세한 표와 측정 명령은 [docs/mission/together7.md](docs/mission/together7.md)에, 그 전 측정은 [docs/mission/together6.md](docs/mission/together6.md), [docs/mission/together5.md](docs/mission/together5.md), [docs/mission/together4.md](docs/mission/together4.md), [docs/mission/together3.md](docs/mission/together3.md), [docs/mission/together2.md](docs/mission/together2.md), [docs/mission/together.md](docs/mission/together.md), [docs/mission/baseline.md](docs/mission/baseline.md)에 있다. hwp 5.0은 rea-hwp 0.2.22(공개 저장소 커밋 b81523f)로 조판한다. 오피스 pptx의 글자 원점처럼 실행마다 흔들리는 문서가 있는 값은 together4.md·together5.md·together6.md·together7.md에 그 사실과 함께 적었다.
+2026-12-01 개발 기계(CPU 12개, 메모리 27GB)에서 커밋 ee367f3으로 측정한 값이고, 말뭉치가 없는 기계에서는 재현할 수 없다. 자세한 표와 측정 명령은 [docs/mission/together8.md](docs/mission/together8.md)에, 그 전 측정은 [docs/mission/together7.md](docs/mission/together7.md), [docs/mission/together6.md](docs/mission/together6.md), [docs/mission/together5.md](docs/mission/together5.md), [docs/mission/together4.md](docs/mission/together4.md), [docs/mission/together3.md](docs/mission/together3.md), [docs/mission/together2.md](docs/mission/together2.md), [docs/mission/together.md](docs/mission/together.md), [docs/mission/baseline.md](docs/mission/baseline.md)에 있다. hwp 5.0은 rea-hwp 0.2.22(공개 저장소 커밋 b81523f)로 조판한다. 오피스 pptx의 글자 원점처럼 실행마다 흔들리는 문서가 있는 값은 together4.md·together5.md·together6.md·together7.md·together8.md에 그 사실과 함께 적었다.
 
 | 항목 | 값 |
 |---|---|
@@ -82,7 +82,7 @@ uv run ruff check src
 | pptx 45건: 무결 | 39건 |
 | xlsx 인쇄 보기 6건: 무결 | 1건 |
 | hwp5 547건 markdown 본문 보존: 누락 / 초과 글자 | 40 / 448(약 388만 글자 중) |
-| hwp5 547건 청크: 절 경로가 채워진 청크 | 8,100 / 10,249(79.0%) |
+| hwp5 547건 청크: 절 경로가 채워진 청크 | 8,279 / 10,349(80.0%) |
 
 LLM·RAG용 파싱 출력의 품질은 공개 문서 369건으로 만든 정답 묶음 `parse-gold`로 측정한다(`docengine bench --corpus parse-gold`, 척도 정의는 [docs/spec/parse-quality.md](docs/spec/parse-quality.md), 정답 입력 자료는 저장소에 넣지 않고 [corpus/manifest/parse-gold.csv](corpus/manifest/parse-gold.csv)에 출처와 라이선스만 적었다). 정답은 원본에 적힌 구조(개요 수준, 표 병합 표시)에서 docengine과 따로 만든 것이라, docx·xlsx의 값이 1.0에 가깝다는 것은 원본 구조를 잃지 않는다는 뜻이고 서식만으로 만든 제목이나 선 없는 표를 찾는다는 뜻은 아니다. hwpx는 개요 제목이 없는 문서 136건 가운데 34건에 사람이 화면에서 표시한 겉모양 제목(글자 크기·굵기로 제목 구실을 하는 줄)을 정답에 더했다. 이미지는 OCR 모델이 있을 때의 값이고, 영어 30건(opendataloader-bench PDF를 그린 그림과 그 정답 markdown)과 한국어 26건(한글 문서를 한글 2022로 변환한 PDF 한 쪽을 그린 그림과 그 PDF의 책갈피·글 층·선에서 만든 정답)을 따로 적는다.
 
@@ -91,19 +91,19 @@ LLM·RAG용 파싱 출력의 품질은 공개 문서 369건으로 만든 정답 
 | docx(73) | 0.995 | 1.000 | 0.99999 | 1.000 |
 | pptx(73, 매크로 포함 파일 1건 거부) | 0.952 | 1.000 | 0.942 | 0.996 |
 | xlsx(24) | 정답 제목 없음 | 0.971 | 1.000 | 1.000 |
-| hwpx(143) | 0.688 | 0.998 | 0.99989 | 1.000 |
-| 이미지 영어(30) | 0.703 | 0.679 | 0.908 | 0.955 |
-| 이미지 한국어(26) | 0.333 | 0.294 | 0.967 | 0.993 |
+| hwpx(143) | 0.878 | 0.998 | 0.99989 | 1.000 |
+| 이미지 영어(30) | 0.737 | 0.717 | 0.966 | 0.972 |
+| 이미지 한국어(26) | 0.348 | 0.304 | 0.972 | 0.993 |
 
 파일마다 쪽 보기와 이 파싱 출력을 눈으로 대조하려면 위 「검토 화면」의 `docengine review <폴더>`를 쓴다. 합친 커밋에서 hwp·hwpx·docx·pptx·xlsx·pdf·이미지 파일과 깨진 파일을 차례로 열어, 외부 요청과 화면 오류 없이 쪽 보기(쪽 모델이 없는 형식은 흐름 보기)와 markdown·청크·OKF·정본 탭이 나오는 것을 확인했다.
 
-본문 보존의 누락 40글자는 한 문서에서 나눈 표마다 되풀이한 머리글 행 글자다. 측정 스크립트를 이 기계에서 다시 만들면서 청크를 나누는 설정이 바뀌어 생긴 값이고, 같은 스크립트로 잰 18f2f1f(네 번째 묶음)도 40이다. 청크 수와 절 경로가 채워진 청크 수는 네 번째 묶음과 같다.
+본문 보존의 누락 40글자는 한 문서에서 나눈 표마다 되풀이한 머리글 행 글자다. 측정 스크립트를 이 기계에서 다시 만들면서 청크를 나누는 설정이 바뀌어 생긴 값이고, 같은 스크립트로 잰 18f2f1f(네 번째 묶음)도 40이다. 청크 수와 절 경로가 채워진 청크 수는 아래 약한 제목 규칙이 제목을 더한 39건에서 바뀌었다(together7의 10,249 / 8,100에서 10,349 / 8,279).
 
 16,384쪽 문서의 그리기 시간은 18f2f1f에서 같은 기계로 192초였다. 쪽마다 같은 그림을 다시 풀고 해시하던 일을 문서 한 건에 한 번으로 줄였다. 이 문서를 뷰 패키지까지 만드는 엔진 프로세스의 주소 공간 최댓값은 3,664MiB로 hwp5 상한(6,144MiB) 안이다. 다른 무거운 작업과 겹쳐 1분 부하가 5~10일 때는 이 고침을 넣은 코드에서 131초까지 늘어난 적이 있다.
 
 오피스 형식의 쪽 보기는 LibreOffice 조판이 Office와 달라 생기는 차이가 크다. 그래서 LibreOffice로 조판할 때마다 저장소에 든 OFL 파생 글꼴 두 가지(Docengine Tall Sans, Docengine Narrow Mono)를 문서마다 만드는 임시 프로필에 넣고, 정답 PC에 없는 Humnst777 Lt BT와 LibreOffice에 같은 폭의 글꼴이 없는 Consolas를 이 글꼴로 바꿔 그린다. 이 바꾸기는 docx만이 아니라 LibreOffice를 거치는 모든 형식(pptx, 인쇄 영역이 있는 xlsx, odt·odp·ods, OOXML로 바꾼 doc·ppt·xls)에 똑같이 들어간다. `DOCENGINE_FONT_DIR`로 원본 글꼴 폴더를 주면 바꾸기 표와 파생 글꼴을 모두 쓰지 않는다. 각주의 이어지는 줄은 4칸 들여쓰기로 내므로, 각주 확장이 없는 markdown 파서에서는 코드 블록으로 읽힌다.
 
-hwp 제목은 문단 모양의 개요 수준뿐 아니라 번호 체계(「1.」「가.」「제N장」 등), 문단 스타일 이름, 문서 제목 조건으로도 고른다. 기본값은 확신이 높은 강한 제목만 올리고, 기호로 시작하는 줄(「□ …」)이나 글자 크기·굵기만으로 고른 줄은 올리지 않는다. 위 표의 79.0%는 경로가 채워진 비율이고 맞는 비율이 아니다. 경로가 맞는지는 규칙을 다듬으며 읽은 표본 84건에서만 확인했다. docparse 0.4.0 호환 계층은 기본값에서 docparse처럼 스타일 이름과 개조식 묶음으로만 제목을 정하므로, H1 545건(암호 문서 2건 제외)의 호환 계층 청크 가운데 절 경로가 채워진 청크는 5,032 / 7,284(69.08%)다. 환경 변수 `DOCPARSE_ENGINE_HEADINGS=1`을 주면 docparse 제목은 그대로 두고 엔진이 제목으로 본 줄을 더해 5,938 / 7,362(80.66%)가 된다. 이 변수를 주지 않은 출력은 변수를 더하기 전 커밋(3eac41b)과 545건 모두 같다(문서·청크·표 격자 출력 repr의 SHA-256으로 비교).
+hwp 제목은 문단 모양의 개요 수준뿐 아니라 번호 체계(「1.」「가.」「제N장」 등), 문단 스타일 이름, 문서 제목 조건으로도 고른다. 기본값은 확신이 높은 강한 제목을 올리고, 본문과 같은 크기라도 굵게 쓴 번호 줄(「가. 과업목적」)은 같은 꼴이 둘 이상이면 올린다. 기호로 시작하는 줄(「□ …」)은 같은 기호·자리·단계에서 아래에 본문이 딸린 줄이 둘 이상일 때만 약한 제목으로 올리고, 글자 크기·굵기만으로 고른 번호 없는 줄은 올리지 않는다. 규제영향분석서처럼 같은 서식을 되풀이하는 문서에서는 같은 글로 되풀이되는 굵은 괄호 머리(「< 규제 개요 >」) 가운데 바로 뒤에 본문이 있고 다음 번호 제목이 1로 다시 시작하는 줄도 올려, 앞 서식의 번호 절을 거기서 닫는다. 새 번호 절이 상위 절 머리를 못 고르는 문서에서는 뒤 내용을 덮는다. 원본에서 그 위 절 머리가 새로 시작하는데 엔진이 그 머리(번호 없는 큰 줄, 굵지 않은 서식 머리, 「6 경고 및 표시」처럼 번호 체계로 읽지 못하는 줄, 목차로 잘못 본 별첨 상자 등)를 고르지 못하면 새 절이 다음 제목 앞까지 이어진다. 표가 문단에 붙은 번호 절(「② 이해관계자 의견수렴」)은 본문 없는 목록 줄로 보고 지우므로, 앞 절(「① 대안의 비교」)이 그 표까지 덮는다. H1에서 제목이 바뀐 58건의 경로가 바뀐 청크 1,469개 가운데 136개는 1c41354에서 맞던 경로 대신 이렇게 틀린 조상을 받는다([docs/mission/weakhead8.md](docs/mission/weakhead8.md) 4.4절). 위 표의 80.0%는 경로가 채워진 비율이고 맞는 비율이 아니다. 경로가 맞는지는 규칙을 다듬으며 읽은 표본 84건에서만 확인했다. docparse 0.4.0 호환 계층은 기본값에서 docparse처럼 스타일 이름과 개조식 묶음으로만 제목을 정하므로, H1 545건(암호 문서 2건 제외)의 호환 계층 청크 가운데 절 경로가 채워진 청크는 5,032 / 7,284(69.08%)다. 환경 변수 `DOCPARSE_ENGINE_HEADINGS=1`을 주면 docparse 제목은 그대로 두고 엔진이 제목으로 본 줄을 주변 docparse 제목에 단계를 맞춰 더한다. 40자를 넘는 줄은 문장 끝이 없고 빼면 내용이 앞 형제 제목 아래로 넘어갈 때만 더한다. 켬에서는 제목이 5,775개에서 6,561개로 늘고, 절 경로가 채워진 청크가 5,965 / 7,362(81.02%)가 된다. 더한 제목의 단계가 바로 뒤 docparse 제목보다 깊어 범위가 비는 경우는 0건이다. 단계 맞춤으로 더한 제목을 50개씩 두 번 뽑아 읽었을 때 틀린 제목은 2개와 3개였다([docs/mission/headopt8.md](docs/mission/headopt8.md)). 이 변수를 주지 않은 출력은 변수를 더하기 전 커밋(3eac41b)과 545건 모두 같고, 약한 제목 규칙을 넣은 뒤에도 같다(문서·청크·표 격자 출력 repr의 SHA-256으로 비교). 0·1 밖의 값을 주면 경고를 남기고 주지 않은 것과 같이 동작한다.
 
 변환 서버는 결과 보관·진행 중 요청을 공유하는 키에 비밀번호와 파일 이름을 넣어, 틀린 비밀번호나 다른 파일 이름의 요청이 남의 결과를 받지 않는다. 진행 중 변환을 기다리던 요청은 변환을 맡은 요청이 정본을 만든 뒤 그 요청의 출력(outputs) 단계에서 실패하면 그 오류를 받지 않고 스스로 다시 변환한다. 그때만 같은 문서를 한 번 더 변환한다. 서명 비밀값을 주면 convert·render·locate 모두 HMAC 서명이 맞지 않는 요청을 거절하고, 요청 크기 상한은 길이를 알리지 않은 본문에도 적용된다.
 

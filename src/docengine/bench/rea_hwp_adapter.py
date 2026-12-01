@@ -5,22 +5,24 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
 
 from docengine.bench.result import failed_result
 
-REA_HWP_PYTHON = Path(os.environ.get("REA_HWP_PYTHON", "/home/kwh1019/proj/rea-hwp/.venv/bin/python"))
+#: rea-hwp를 돌릴 python. 없으면 의존성으로 rea-hwp를 설치한 지금 가상환경의 python을 쓴다.
+REA_HWP_PYTHON = os.environ.get("REA_HWP_PYTHON") or sys.executable
 RUNNER = Path(__file__).with_name("rea_hwp_runner.py")
 #: TH-52 상한 300초. 넘으면 그리기 실패로 센다.
 RENDER_TIMEOUT_SECONDS = 300
-ENGINE = {"name": "rea-hwp", "runner": str(RUNNER), "python": str(REA_HWP_PYTHON)}
+ENGINE = {"name": "rea-hwp", "runner": str(RUNNER), "python": REA_HWP_PYTHON}
 
 
 def render(document: Path, password: str | None, doc_id: str, output: Path, svg_dir: Path | None) -> None:
     """결과 파일을 output에 쓴다. 상한 초과와 비정상 종료도 그리기 실패 결과 파일로 남긴다."""
-    command = [str(REA_HWP_PYTHON), "-I", "-B", str(RUNNER), str(document), str(output), "--doc-id", doc_id]
+    command = [REA_HWP_PYTHON, "-I", "-B", str(RUNNER), str(document), str(output), "--doc-id", doc_id]
     run_runner(command, password, doc_id, output, svg_dir, ENGINE)
 
 

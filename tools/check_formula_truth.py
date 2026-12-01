@@ -12,7 +12,7 @@ from docengine import api
 from docengine.model import Kind
 from docengine.model.traverse import iter_all_elements
 
-BASE = Path("/home/kwh1019/proj/docengine/data/docx-judge/docling")
+BASE = Path(__file__).resolve().parents[1] / "data" / "docx-judge" / "docling"
 
 
 def key(latex: str | None) -> str:

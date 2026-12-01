@@ -124,3 +124,47 @@ def test_returned_namedtuple_records_safe_field_names_and_shapes(tmp_path: Path)
             "<키 생략>": {"count": 1, "value": "str"},
         },
     }
+
+
+#: 판마다 표준 라이브러리 비공개 모듈로 옮겨 가는 형(3.13의 pathlib._local.Path)을 3.12에서도 흉내 낸다.
+MOVED_TYPES = """
+import pathlib
+
+import docparse
+
+def moved(module, name):
+    cls = type(name, (), {})
+    cls.__module__ = module
+    return cls
+
+Exported = moved("pathlib._moved", "Exported")
+pathlib.Exported = Exported
+Unexported = moved("pathlib._moved", "Unexported")
+Hidden = moved("docparse._hidden", "Hidden")
+docparse.Hidden = Hidden
+
+def render_text(document: Exported, layout: Unexported, page: Hidden) -> Exported:
+    return document
+"""
+
+
+def moved_type_labels(tmp_path: Path) -> dict[str, Any]:
+    root = write_package(tmp_path / "pkg", {**LEAKY_DOCPARSE, "docparse/render.py": MOVED_TYPES})
+    contract = run_extract(tmp_path / "contract.json", pythonpath=root)
+    signature = contract["names"]["docparse.render.render_text"]["signature"]
+    labels = {parameter["name"]: parameter["annotation"] for parameter in signature["parameters"]}
+    return labels | {"return": signature["return"]}
+
+
+def test_stdlib_type_in_private_module_is_named_by_the_public_module_that_exports_it(tmp_path: Path) -> None:
+    labels = moved_type_labels(tmp_path)
+
+    assert (labels["document"], labels["return"]) == ("pathlib.Exported", "pathlib.Exported")
+
+
+def test_stdlib_type_the_public_module_does_not_export_keeps_its_private_module(tmp_path: Path) -> None:
+    assert moved_type_labels(tmp_path)["layout"] == "pathlib._moved.Unexported"
+
+
+def test_docparse_type_in_private_module_keeps_its_private_module(tmp_path: Path) -> None:
+    assert moved_type_labels(tmp_path)["page"] == "docparse._hidden.Hidden"

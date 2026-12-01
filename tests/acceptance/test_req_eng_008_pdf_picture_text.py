@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pymupdf
 import pytest
+from external_inputs import REPO
 
 pytest.importorskip("PIL")
 pytest.importorskip("onnxruntime")
@@ -157,7 +158,7 @@ def test_req_eng_008_missing_model_warns_and_keeps_the_page_text() -> None:
 
 
 def test_req_eng_008_real_model_reads_text_drawn_into_a_picture(monkeypatch: pytest.MonkeyPatch) -> None:
-    model_dir = os.environ.get(MODEL_DIR_ENV) or "/home/kwh1019/proj/docengine/data/models/ocr"
+    model_dir = os.environ.get(MODEL_DIR_ENV) or str(REPO / "data" / "models" / "ocr")
     if not Path(model_dir).is_dir():
         pytest.skip("OCR 모델 폴더가 없다")
     monkeypatch.setenv(MODEL_DIR_ENV, model_dir)

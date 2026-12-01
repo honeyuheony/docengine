@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import statistics
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Protocol
 
 from docengine.model import (
@@ -26,6 +26,8 @@ from docengine.model import (
 from docengine.model.address import page_block
 
 if TYPE_CHECKING:
+    import numpy
+    from numpy.typing import NDArray
     from PIL.Image import Image as PillowImage
 
 PixelBox = tuple[float, float, float, float]
@@ -60,8 +62,35 @@ class PagePicture:
 
 #: 추측한 값: 줄 사이 빈 공간이 줄 높이의 이 배수를 넘으면 문단을 나눈다. 말뭉치에서 측정하지 않았다.
 _PARAGRAPH_GAP_RATIO = 0.8
+#: 상자 안 밝기 폭(5·95 백분위 차)이 이보다 좁으면 잉크를 측정하지 않는다. 측정함: 이미지 표본 세 묶음 OCR 줄 9,210개 중 37개(작은 쪽 번호·잡음 조각)가
+#: 32 미만이었고, 16·48로 바꿔도 parse-gold 이미지 56건·표본 밖 57장의 제목·표 값이 같았다.
+_MIN_INK_CONTRAST = 32
 _LINE_SEPARATOR = " "
 _BLACK = "#000000"
+
+
+def char_right(line: OcrLine, index: int) -> float:
+    return line.x[index + 1] if index + 1 < len(line.x) else line.box[2]
+
+
+def line_piece(line: OcrLine, start: int, end: int) -> OcrLine:
+    box = (line.x[start], line.box[1], char_right(line, end - 1), line.box[3])
+    return replace(line, box=box, text=line.text[start:end], x=line.x[start:end])
+
+
+def dark_in_box(gray: NDArray[numpy.int16], box: PixelBox) -> NDArray[numpy.bool_] | None:
+    """상자 안을 밝기 중간값(5·95 백분위의 가운데)으로 나눈 어두운 화소. 색 글자·옅은 글자도 같은 기준이 된다."""
+    import numpy as np
+
+    x0, y0, x1, y1 = (round(value) for value in box)
+    crop = gray[max(0, y0) : y1, max(0, x0) : x1]
+    if crop.size == 0:
+        return None
+    low, high = np.percentile(crop, (5, 95))
+    if high - low < _MIN_INK_CONTRAST:
+        return None
+    dark: NDArray[numpy.bool_] = crop < (low + high) / 2
+    return dark
 
 
 def rows_of_lines(lines: Sequence[OcrLine]) -> list[list[OcrLine]]:

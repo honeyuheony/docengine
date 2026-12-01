@@ -19,6 +19,7 @@ from parse_gold.docx import read_docx
 from parse_gold.hancom_pdf import read_pdf_page
 from parse_gold.hwpx import apply_look_headings, look_heading_marks, read_hwpx, text_digest
 from parse_gold.pptx import read_pptx
+from parse_gold.select import HANCOM_PDFS, _hancom_item
 from parse_gold.xlsx import read_xlsx
 
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
@@ -600,6 +601,53 @@ def test_hancom_pdf_splits_a_label_and_value_written_as_one_piece_into_their_cel
     (table,) = read_pdf_page(tmp_path / "x.pdf", 0).blocks
 
     assert table["cells"] == [[0, 0, 1, 1, "소재지"], [0, 1, 1, 1, "(전화: )"]]
+
+
+def test_hancom_pdf_glyph_drawn_as_a_shape_next_to_a_rule_does_not_merge_the_cells_beside_it(tmp_path: Path) -> None:
+    import pymupdf
+
+    document = pymupdf.open()
+    page = document.new_page(width=595, height=842)
+    for y in (300, 390):
+        page.draw_line((72, y), (400, y))
+    for x in (72, 200, 300, 400):
+        page.draw_line((x, 300), (x, 390))
+    # 오른쪽 열만 행을 나누고, 가로선은 세로선보다 0.2pt 왼쪽에서 시작한다(kr_156369049 1쪽 전화번호 열과 같은 모양).
+    for y in (330, 360):
+        page.draw_line((299.8, y), (400, y))
+    # 세로선 왼쪽 칸 안에 글자를 벡터 도형으로 그렸다. 도형의 세로 변이 2.5pt 간격으로 세로선까지 이어진다.
+    page.draw_polyline(
+        [(291, 310), (291, 320), (293.5, 320), (293.5, 312), (296, 312), (296, 322), (298.5, 322), (298.5, 310)],
+        color=(0, 0, 0),
+        fill=(0, 0, 0),
+        closePath=True,
+    )
+    for point, text in (((80, 350), "담당"), ((310, 320), "가"), ((310, 350), "나"), ((310, 380), "다")):
+        korean_text(page, point, text, 11)
+    document.save(tmp_path / "x.pdf")
+
+    (table,) = read_pdf_page(tmp_path / "x.pdf", 0).blocks
+
+    assert [cell for cell in table["cells"] if cell[1] == 2] == [
+        [0, 2, 1, 1, "가"],
+        [1, 2, 1, 1, "나"],
+        [2, 2, 1, 1, "다"],
+    ]
+
+
+def test_hancom_image_source_pins_the_hwp_rs_head_address_to_a_commit(tmp_path: Path) -> None:
+    pdf = tmp_path / HANCOM_PDFS / "hwp-rs" / "spec.pdf"
+    rows = {
+        "hwp-rs/spec": {
+            "source_url": "https://github.com/hahnlee/hwp-rs/blob/HEAD/docs/spec.hwp",
+            "license_or_terms": "MIT",
+        }
+    }
+
+    source = _hancom_item(tmp_path, pdf, 0, rows).source
+
+    assert "https://github.com/hahnlee/hwp-rs/blob/e41e7b427e131bea298c708d8a1c5e71dbf625b7/docs/spec.hwp" in source
+    assert "blob/HEAD" not in source
 
 
 def test_parse_gold_sources_do_not_import_docengine() -> None:

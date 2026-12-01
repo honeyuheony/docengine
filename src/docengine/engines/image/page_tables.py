@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import statistics
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
@@ -12,8 +13,10 @@ from typing import TYPE_CHECKING, Any
 from docengine.engines.image.page_model import (
     OcrLine,
     PageScale,
+    char_right,
     glyph_run,
     insert_in_reading_place,
+    line_piece,
     paragraph_element,
     paragraphs_of_lines,
     text_from_lines,
@@ -89,15 +92,6 @@ def find_rules(picture: PillowImage, scale: PageScale) -> tuple[list[Box], list[
     ]
 
 
-def _char_right(line: OcrLine, index: int) -> float:
-    return line.x[index + 1] if index + 1 < len(line.x) else line.box[2]
-
-
-def _piece(line: OcrLine, start: int, end: int) -> OcrLine:
-    box = (line.x[start], line.box[1], _char_right(line, end - 1), line.box[3])
-    return replace(line, box=box, text=line.text[start:end], x=line.x[start:end])
-
-
 def _split_at_cells(
     line: OcrLine, grids: Sequence[Grid], scale: PageScale
 ) -> list[tuple[tuple[int, int] | None, OcrLine]]:
@@ -105,7 +99,7 @@ def _split_at_cells(
     middle = (line.box[1] + line.box[3]) / 2 * scale.y
     keys: list[tuple[int, int] | None] = []
     for index in range(len(line.text)):
-        center = (line.x[index] + _char_right(line, index)) / 2 * scale.x
+        center = (line.x[index] + char_right(line, index)) / 2 * scale.x
         key = None
         for number, grid in enumerate(grids):
             cell = grid.cell_index_at(center, middle)
@@ -117,7 +111,7 @@ def _split_at_cells(
     start = 0
     for index in range(1, len(keys) + 1):
         if index == len(keys) or keys[index] != keys[start]:
-            piece = _piece(line, start, index)
+            piece = line_piece(line, start, index)
             if piece.text.strip():
                 pieces.append((keys[start], piece))
             start = index
@@ -145,15 +139,19 @@ def read_tables(
     scale: PageScale,
     lines: Sequence[OcrLine],
     more_grids: Callable[[Sequence[OcrLine], PageScale], list[Grid]] | None = None,
+    min_ruled_width_lines: float = 0.0,
 ) -> PageTables:
-    """more_grids는 그은 선 표 밖 줄에서 선 없는 표 격자를 더 찾는다(이미지 엔진만 쓴다)."""
+    """more_grids는 그은 선 표 밖 줄에서 선 없는 표 격자를 더 찾는다. 폭이 글줄 높이의 min_ruled_width_lines배보다 좁은 그은 선 격자는 버린다(둘 다 이미지 엔진만 쓴다)."""
     points = [
-        ((line.x[i] + _char_right(line, i)) / 2 * scale.x, (line.box[1] + line.box[3]) / 2 * scale.y)
+        ((line.x[i] + char_right(line, i)) / 2 * scale.x, (line.box[1] + line.box[3]) / 2 * scale.y)
         for line in lines
         for i in range(len(line.text))
     ]
     horizontal, vertical = find_rules(picture, scale)
     grids = grids_with_text(grids_from_rules(horizontal, vertical), points)
+    if min_ruled_width_lines and lines:
+        line_height = statistics.median(line.box[3] - line.box[1] for line in lines) * scale.y
+        grids = [grid for grid in grids if grid.xs[-1] - grid.xs[0] >= line_height * min_ruled_width_lines]
     if more_grids is not None:
         grids = sorted(
             [*grids, *more_grids([line for line in lines if not _inside_any(line, grids, scale)], scale)],

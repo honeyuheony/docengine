@@ -6,7 +6,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from docengine.model import Canonical, FormatCode, Kind
+from docengine.model import Canonical, FormatCode, HeadingSource, Kind
 from docengine.model import Element as CanonicalElement
 from docengine.model.traverse import iter_draw_items
 from docengine.model.types import NOTE_KINDS, Image
@@ -29,6 +29,8 @@ NOTE_OPEN = "(주: "
 NOTE_CLOSE = ")"
 _PARAGRAPH_KINDS = frozenset({Kind.PARAGRAPH, Kind.LIST_ITEM, Kind.QUOTE, Kind.CODE_BLOCK, Kind.CAPTION})
 _CELL_TEXT_KINDS = frozenset({*_PARAGRAPH_KINDS, Kind.HEADING})
+#: 개요 수준·스타일 이름이 아니라 글자 크기·굵기·번호 표지로 엔진이 고른 제목 출처.
+_LOOK_SOURCES = frozenset({HeadingSource.FONT_EMPHASIS, HeadingSource.NUMBER_MARKER})
 _MISSING_IMAGE = "docengine 정본 쪽 모델에 이 그림의 바이트가 없습니다"
 
 
@@ -97,6 +99,10 @@ def _descendants(element: CanonicalElement) -> Iterator[CanonicalElement]:
     for child in element.children:
         yield child
         yield from _descendants(child)
+
+
+def _look_heading(element: CanonicalElement) -> bool:
+    return element.heading is not None and element.heading.source in _LOOK_SOURCES
 
 
 def _formula_text(element: CanonicalElement) -> str:
@@ -366,7 +372,8 @@ class _Flattener:
         if not text.strip():
             return
         # 정본 제목이 호환 계층에서 문단이 되면 목록 표지를 붙이지 않는다(OKF 제목에는 표지가 없다).
-        item = element.list_item if element.kind is not Kind.HEADING else None
+        # 겉모양으로 고른 엔진 제목은 엔진 규칙이 바뀔 때마다 오가므로 끔 출력이 그 판정에 기대지 않게 표지를 남긴다.
+        item = element.list_item if element.kind is not Kind.HEADING or _look_heading(element) else None
         marker = item.marker if item is not None else None
         depth = item.depth + 1 if item is not None else None
         paragraph = self.emit(

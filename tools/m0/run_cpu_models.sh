@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # M0 CPU 모델 재측정을 메모리 한 작업분씩 차례로 돌린다. 25건마다 프로세스를 새로 띄워 메모리 누적을 끊는다.
 set -u
-DATA=/home/kwh1019/proj/docengine/data
-TOOLS=/home/kwh1019/proj/docengine/tools/m0
+TOOLS=$(cd "$(dirname "$0")" && pwd)
+DATA=$(cd "$TOOLS/../../data" && pwd) || { echo "저장소 data 폴더가 없다. 자료 폴더를 data에 연결한다" >&2; exit 2; }
 export LD_LIBRARY_PATH=$DATA/syslibs OMP_NUM_THREADS=3
 cd "$DATA"
 

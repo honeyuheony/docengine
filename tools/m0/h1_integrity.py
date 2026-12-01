@@ -1,6 +1,7 @@
 """rea-hwp로 H1(hwp5) 코퍼스를 그려 요구사항 16.3의 무결 문서 여섯 조건과 글자 원점 일치를 문서마다 판정한다.
 
-사용: REA_HWP_CORPUS=<코퍼스> uv run --no-sync --project <rea-hwp> python h1_integrity.py [--limit N] [--jobs N] [--json 파일]
+사용: REA_HWP_BENCH=<rea-hwp>/bench REA_HWP_CORPUS=<코퍼스> uv run --no-sync --project <rea-hwp> python h1_integrity.py
+      [--limit N] [--jobs N] [--json 파일]
 """
 
 from __future__ import annotations
@@ -17,7 +18,9 @@ from pathlib import Path
 
 import pymupdf
 
-REA_HWP_BENCH = Path("/home/kwh1019/proj/rea-hwp/bench")
+if not os.environ.get("REA_HWP_BENCH"):
+    raise SystemExit("REA_HWP_BENCH에 rea-hwp 저장소의 bench 폴더를 준다")
+REA_HWP_BENCH = Path(os.environ["REA_HWP_BENCH"])
 sys.path.insert(0, str(REA_HWP_BENCH))
 os.environ.pop("REA_HWP_USER_CORPUS", None)  # breakage.targets()가 사용자 표본을 섞지 않게 한다.
 

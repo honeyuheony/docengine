@@ -15,7 +15,6 @@ from docengine.engines import EngineOptions, run
 from docengine.engines.hwp import convert
 from docengine.package import build_package, encrypt_package
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
 DOCUMENT = "oss/rhwp/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp"
 KEY = bytes(range(32))
 #: 열 폭을 정한 시트 하나짜리 xlsx. 흐름 보기 표가 칸마다 style 속성(열 폭)을 단다.
@@ -50,7 +49,10 @@ def write(folder: Path, files: list[tuple[str, bytes]]) -> None:
 
 def main() -> int:
     out = Path(sys.argv[1])
-    conversion = convert((CORPUS / DOCUMENT).read_bytes())
+    corpus = os.environ.get("REA_HWP_CORPUS")
+    if not corpus:
+        raise SystemExit("REA_HWP_CORPUS에 rea-hwp 말뭉치 폴더를 준다")
+    conversion = convert((Path(corpus) / DOCUMENT).read_bytes())
     files = build_package(conversion.canonical, conversion.images)
     write(out / "plain", files)
     write(out / "enc", encrypt_package(files, KEY))

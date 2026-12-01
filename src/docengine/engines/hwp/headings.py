@@ -75,7 +75,8 @@ _PLACE = re.compile(r"[가-힣]{1,5}(?:특별자치시|특별자치도|특별시
 _HEADING_SYMBOL = re.compile(r"[Ⅰ-Ⅻⅰ-ⅻ]|[□■◆◇▶▣▢￭]|[❶-❿➊-➓]|\d{1,2}\ufe0f?[\u20de\u20e3]|Q\d+\.")
 #: 차례 수가 없는 기호 체계. 이 표지로 시작하는 줄은 약한 제목이다.
 _SYMBOL_SYSTEMS = frozenset("□■◆◇▶▣▢￭")
-#: 약한 제목(기호 줄, 겉모양만으로 고른 줄, 번호 없는 상자 줄)도 올린다. 끔이 기본이다: 확인용 10건에서 켬은 경로 틀림 15.6%, 끔은 2.2%였다(측정함, docs/mission/hwp-headings.md).
+#: 약한 제목(기호 줄, 겉모양만으로 고른 줄, 번호 없는 상자 줄)을 모두 올린다. 끔이 기본이다: 확인용 10건에서 켬은 경로 틀림 15.6%, 끔은 2.2%였다(측정함, docs/mission/hwp-headings.md).
+#: 끔이어도 기호 줄은 같은 기호·자리·단계에서 본문이 딸린 줄이 둘 이상이면 올린다(H1 표본 74개 모두 원본의 절 머리, docs/mission/weakhead8.md).
 WEAK_HEADINGS = False
 #: 문서 제목 앞에 올 수 있는 본문 크기 문단의 글자 수 상한. 이보다 긴 문단이 앞에 있으면 첫 제목은 문서 제목이 아니다(추정값: 「보도자료」 같은 머리 꼬리표는 10글자 안이다).
 _TITLE_PREFACE_LETTERS = 20
@@ -246,21 +247,26 @@ def look_headings[N: TreeNode](
         source = _source(item, seen[index - 1] if index else None, following, body_size)
         if source is not None:
             found[index] = source
+    found |= _bold_marked_lines(seen, found, toc, body_size)
     toc |= _toc_lines(seen, set(found), toc_keys)
     found = {index: source for index, source in found.items() if index not in toc}
     found |= _siblings(seen, found, toc)
     found |= _numbered_successors(seen, found, toc, body_size)
-    strong = {index for index, source in found.items() if _is_strong(seen[index], source)}
+    forms = _repeated_form_heads(seen, found, toc, body_size)
+    found |= dict.fromkeys(forms, HeadingSource.FONT_EMPHASIS)
+    strong = {index for index, source in found.items() if _is_strong(seen[index], source)} | forms
     title = _document_title(seen, found, body_size)
     if title is not None:
         strong.add(title)
     if not (WEAK_HEADINGS if weak is None else weak):
-        found = {index: source for index, source in found.items() if index in strong}
-    levels = _levels(seen, sorted(found), strong)
+        found = {
+            index: source for index, source in found.items() if index in strong or seen[index].system in _SYMBOL_SYSTEMS
+        }
+    levels = _levels(seen, sorted(found), strong, forms)
     while dropped := set(_empty_headings(seen, levels)) | _unconfirmed_weak(seen, levels, strong, trailing_gap):
         for index in dropped:
             del found[index]
-        levels = _levels(seen, sorted(found), strong)
+        levels = _levels(seen, sorted(found), strong, forms)
     chosen = sorted(found)
     boxes = list({id(seen[i].box): seen[i].box for i in chosen if seen[i].box is not None}.values())
     return LookHeadings(
@@ -543,6 +549,75 @@ def _source(
     return None
 
 
+def _bold_marked_lines(
+    seen: Sequence[_Seen[TreeNode]], found: dict[int, HeadingSource], toc: set[int], body_size: float
+) -> dict[int, HeadingSource]:
+    """본문 크기의 굵은 표 밖 번호·기호 줄(「가. 과업목적」 13pt 굵게, 본문 13pt) 가운데 같은 체계·겉모양 줄이 둘 이상인 것.
+
+    한 번만 나오는 굵은 번호 줄은 강조한 본문일 수 있어 올리지 않는다. 「제N조」는 조문 줄이고, 「제N장」은 _source가 따로 받는다.
+    본문 없이 이어진 목록 줄은 빈 절 정리(_empty_headings)가 뺀다. 기호 줄은 약한 제목이라 _unconfirmed_weak도 거친다.
+    """
+    groups: dict[tuple[str | None, float, bool, bool], list[int]] = {}
+    for index, item in enumerate(seen):
+        if (
+            index in found
+            or index in toc
+            or not item.top_level
+            or not item.look.bold
+            or item.look.size < body_size
+            or not (_numbered(item.system) or item.system in _SYMBOL_SYSTEMS)
+            or item.system == "attachment"
+            or (item.system or "").startswith("article:")
+            or _excluded(item.look.text.strip(), item.system, item.in_title_box)
+        ):
+            continue
+        groups.setdefault(_sibling_key(item), []).append(index)
+    return {index: HeadingSource.NUMBER_MARKER for members in groups.values() if len(members) >= 2 for index in members}
+
+
+def _repeated_form_heads(
+    seen: Sequence[_Seen[TreeNode]], found: dict[int, HeadingSource], toc: set[int], body_size: float
+) -> set[int]:
+    """같은 글로 둘 이상 되풀이되는 표 밖 굵은 괄호 줄(「< 규제 개요 >」) 가운데, 되풀이마다 바로 뒤에 본문이 있고 다음 번호 제목이 1로 다시 시작하는 것.
+
+    규제마다 같은 서식을 되풀이하는 문서의 서식 단위 머리다. 다음 번호 제목이 앞 번호를 이으면 절 안의 꼬리표(「< 해외사례 분석 >」)라 뺀다.
+    본문 없이 바로 번호 제목이 오면 그 제목을 자식으로 붙여 빈 절 정리에 걸리지 않으므로 여기서 뺀다.
+    """
+    numbered = [
+        index for index in sorted(found) if _numbered(seen[index].system) and seen[index].system != "attachment"
+    ]
+    groups: dict[str, list[int]] = {}
+    for index, item in enumerate(seen):
+        text = item.look.text.strip()
+        if (
+            index in found
+            or index in toc
+            or not item.top_level
+            or not item.look.bold
+            or item.look.size < body_size
+            or item.system is not None
+            or len(text) > MAX_HEADING_CHARS
+            or not _ENCLOSED.match(text)
+            or _CAPTION.match(text)
+        ):
+            continue
+        groups.setdefault(re.sub(r"\s+", "", text), []).append(index)
+
+    def restarts_numbering(index: int) -> bool:
+        following = next((at for at in numbered if at > index), None)
+        return following is not None and seen[following].ordinal == 1
+
+    def body_follows(index: int) -> bool:
+        return index + 1 < len(seen) and (seen[index + 1].after_gap or index + 1 not in found)
+
+    return {
+        index
+        for members in groups.values()
+        if len(members) >= 2 and all(restarts_numbering(at) and body_follows(at) for at in members)
+        for index in members
+    }
+
+
 def _names_attachment(text: str) -> bool:
     """붙임 표지 뒤에 붙임 이름이 온다(「<별첨 2: 주요 불공정 약관 조항>」). 「<붙임> 1. …」처럼 목록이 오면 붙임 목록 줄이다."""
     rest = _ATTACHMENT.sub("", text, count=1).lstrip(" :.>]】〉》)")
@@ -737,11 +812,13 @@ def _larger(upper: tuple[float, bool], lower: tuple[float, bool]) -> bool:
     return upper[0] > lower[0] or (upper[0] == lower[0] and upper[1] and not lower[1])
 
 
-def _levels(seen: Sequence[_Seen[TreeNode]], chosen: Sequence[int], strong: Collection[int]) -> dict[int, int]:
+def _levels(
+    seen: Sequence[_Seen[TreeNode]], chosen: Sequence[int], strong: Collection[int], forms: Collection[int] = ()
+) -> dict[int, int]:
     """번호 체계가 처음 나타난 포함 관계로 등급을 매긴다. 크기는 번호 없는 제목의 자리와 같은 겉모양 묶기에만 쓴다.
 
     - 이미 열린 체계의 제목은 그 단계로 돌아간다(형제).
-    - 붙임·별첨은 본문 번호 체계 아래로 들어가지 않고, 자기보다 큰 번호 없는 제목(문서 제목) 바로 아래에 선다.
+    - 붙임·별첨과 되풀이되는 서식 머리(forms)는 본문 번호 체계 아래로 들어가지 않고, 자기보다 큰 번호 없는 제목(문서 제목) 바로 아래에 선다.
     - 번호 없는 제목이나 처음 나온 체계가 열린 단계와 겉모양(크기·굵기)이 같고 둘 중 하나가 번호 없는 제목이면 그 단계의 형제다.
     - 처음 나온 체계는 열린 단계 아래에 붙되, 자기보다 크지 않은 번호 없는 단계는 닫는다. 번호 없는 제목은 자기보다 큰 단계 아래에 붙는다.
     - 본문 없이 바로 뒤따르는 다른 체계의 제목은 앞 제목의 자식이다.
@@ -759,9 +836,11 @@ def _levels(seen: Sequence[_Seen[TreeNode]], chosen: Sequence[int], strong: Coll
         key = item.system or f"look:{look[0]}:{look[1]}"
         numbered = item.system is not None
         squeezed = re.sub(r"\s+", "", item.look.text)
-        attachment = (item.system == "attachment" and index not in inline) or _BACK_MATTER.fullmatch(
-            squeezed
-        ) is not None
+        attachment = (
+            (item.system == "attachment" and index not in inline)
+            or _BACK_MATTER.fullmatch(squeezed) is not None
+            or index in forms
+        )
         front = _FRONT_MATTER.fullmatch(squeezed) is not None
         weak = index not in strong
         if not weak:

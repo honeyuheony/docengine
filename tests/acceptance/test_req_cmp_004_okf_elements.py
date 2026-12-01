@@ -5,11 +5,11 @@ d01의 source_paragraph 값은 회사가 docparse 0.4.0에서 측정한 값이�
 """
 
 import dataclasses
-import os
 from collections import Counter
 from pathlib import Path
 
 import pytest
+from external_inputs import corpus_root
 
 import docparse
 from docengine.api import parse
@@ -18,7 +18,7 @@ from docengine.model.traverse import _depth_first, iter_all_elements, iter_readi
 from docparse.document import Element, ElementKind, OkfDocument
 from docparse.render import render_text
 
-CORPUS = Path(os.environ.get("REA_HWP_CORPUS", "/home/kwh1019/tools/hwp-corpus"))
+CORPUS = corpus_root()
 D01 = CORPUS / "oss" / "rhwp" / "143E433F503322BD33.hwp"
 D09 = CORPUS / "oss" / "rhwp" / "3-09월_교육_통합_2023.hwp"
 HEADINGS = CORPUS / "oss" / "rhwp" / "hwp-multi-002.hwp"

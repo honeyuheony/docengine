@@ -9,6 +9,7 @@ import getpass
 import importlib
 import importlib.metadata
 import inspect
+import itertools
 import json
 import logging
 import math
@@ -85,7 +86,21 @@ def safe_name(text: object) -> str:
 def type_label(cls: object) -> str:
     module = getattr(cls, "__module__", "")
     qualname = getattr(cls, "__qualname__", "")
-    return safe_name(qualname if module == "builtins" else f"{module}.{qualname}")
+    return safe_name(qualname if module == "builtins" else f"{public_stdlib_module(cls, module, qualname)}.{qualname}")
+
+
+def public_stdlib_module(cls: object, module: str, qualname: str) -> str:
+    """표준 라이브러리 형은 판마다 옮겨 다니는 비공개 모듈 대신 같은 객체를 내보내는 공개 모듈로 적는다(3.13 pathlib._local)."""
+    parts = module.split(".")
+    if parts[0] not in sys.stdlib_module_names:
+        return module
+    public = list(itertools.takewhile(lambda part: not part.startswith("_"), parts))
+    if not public or len(public) == len(parts):
+        return module
+    exported: object = sys.modules.get(".".join(public))
+    for name in qualname.split("."):
+        exported = getattr(exported, name, None)
+    return ".".join(public) if exported is cls else module
 
 
 def error_label(error: BaseException) -> str:
