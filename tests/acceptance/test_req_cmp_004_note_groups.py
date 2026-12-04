@@ -106,7 +106,8 @@ def test_every_d10_note_text_comes_out_exactly_once(d10: list[Element]) -> None:
         if any(labelled in line for line in lines):
             in_line[labelled] += 1
         else:
-            as_lines["\n".join(parts)] += 1
+            # 칸 줄은 3차 대조 1.6절대로 빈칸·U+00A0·U+3000 묶음을 빈칸 하나로 접고 앞뒤 빈칸을 걷는다.
+            as_lines["\n".join(re.sub("[ \u00a0\u3000]+", " ", part).strip(" ") for part in parts)] += 1
 
     assert (sum(in_line.values()), sum(as_lines.values())) == (224, 50)
     assert {text: sum(line.count(text) for line in lines) for text in in_line} == dict(in_line)

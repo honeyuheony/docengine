@@ -148,7 +148,7 @@ def test_markdown_chunks_keep_the_head_row_of_tables_whose_rows_pass_the_ceiling
         element.reading_order
         for element in document.elements
         if element.table is not None
-        and [cell.text for cell in element.table.cells if cell.start_row == 0] == ["현  행", "개  정  안"]
+        and [cell.text for cell in element.table.cells if cell.start_row == 0] == ["현 행", "개 정 안"]
     ]
 
     missing = [

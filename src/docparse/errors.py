@@ -37,7 +37,7 @@ class TextLossError(DocumentParseError):
 
 
 class VersionMismatchError(ValueError):
-    """호환 계층은 이 오류를 내지 않는다. 어떤 경우에 내는지 확인하지 못했다."""
+    """호환 계층은 render_rea_page_html이 다른 format의 rea 서식을 받을 때만 낸다(추론, docs/mission/viewpath9.md)."""
 
     code = "version_mismatch"
 

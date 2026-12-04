@@ -2,6 +2,7 @@
 규칙의 근거와 docparse와 다른 곳: docs/compat/mapping.md 「정본 → OKF 요소 변환」."""
 
 import mimetypes
+import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,6 +30,8 @@ NOTE_OPEN = "(주: "
 NOTE_CLOSE = ")"
 _PARAGRAPH_KINDS = frozenset({Kind.PARAGRAPH, Kind.LIST_ITEM, Kind.QUOTE, Kind.CODE_BLOCK, Kind.CAPTION})
 _CELL_TEXT_KINDS = frozenset({*_PARAGRAPH_KINDS, Kind.HEADING})
+#: 칸 줄에서 빈칸 하나로 접는 공백 글자(3차 대조 1.6: 빈칸·U+00A0·U+3000, 탭은 접지 않는다).
+_CELL_SPACE_RUN = re.compile("[ \u00a0\u3000]+")
 #: 개요 수준·스타일 이름이 아니라 글자 크기·굵기·번호 표지로 엔진이 고른 제목 출처.
 _LOOK_SOURCES = frozenset({HeadingSource.FONT_EMPHASIS, HeadingSource.NUMBER_MARKER})
 _MISSING_IMAGE = "docengine 정본 쪽 모델에 이 그림의 바이트가 없습니다"
@@ -103,6 +106,11 @@ def _descendants(element: CanonicalElement) -> Iterator[CanonicalElement]:
 
 def _look_heading(element: CanonicalElement) -> bool:
     return element.heading is not None and element.heading.source in _LOOK_SOURCES
+
+
+def _clean_cell_line(line: str) -> str:
+    """docparse의 칸 줄 다듬기 규칙: 공백 묶음을 빈칸 하나로 접고 앞뒤 빈칸을 걷는다. 모든 칸 줄에 쓰는 것은 추론이다(mapping.md)."""
+    return _CELL_SPACE_RUN.sub(" ", line).strip(" ")
 
 
 def _formula_text(element: CanonicalElement) -> str:
@@ -410,8 +418,9 @@ class _Flattener:
                 if part.id not in self.placed_formulas and part.text:
                     yield _formula_text(part)
             elif part.kind in _CELL_TEXT_KINDS:
-                line = self.with_notes(part, in_cell=True)
-                yield line if line.strip() else ""
+                # 공백뿐인 문단(탭만 있는 문단 포함)은 다듬기 전처럼 빈 줄이다. docparse가 탭을 남기는지는 확인하지 못했다.
+                text = self.with_notes(part, in_cell=True)
+                yield "\n".join(_clean_cell_line(line) for line in text.split("\n")) if text.strip() else ""
             yield from self.cell_lines(part)
 
     def text_box_lines(self, box: CanonicalElement) -> Iterator[str]:

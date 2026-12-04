@@ -92,7 +92,7 @@ pip install "dist/docengine-0.0.1-py3-none-any.whl[hwp]" \
   "rea-hwp @ git+https://github.com/honeyuheony/rea-hwp@cb266bb02cbbcee75c334e4b0346b2f87e9e1cb5"
 python -c "import docparse, docengine; print(docparse.__file__)"   # 경로가 site-packages/docparse 아래여야 한다
 pip show docparse || true   # 「not found」가 나와야 한다(docparse 배포물이 남아 있지 않다는 뜻)
-python -c "import docparse, importlib.metadata as m; print(m.version('docparse'))"   # 1.0.0.dev0+docengine.<판>(import 때 호환 계층이 등록한다)
+python -c "import docparse, importlib.metadata as m; print(m.version('docparse'), docparse.engine_version())"   # 0.4.0과 docengine 판(docparse 판은 import 때 호환 계층이 등록한다)
 
 # agent-w backend 시험(agent-w 저장소의 시험 명령을 그대로 쓴다)
 cd /path/to/agent-w/backend

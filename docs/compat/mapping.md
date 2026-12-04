@@ -18,7 +18,7 @@
 | `docparse.OUTPUT_VERSION` | 없음(docengine 결과 판과 잇지 않았다) | 동작: `{"text": "0.3.4", "view": "0.3.5"}` | 계약(constants) | agent-w가 이 값과 docengine 결과 판을 함께 저장해야 하는지 |
 | `docparse.TableGrid` | 표 요소의 `TableInfo`·`CellInfo` | 동작: frozen dataclass `(elements: tuple[Element, ...], tables: dict[str, TableLook])`. 정의 모듈은 계약대로 `docparse.assemble`이다 | 계약(필드, frozen) | 없음 |
 | `docparse.UnknownFormatError` | `ErrorCode.UNSUPPORTED_FORMAT` | 동작: `UnsupportedFormatError → DocumentParseError → ValueError` 하위다. `docparse.extractors.select.UnknownFormatError`와 같은 클래스다 | 계약(bases) | 생성자 인자 |
-| `docparse.build_document` | `docengine.api.parse`와 호환 계층의 OKF 변환기(`docparse._okf`) | 동작: `(path, role=Role.BODY, *, doc_id=None, image_dir=None)`. 요소 목록을 가진 `OkfDocument`를 돌려주고, `image_dir`를 주면 그림 파일을 그 폴더에 쓴다. 확장자가 아는 형식인데 내용의 서명이 맞지 않으면(빈 파일·임의 바이트인 `.hwp` 등) `DocumentParseError`(`parse_error`)이고, 모르는 확장자는 `UnknownFormatError`(`unsupported_format`)다 | 계약(시그니처), 변환 규칙은 아래 절. 깨진 hwp의 code는 2차 회사 대조(agent-w 시험 5건), 다른 아는 확장자는 추론 | bytes를 받는지, 그림 파일 이름 규칙, hwp 밖 아는 확장자의 깨진 파일에 docparse가 내는 code |
+| `docparse.build_document` | `docengine.api.parse`와 호환 계층의 OKF 변환기(`docparse._okf`) | 동작: `(path, role=Role.BODY, *, doc_id=None, image_dir=None)`. 요소 목록을 가진 `OkfDocument`를 돌려주고, `image_dir`를 주면 그림 파일을 그 폴더에 쓴다. 확장자가 아는 형식인데 내용의 서명이 맞지 않으면(빈 파일·임의 바이트인 `.hwp` 등) `DocumentParseError`(`parse_error`)이고, 모르는 확장자는 `UnknownFormatError`(`unsupported_format`)다. 다만 `.pdf`·`.pptx`·`.xlsx` 파일을 서명 불일치나 손상(`UNSUPPORTED_FORMAT`·`CORRUPT`)으로 읽지 못하면 `FormatNotInstalledError`(`unsupported_format`, agent-w는 부품 없음 사유로 옮긴다)다. 읽을 수 있는 파일은 docengine 엔진으로 읽는다 | 계약(시그니처), 변환 규칙은 아래 절. 깨진 hwp의 code는 2차 회사 대조(agent-w 시험 5건). pdf·pptx·xlsx는 3차 대조 부록 A 2.5·2.8(측정함): agent-w 환경의 docparse는 선택 부품이 없어 이 세 확장자를 파일을 열기 전에 `FormatNotInstalledError`로 멈춘다. agent-w가 이 예외를 부품 없음 사유로, `DocumentParseError`를 깨진 문서 사유로 옮긴다는 것은 5차 대조의 실패 문구에서 추론했다 | bytes를 받는지, 그림 파일 이름 규칙, 선택 부품이 깔린 docparse가 깨진 pdf·pptx·xlsx에 내는 예외(3차 대조: 라이브러리 예외가 감싸지지 않고 올라온다), 깨진 그림(docparse는 오류 없이 IMAGE 요소 하나, 호환 계층은 `parse_error`) |
 | `docparse.chunk_document` | `docengine.api.chunk` | 동작: `(document, *, ceiling=1200, text_style="markdown")`이 `list[Chunk]`를 돌려준다. 청크 규칙은 아래 절 | 계약(시그니처), 청크 12칸은 표본 출력 | docparse가 청크를 나누는 기준, `text_style="plain"`의 실제 모양 |
 | `docparse.extractor_for` | 없음 | 부분 동작: hwp 이름이면 `HwpExtractor(image_dir=image_dir, strict=False, visible_tables=False)`를 돌려주고, 빈 값 칸 WARNING을 남긴다. 모르는 확장자는 `UnknownFormatError`, hwp 밖 아는 형식은 미완성이다. `HwpExtractor`의 메서드도 미완성이다 | 계약, 반환 필드와 형은 2차 표본 출력 | `strict`·`visible_tables`의 뜻과 값, hwp 밖 형식의 추출기, 메서드 출력 |
 | `docparse.read_hwp_view` | `docengine.api.parse`, 쪽 모델(`docengine.view`), OKF 변환기 | 동작: 파일을 한 번 읽어 `(build_rea_layout과 같은 dict, read_table_grid와 같은 TableGrid)`를 돌려준다 | 계약, dict 구조는 2차 표본 출력 | 아래 「rea 서식 형식 2」의 확인하지 못한 것 |
@@ -68,7 +68,7 @@
 | 요소 `text` | 정본 요소 글에, 원본 hwp 기록에서 센 자리마다 표·그림·수식 캡션의 자동 번호(「표 1」), 수식 `$…$`, 각주·미주 참조 표지(「국가4)」 「문1）」)를 끼운다. 문단 자동 번호 표지는 글에 넣지 않는다 | 실측(회사 d01: docparse도 문단 자동 번호를 되살리지 않는다). 캡션 번호·참조 표지·수식 자리는 2차 대조. 자리는 hwp5만 센다 |
 | 요소 `kind`·`level`(hwp 제목) | hwp5 문서는 호환 계층 전용 판정(`src/docparse/_headings.py`)으로 제목과 단계를 정한다. 제목은 두 갈래다. 첫째, 문단 스타일 이름: `개요 N`·`heading N`·`outline N`은 N단계, `Title`은 1단계, 이름에 「제목」이 든 그 밖의 스타일은 제목이되 `부제목`·`표 제목`·`그림 제목`·`차례 제목`은 아니며, 「첫번째」가 들면 1단계, 「두번째」가 들면 2단계다. 문단이 놓인 자리는 보지 않아 글상자 안도 같고, 표 칸 안 문단은 제목이 아니다. 둘째, 개조식 번호·기호 줄의 형제 묶음: 과반이 제목처럼 읽히고(40글자 이하, 쌍점 없음, 마침표·「다」「음」「함」「임」으로 끝나지 않음), 항목 과반에 딸린 내용이 있으며, 부모 묶음이 제목으로 올라가 있으면 묶음 전체를 올린다. 「※」와 * 계열 줄은 묶음 항목이 아니므로 「※」 줄은 스타일이 제목일 때만 제목이다. 기본값에서는 엔진의 제목 판정(약한 제목·겉모양)을 쓰지 않는다(켜는 방법은 아래 「엔진 제목 선택지」). 보고서에 없는 갈래(스타일 제목 40글자 상한, 단계 없는 스타일 제목은 1단계, 묶음·부모를 정하는 방법, 번호 다시 시작, 기호 차례, 목차 줄을 알아보는 방법)는 추론이고 근거와 측정은 docs/mission/compat-headings.md에 있다. 스타일 제목은 요소를 내기 전에 정하고 개조식 묶음은 완성된 요소 목록에서 올린다(원본 기록 위치가 없는 문단도 대상). 그래서 각주 자리(「각주·미주」 행)는 스타일 제목이면 제목 뒤 문단이고, 올린 묶음 제목이면 끝의 각주 줄을 떼어 같은 기록 위치의 바로 뒤 문단으로 둔다. hwp가 아닌 문서는 정본의 `heading.level` 그대로다. docengine 자체 출력(정본·md·청크)은 바뀌지 않는다 | 3차 대조(docparse 0.4.0의 스타일 이름 규칙, 개조식 묶음 승격 조건, 「※」 줄 규칙, d01·d03·d04·d09·d10·d11·d27의 예). 줄마다의 근거·추론 구분과 회사 13건 측정은 docs/mission/compat-headings.md |
 | 요소 `list_marker`·`list_level` | 목록 항목 정보의 `marker`, `depth + 1` | 회사 필드 대응표(list_level은 1부터, depth는 0부터). 자동 번호 표지까지 넣는지는 추론이다 |
-| 요소 `table` | 행·열 수는 `TableInfo`, 칸은 `CellInfo`의 시작 위치·병합 범위와 칸 안 글이다. 칸 글은 칸 문단마다 한 줄이고, 빈 문단과 공백 글자뿐인 문단은 빈 줄로 남긴다(빈 문단 둘만 있는 칸은 `"\n"`, 문단 하나뿐인 빈 칸은 `""`). 칸 안 각주는 「(주: …)」 줄을 만들지 않고, 참조 문단 줄 뒤에 각주 안 문단 글을 표지 없이 한 줄씩 넣는다(글이 빈 각주 문단은 넣지 않는다). 참조 문단 줄의 본문 참조 표지는 남긴다. 칸 안의 중첩 표도 table 요소로 낸다. 중첩 표의 글과 표·그림 캡션은 바깥 칸 글에 넣지 않아, 글자 하나는 요소 목록에 한 번만 나온다. hwp5의 `build_document`는 칸 선으로 표를 나누고 선 없는 행을 문단으로 풀며, 칸 안 1×1 상자의 글을 바깥 칸 글로 넣는다(아래 「선 없는 표」). `read_table_grid`는 파일 격자 그대로이고 중첩 표를 바깥 표의 칸 차례대로 바깥 표 뒤에 둔다 | 표·칸 수와 중첩 표 글의 자리는 회사 실측(1·2차). 빈 문단 줄은 2차 대조, 칸 안 각주 글은 3차 대조 부록 A 1.9. 기본 출력의 표 나누기와 중첩 차례는 3차 대조. 칸 글에 본문 참조 표지를 남기는 것은 추론이다 |
+| 요소 `table` | 행·열 수는 `TableInfo`, 칸은 `CellInfo`의 시작 위치·병합 범위와 칸 안 글이다. 칸 글은 칸 문단마다 한 줄이고, 빈 문단과 공백 글자뿐인 문단은 빈 줄로 남긴다(빈 문단 둘만 있는 칸은 `"\n"`, 문단 하나뿐인 빈 칸은 `""`). 칸 줄마다 빈칸·U+00A0·U+3000 묶음을 빈칸 하나로 접고 앞뒤 빈칸을 걷는다. 탭은 접지 않고, 탭만 있는 문단도 다른 공백뿐인 문단처럼 빈 줄이다(아래 「5차 대조 뒤 남은 항목」 1번). 칸 안 각주는 「(주: …)」 줄을 만들지 않고, 참조 문단 줄 뒤에 각주 안 문단 글을 표지 없이 한 줄씩 넣는다(글이 빈 각주 문단은 넣지 않는다). 참조 문단 줄의 본문 참조 표지는 남긴다. 칸 안의 중첩 표도 table 요소로 낸다. 중첩 표의 글과 표·그림 캡션은 바깥 칸 글에 넣지 않아, 글자 하나는 요소 목록에 한 번만 나온다. hwp5의 `build_document`는 칸 선으로 표를 나누고 선 없는 행을 문단으로 풀며, 칸 안 1×1 상자의 글을 바깥 칸 글로 넣는다(아래 「선 없는 표」). `read_table_grid`는 파일 격자 그대로이고 중첩 표를 바깥 표의 칸 차례대로 바깥 표 뒤에 둔다 | 표·칸 수와 중첩 표 글의 자리는 회사 실측(1·2차). 빈 문단 줄은 2차 대조, 칸 줄의 공백 접기는 3차 대조 부록 A 1.6(모든 칸 줄에 쓰는 것은 추론), 칸 안 각주 글은 3차 대조 부록 A 1.9. 기본 출력의 표 나누기와 중첩 차례는 3차 대조. 칸 글에 본문 참조 표지를 남기는 것은 추론이다 |
 | 요소 `page` | 요소 위치 근거의 가장 앞 쪽(1부터) | 회사 필드 대응표(docparse는 시작 쪽만 쓴다) |
 | 요소 `caption` | 그림 캡션의 글(자동 번호를 채운다). 표는 언제나 `None`이고, 표 캡션(표 위 단위 줄 포함)은 표 바로 앞 paragraph 요소다 | 2차 대조(docparse는 캡션이 있는 표 0개, d12 「표 1 자료형」 「그림 43 레코드 구조」) |
 | 요소 `image_path`·`image_error` | `image_dir`를 주면 그림 바이트를 `<그 폴더>/<그림 ref><확장자>`에 쓰고 경로를 적는다. 바이트를 찾지 못하면 `image_error`를 적는다 | 추론(파일 이름 규칙 미확인) |
@@ -363,7 +363,9 @@ d01~d12의 `build_document` 요소 목록과 `read_table_grid` 요소는 고치�
 | `pages[].text_layer` | `docengine.view.text_layer.text_layer`(투명 글 층 HTML 조각) | 추론. docparse 값의 모양은 모른다 |
 | `pages[].text_lines[]` | 같은 요소·같은 기준선의 글자 조각을 묶은 글줄. `text`는 요소 글에서 그 줄이 덮는 범위(띄어쓰기 포함, 개요 번호처럼 요소 글에 없는 글자는 빠짐), `x_pt`·`baseline_pt`·`size_pt`·`width_pt`는 글자 조각 위치, `paragraph`는 그 요소의 hwp 기록 위치(`구역:순번`). 요소에 속하지 않은 장식 글자는 넣지 않는다 | 키와 `paragraph` 모양(`9:99`)은 표본 출력, 묶는 단위는 추론 |
 
-`render_rea_page_html`은 쪽마다 `<div class="page" data-page=…>` 안에 쪽 SVG와 투명 글줄 SVG(`<text data-source-paragraph=…>`)를 넣는다. `image_url`을 주면 쪽 SVG의 그림마다 `href`의 파일 이름을 HTML 해제해 `image_url`에 넘기고, 돌려받은 값(agent-w는 그림 폴더의 파일 이름 → data: URI 사전을 넘긴다)으로 `href`를 바꾼다.
+`render_rea_page_html`은 쪽마다 `<div data-page=… class="page" style=…>` 안에 쪽 SVG와 투명 글줄 SVG(`<text data-source-paragraph=…>`)를 넣는다. `image_url`을 주면 쪽 SVG의 그림마다 `href`의 파일 이름을 HTML 해제해 `image_url`에 넘기고, 돌려받은 값(agent-w는 그림 폴더의 파일 이름 → data: URI 사전을 넘긴다)으로 `href`를 바꾼다. 쪽 div의 첫 속성이 `data-page`인 것은 agent-w가 `<div data-page="`를 세기 때문이다(5차 대조의 시험 오류 문구로 확인함). `class` 속성이 docparse 쪽 div에도 있는지는 모른다.
+
+저장된 서식의 `format` 키가 `REA_LAYOUT_FORMAT`(2)과 다르면 `render_rea_page_html`이 `VersionMismatchError(found=그 값, minimum="2")`를 낸다. agent-w는 이 호출에서 `VersionMismatchError`를 잡아 다른 형식 서식을 거절한다(1차 대조가 agent-w 코드에서 확인함). 비교 방식(`!=`), `minimum` 값, `format` 키가 없는 서식을 받아들이는 것은 추론이다. `docparse_version`은 비교하지 않는다(agent-w 시험 이름 「earlier docparse의 서식은 그대로 낸다」, 추론). 근거: `docs/mission/viewpath9.md`
 
 ### OKF 파일
 
@@ -473,7 +475,7 @@ compat-calls 노드가 고친 호출과 표 서식, compat-headings·headings4 �
 5. `HwpExtractor`의 `strict`·`visible_tables` 뜻과 기본값, 메서드 출력, hwp 밖 형식에 `extractor_for`가 돌려주는 추출기.
 6. `read_grade_signals`가 세는 범위(머리말·각주를 넣는지, 중첩 표의 뜻), `read_table_shapes`의 `merged_cells` 규칙과 `readable` 판정.
 7. `write_okf`의 파일 이름 규칙, `type`·`description`·`tags`·`title`·`sources` 값, 본문 줄 구조(표본에서 50줄 가운데 빈 줄 24줄).
-8. 깨진 파일의 code: 깨진 hwp에 parse_error를 기대하던 agent-w 시험 5건이 통과하는지, hwp 밖 아는 확장자(.pdf·.pptx·.xlsx·그림)의 깨진 파일에도 docparse가 `parse_error`를 내는지.
+8. 깨진 파일의 code: 깨진 hwp에 parse_error를 기대하던 agent-w 시험 5건이 통과하는지, hwp 밖 아는 확장자(.pdf·.pptx·.xlsx·그림)의 깨진 파일에도 docparse가 `parse_error`를 내는지. 3차 대조 2.8이 답했고, pdf·pptx·xlsx는 compatfix9에서 `FormatNotInstalledError`로 맞췄다(위 `build_document` 줄).
 9. `Border`를 위치 인자로 만들다 import 단계에서 막혔던 agent-w 시험 파일 2개(202건)가 수집되고 통과하는지, `Border`가 frozen인지.
 10. render_text·plain 청크의 줄 구조(2차 표본에서 받았다). 표 줄 모양의 차이는 위 「표본 출력 구조 비교」에 있다.
 11. 스크립트가 아직 뽑지 않는 것: `module_all`에 이름만 있는 `docparse.layout`의 `Gradient`·`ImageLook`·`runs_for`, `docparse.outline`의 `flatten_grid`·`flatten_layout_text`·`gather_text`·`normalize`·`resolve_heading_levels`·`structure_lists`, `docparse.render`의 `KEY_LINE`·`MERGE_NOTE`·`TEXT_BETWEEN`·`render_md`, `docparse.render_rea`의 `ReaPage`·`render_rea_pages`, `docparse.extractors.select.KNOWN_EXTENSIONS`, `docparse.layout.Layout`의 필드. 이 이름들은 호환 계층에 만들지 않았다.
@@ -502,12 +504,32 @@ compat-calls 노드가 고친 호출과 표 서식, compat-headings·headings4 �
 5. `release_orphan_cell_pictures`를 `build_document` 안에서 부르게 된 뒤(together4) 31건에서 `table_cell`을 잃는 그림 수. 공개 13건 가운데 d01~d12에서는 34개가 잃었다. 배치용 틀의 그림이 틀 안 자리 (0, 열)를 지니는지도 함께 본다.
 13. 그림의 `source_paragraph`: 3차 대조 부록 A 1.4는 그림 구성 요소 기록(그리기 개체 제어 머리가 아님)이라고 답했다. 호환 계층은 아직 컨트롤의 가장 앞 기록을 쓴다(d09 머리말 표 칸 그림이 호환 계층 `0:39`, docparse `0:41`). 이번 묶음에서 고치지 않았다.
 6. agent-w가 쓰는 비공개 이름 `outline._LIST_BREAK`의 값과 형. 호환 계층에는 없다. agent-w 양식 읽기 시험 5건이 이 이름이나 `split_note_line`·`release_orphan_cell_pictures`의 새 동작으로 달라지는지 다시 돌려 본다.
-7. 서식 보기 경로 실패 7건: 쪽 HTML의 그림 data URI는 `image_url` 규칙으로 고쳤다. d01에서 docparse는 `image_url`을 서로 다른 이름으로 4번 불렀고(부록 A 2.3), 호환 계층도 `build_rea_layout` 쪽 SVG의 그림 4개(png 1, jpg 1, svg 2)에 서로 다른 이름으로 4번 부른다(2026-11-16 측정, 원본 BIN_DATA는 3개). 네 이름이 docparse와 같은 그림을 가리키는지는 확인하지 못했다. 남은 「쪽 수 0 대 9」, 「다른 형식의 서식을 409로 거절하지 않음」, 「옛 판 서식 제공」, `KeyError: 'items'` 2건, 색인 오류 1건의 근원 예외와 시험이 기대하는 값. 판·형식 거절은 `docparse_version`(호환 계층은 `1.0.0.dev0+docengine.<판>`)과 `format`을 비교하는 경로로 짐작하지만 확인하지 못했다.
+7. 서식 보기 경로 실패 7건: 쪽 HTML의 그림 data URI는 `image_url` 규칙으로 고쳤다. d01에서 docparse는 `image_url`을 서로 다른 이름으로 4번 불렀고(부록 A 2.3), 호환 계층도 `build_rea_layout` 쪽 SVG의 그림 4개(png 1, jpg 1, svg 2)에 서로 다른 이름으로 4번 부른다(2026-11-16 측정, 원본 BIN_DATA는 3개). 네 이름이 docparse와 같은 그림을 가리키는지는 확인하지 못했다. 남은 「쪽 수 0 대 9」, 「다른 형식의 서식을 409로 거절하지 않음」, 「옛 판 서식 제공」, `KeyError: 'items'` 2건, 색인 오류 1건의 근원 예외와 시험이 기대하는 값. 판·형식 거절은 `docparse_version`(호환 계층은 docparse와 같은 `0.4.0`)과 `format`을 비교하는 경로로 짐작하지만 확인하지 못했다.
 8. 표 격자 시험 3건: 칸 글의 줄바꿈 위치는 4번의 칸 안 각주 처리나 공백만 다른 칸 3,812개와, 기본 출력에서 풀리는 틀 수(5 대 1)는 선 없는 행 풀기와 관계가 있어 보인다(추정). 문맥 수(15 대 14)는 원인을 모른다.
 9. 그 밖 3건: 파일을 찾지 못한 2건은 시험이 추출기 메서드를 갈아 끼우는데 호환 계층의 `read_table_grid`는 `HwpExtractor.extract_with_layout`을 거치지 않아서 생긴 것으로 보인다(추정). 그 메서드가 돌려줄 `Layout`을 채우는 규칙을 모른다. 읽지 못하는 형식의 분류 1건은 원인을 모른다.
-10. `parser_version`·`docparse_version`: agent-w가 이 값을 문자열로 비교하는지, 판 비교(`packaging.version`)로 비교하는지. 저장된 서식의 판 비교가 7번의 「옛 판 서식 제공」「409 거절」 실패와 이어지는지.
+10. `parser_version`·`docparse_version`: 5차 대조가 `parser_version`에 답했다. agent-w는 이 값을 기록만 하고 판을 비교하지 않으므로 호환 계층은 docparse와 같은 `0.4.0`을 낸다(compatfix9). 5차 대조에서 실패로 남은 「rea 서식의 판 표기」 1건이 rea 서식 `docparse_version`을 어떻게 읽는지, 그 값이 7번의 「옛 판 서식 제공」「409 거절」과 이어지는지는 확인하지 못했다.
 11. `runs_for`의 규칙. agent-w는 쓰지 않는다.
 12. 표 서식의 드문 값: 굵기 번호가 표 밖(16 이상)일 때와 세로 정렬 비트 값이 3일 때의 docparse 값, BMP 그림을 PNG로 바꾸는 조건.
+
+### 5차 대조 뒤 서식 보기 경로
+
+5차 대조(2026-12-03)의 서식 보기 경로 실패 7건(쪽 HTML 표지가 빠진 경우 3건, 저장된 서식이 다른 형식일 때 거절하지 않던 경우 4건)을 고쳤다(`docs/mission/viewpath9.md`). 위 7번과 10번 가운데 서식 보기에 관한 것은 아래로 옮긴다.
+
+1. `render_rea_page_html`이 `VersionMismatchError`를 내는 조건: `format`을 `!=`로 비교하는지 `<`로 비교하는지(`format` 3처럼 더 새 값의 처리), `format` 키가 없는 서식을 받아들이는지, 이 함수 말고 `build_rea_layout`·`read_hwp_view`나 계약 JSON에 이름이 있는 `render_rea_pages`에서도 같은 판 거절 오류를 내는지.
+2. 그때 `VersionMismatchError`의 `found`·`minimum` 값. 호환 계층은 `found`에 서식의 `format` 값, `minimum`에 `"2"`를 넣는다(추론).
+3. docparse 쪽 div의 속성 차례와 구성. 호환 계층은 `data-page`, `class="page"`, `style` 차례다. 3차 보고서 2.3절에 따르면 docparse 쪽 div의 `style`에는 기본 글꼴 묶음(`font-family`)이 들어간다. 호환 계층의 쪽 div `style`에는 `font-family`가 없으며, 이는 이번 변경 전부터 있던 차이다. `class`가 docparse 쪽 div에도 있는지와 `style`의 나머지 구성은 확인하지 못했다.
+4. agent-w 시험이 만드는 「다른 형식」 서식의 `format` 값과 409 거절 및 옛 서식을 다시 만들라는 agent-w 쪽 처리 시험 4건의 실패 단언 전문. 고친 뒤 회사 시험에서 이 4건과 표지 시험 3건이 통과하는지는 확인하지 못했다.
+
+### 5차 대조 뒤 남은 항목
+
+5차 대조(2026-12-03)에서 호환 계층에서만 실패한 agent-w 시험 37건 가운데 compatfix9 노드가 맡은 것의 처리와 남은 확인이다.
+
+1. 칸 글 들여쓰기 공백(표 칸 시험 1건): 3차 대조 부록 A 1.6은 docparse가 칸 문단 줄을 칸 줄 다듬기 규칙으로 다듬는다고 했다. 공백 글자(빈칸·U+00A0·U+3000) 묶음을 빈칸 하나로 접은 뒤 앞뒤 빈칸을 걷고, 탭은 접지 않는다. 보고서는 이 규칙을 공백 글자뿐인 문단의 예로 들었고, 호환 계층은 이 규칙을 모든 칸 줄(칸 안 각주 줄 포함)에 쓴다(추론함). 회사 표본 13건에서 `read_table_grid` 칸 24,604개 가운데 1,681개(6.8%), 기본 출력 표 칸 21,727개 가운데 1,390개, 표 밖 요소 7,522개 가운데 67개(선 없는 행을 편 문단)가 바뀌었고, 모두 공백만 다르다(공백 밖 글자나 줄 수가 다른 것 0). 3차 대조가 31건에서 센 칸 모양(끝이 `\n`, 처음이 `\n`, 안에 빈 줄, `\n`만, 공백 글자만 있는 줄)의 13건 값은 고치기 전후가 같다(측정함). 다음 대조에서 31건 표 격자의 칸 글 완전 일치 수(5차 38,754, 공백만 다름 3,812)가 늘었는지와 표 격자 입력 시험 4건이 나빠지지 않았는지 본다. 본문 문단에도 같은 다듬기가 있는지와 문단 안 줄바꿈 앞뒤 빈칸을 걷는지도 확인한다. 3차 대조 1.6은 탭이 남는다고 적었지만 31건에서 확인한 내용이 아니므로, 탭만 있는 칸 문단은 확인될 때까지 다듬기 전처럼 빈 줄로 둔다(공개 H1 545건 가운데 칸 5개, 1라운드 검토). docparse가 이런 줄을 탭으로 남기는지 확인한다.
+2. 열린 변 값 `''` 대 `None`(표 칸 시험 1건): 고치지 않았다. agent-w는 `CellLook`의 네 변이 `None`인지만 읽어 열린 변을 표시한다(3차 대조 부록 A 2.1). docparse 쪽이 `''`라는 것은 그 칸에 `CellLook`이 있고 네 변이 모두 있다는 뜻으로 보이고, 호환 계층의 `None`은 그 칸이나 표의 `CellLook`을 찾지 못했다는 뜻으로 보인다(추론함). 계약 JSON에는 `cell_look_for(look, row, col, text)`의 시그니처만 있고 `text` 인자의 쓰임이 없으며, 보고서에도 agent-w가 표 서식을 찾는 열쇠 규칙이 없다. 회사 표본 13건에서 `read_table_grid`의 표 1,190개·칸 24,604개는 모두 서식이 있었고, `build_document` 기본 출력 표 879개 가운데 165개(선 없는 행으로 나뉜 조각, `source_paragraph`가 「표 기록 번호:첫 행」 꼴)만 `tables` 열쇠에 바로 맞지 않았다(측정함). 확인할 것: 실패 시험의 단언 전문, agent-w가 기본 출력 표에서 `TableLook`을 찾는 열쇠(조각 번호의 「:첫 행」을 떼는지), 조각 칸의 행 번호(호환 계층은 조각 안에서 0부터 다시 센다), docparse `cell_look_for`가 `text`로 칸을 찾거나 걸러 내는지.
+3. 문맥 수 15 대 14(표 칸 시험 1건): 3차 대조부터 남았고 원인을 모른다. 「문맥」이 표 앞뒤 문단인지 칸 글 줄인지를 시험 단언에서 확인해야 한다.
+4. 시험이 바꿔 끼운 추출기의 파일 못 찾음(표 칸 시험 2건): 시험이 `HwpExtractor.extract_with_layout`을 바꿔 끼우는데 호환 계층의 `read_table_grid`는 그 메서드를 거치지 않고 파일을 직접 읽는다(추정, 3차 대조 뒤 남은 항목 9번과 같다). 바꿔 끼운 메서드가 돌려줄 `Layout`의 내용과 `read_table_grid`가 그 메서드를 부르는 차례를 확인한다.
+5. 참고 문서의 읽지 못하는 형식 사유(1건): `.pdf`·`.pptx`·`.xlsx` 파일을 서명 불일치·손상으로 읽지 못하면 `FormatNotInstalledError`를 낸다(위 `build_document` 줄). agent-w가 `FormatNotInstalledError`를 부품 없음 사유로, `DocumentParseError`를 깨진 문서 사유로 옮긴다는 것과 시험 입력이 이런 파일이라는 것은 추론이다. 시험 입력이 없는 파일이면 호환 계층은 여전히 `FileNotFoundError`를 낸다. 시험 입력(확장자와 내용)과 agent-w의 사유 대응, 읽을 수 있는 pdf·pptx·xlsx를 agent-w가 참고 문서로 받는지 확인한다.
+6. `parser_version`(2건): 호환 계층이 `0.4.0`을 내게 고쳤다(위 「30개 밖의 이름」의 `importlib.metadata.version("docparse")` 줄). 「rea 서식의 판 표기」 실패가 rea 서식 `docparse_version` 값을 보는 것이면 이 고침으로 함께 풀릴 것으로 본다(추론함).
 
 ## agent-w 호출 모양
 
@@ -526,7 +548,7 @@ agent-w는 서식 보기와 표 구조를 넓은 `except Exception`으로 받아
 
 | 이름 | 지금 동작 | 근거와 남은 일 |
 |---|---|---|
-| `importlib.metadata.version("docparse")` | `import docparse` 때 `docparse` 배포물 메타데이터를 등록해 `1.0.0.dev0+docengine.<docengine 판>`을 돌려준다. 진짜 docparse 배포물이 설치되어 있으면 등록하지 않는다 | 요구사항 정의서 본문 13절 첫 문단(「호환 계층은 docparse 이름의 1.x 판 패키지로 배포하고, agent-w는 의존 판만 바꿔 엔진으로 넘어간다」). 이 문장은 저장소 밖 정의서에 있고 `docs/spec/requirements.yaml`에는 없어, 지휘자가 전달한 것을 근거로 삼았다. 이 방식은 임시 수단이다. `docparse`를 import하기 전에는 답하지 않고 `pip show docparse`에도 나오지 않는다. agent-w는 이 값을 `parser_version`으로 저장하는데, 판을 비교하는 코드가 있는지는 확인하지 못했다 |
+| `importlib.metadata.version("docparse")` | `import docparse` 때 `docparse` 배포물 메타데이터를 등록해 `0.4.0`을 돌려준다. rea 서식의 `docparse_version`도 `0.4.0`이다. docengine 판은 `docparse.engine_version()`(docparse 0.4.0에 없는 이름이라 `__all__`에는 넣지 않았다)이나 `importlib.metadata.version("docengine")`으로 얻는다. 진짜 docparse 배포물이 설치되어 있으면 등록하지 않는다 | 계약 JSON의 `docparse_version`(`0.4.0`)과 5차 회사 대조(2026-12-03): agent-w는 「docparse {판}」 문자열을 문서의 `parser_version`에 기록만 하고(옛 문서는 「docparse 」 앞부분 일치로 고른다) 판을 비교하지 않으며, 다시 처리할 문서는 `OUTPUT_VERSION['text']`로 고른다. 「0.4.0」을 그대로 기대하는 agent-w 시험은 2건이었다. 이 근거로 운영자가 docparse와 같은 판을 내기로 정했다(2026-12-03). 메타데이터 등록은 임시 수단이라 `docparse`를 import하기 전에는 답하지 않고 `pip show docparse`에도 나오지 않는다 |
 | `HwpExtractor`(`docparse.extractors.hwp`) | 키워드 전용 dataclass `(image_dir, strict, visible_tables)`. `extractor_for`가 hwp에 `strict=False`, `visible_tables=False`로 만든다. 네 메서드(`extract`, `extract_with_layout`, `header_footer`, `signals`)는 미완성이다 | 필드 이름·형과 메서드 시그니처는 2차 표본 출력. 필드 순서·기본값·뜻과 메서드 출력은 확인하지 못했다. agent-w 시험이 `extract_with_layout`을 바꿔 끼우지만 호환 계층의 `read_table_grid`는 이 메서드를 쓰지 않는다 |
 | `Border`(`docparse.layout`) | frozen dataclass `(kind, width_pt, color)`. 기본값이 없고 위치 인자로 만들 수 있다 | 필드 이름과 형은 표본 출력, 필드 순서·frozen·기본값 없음은 3차 대조 부록 A 2.9 |
 | `Run`·`ParagraphStyle`(`docparse.layout`) | 키워드 전용 frozen dataclass(표본 출력의 필드 12칸·8칸). frozen은 3차 대조 부록 A 2.9 | 필드 이름과 형은 표본 출력. d01 repr에서 앞뒤 필드 순서(`Run(text, font, size_pt, bold, …, color, spacing, ratio)`, `ParagraphStyle(align, …, line_spacing_kind, line_spacing)`)만 보이고 가운데는 생략되어 있다. 가운데 필드는 같은 형(bool·float)이 이어져 순서가 틀리면 값이 조용히 바뀌므로 위치 인자를 열지 않았다 |
@@ -553,6 +575,5 @@ agent-w는 서식 보기와 표 구조를 넓은 `except Exception`으로 받아
 
 ## 남은 일
 
-- `docparse`라는 별도 배포물(1.x 판, docengine에 의존)을 만든다. 그러면 `import docparse` 전에도 `importlib.metadata.version("docparse")`가 답하고 설치 도구에도 보인다. 이 branch에서 고칠 수 있는 파일만으로는 두 번째 배포물을 만들 수 없어 남겼다.
-- agent-w가 저장한 `parser_version`과 이 판이 어떻게 비교되는지 agent-w 쪽에서 확인한다. 3차 대조에서 agent-w 시험 1건이 이 값으로 `0.4.0`을 기대했다. 지휘자는 요구사항 정의서 13절(docparse 이름의 1.x 판)을 따라 지금 값을 유지하기로 했고, `0.4.0+docengine.<판>`이나 `0.4.0`으로 바꿀지는 운영자가 정한다. 그 시험 1건은 남은 실패다.
+- `docparse`라는 별도 배포물(판 0.4.0, docengine에 의존)을 만든다. 그러면 `import docparse` 전에도 `importlib.metadata.version("docparse")`가 답하고 설치 도구에도 보인다. 이 branch에서 고칠 수 있는 파일만으로는 두 번째 배포물을 만들 수 없어 남겼다.
 - 위 「회사에서 확인할 것」의 결과를 받은 뒤 빈 값으로 둔 칸과 미완성 이름의 동작을 정한다.

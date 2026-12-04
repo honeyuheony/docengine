@@ -48,11 +48,15 @@ def test_01_output_version_text_is_the_stored_parser_version() -> None:
 
 
 def test_02_installed_docparse_version_is_readable() -> None:
-    # docparse 0.4.0은 "0.4.0"을 내지만, 호환 계층은 1.x 판으로 낸다(근거: 요구사항 정의서 본문 13절 첫 문단,
-    # 저장소 밖 문서라 지휘자가 전달함).
+    # agent-w는 이 판을 「docparse {판}」으로 기록만 하고 비교하지 않으므로 docparse와 같은 판을 낸다
+    # (5차 회사 대조와 2026-12-03 운영자 결정).
     version = importlib.metadata.version("docparse")
 
-    assert version == f"1.0.0.dev0+docengine.{importlib.metadata.version('docengine')}"
+    assert version == "0.4.0"
+
+
+def test_02_docengine_version_is_readable_under_its_own_name() -> None:
+    assert docparse.engine_version() == importlib.metadata.version("docengine")
 
 
 @pytest.mark.corpus

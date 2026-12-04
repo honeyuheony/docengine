@@ -57,6 +57,12 @@ def test_rea_layout_has_the_contract_keys_and_one_page_per_document_page(layout:
 
 
 @pytest.mark.corpus
+def test_rea_layout_carries_the_docparse_version_agent_w_records(layout: dict) -> None:  # type: ignore[type-arg]
+    # 5차 회사 대조: agent-w가 기록하는 판은 docparse 0.4.0의 「0.4.0」이다.
+    assert layout["docparse_version"] == "0.4.0"
+
+
+@pytest.mark.corpus
 def test_rea_text_line_paragraph_is_the_element_source_paragraph(layout: dict) -> None:  # type: ignore[type-arg]
     heading = next(e for e in docparse.build_document(D01).elements if e.text == "중산층 이상 연금 줄어")
     lines = [line for line in layout["pages"][0]["text_lines"] if "중산층 이상 연금 줄어" in line["text"]]

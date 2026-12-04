@@ -74,3 +74,36 @@ def test_merged_cells_cover_every_grid_slot_exactly_once(sample: tuple[Canonical
         problems += [(number, "빈 자리", slot) for slot in inside - set(slots)]
 
     assert problems == []
+
+
+def test_cell_lines_fold_space_runs_and_drop_edge_spaces() -> None:
+    # 3차 회사 대조 1.6: docparse는 칸 문단 줄의 공백 묶음(빈칸·U+00A0·U+3000)을 빈칸 하나로 접고 앞뒤 빈칸을 걷는다.
+    # 5차 대조의 「칸 글 들여쓰기 공백」 실패. 표본은 공개 법령 서식(회사 표본 d27)의 신청 문구 칸이다.
+    grid = docparse.read_table_grid(CORPUS / "public" / "law_17649223.hwp")
+
+    texts = [cell.text for element in grid.elements if element.table is not None for cell in element.table.cells]
+    request = next(text for text in texts if "협력기관으로 지정받기" in text)
+
+    assert request == (
+        "「산업표준화법」 제5조제4항 및 같은 법 시행규칙 제2조제3항에 따라 협력기관으로 지정받기 위하여 위와 같이 신청합니다.\n"
+        "\n"
+        "년 월 일\n"
+        "\n"
+        "신 청 인 (서명 또는 인)\n"
+        "\n"
+        "\n"
+        "소관 행정기관의 장 귀하"
+    )
+
+
+def test_cell_paragraph_of_only_tabs_stays_an_empty_line() -> None:
+    # 칸 줄 다듬기 전에도 공백뿐인 칸 문단은 빈 줄이었다. 3차 대조 1.6은 docparse가 탭을 남긴다고 적었지만
+    # 31건에서 확인하지 못했으므로, 확인될 때까지 탭만 있는 문단도 옛 동작대로 빈 줄로 둔다(1라운드 검토).
+    grid = docparse.read_table_grid(SAMPLES / "hwpctl_ParameterSetID_Item_v1.2.hwp")
+
+    texts = [cell.text for element in grid.elements if element.table is not None for cell in element.table.cells]
+    page_setup = next(text for text in texts if 'CreateAction("PageSetup")' in text)
+    lines = page_setup.split("\n")
+    after_default = lines[lines.index("\tdact.GetDefault(dset);") + 1]
+
+    assert after_default == ""

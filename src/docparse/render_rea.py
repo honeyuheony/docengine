@@ -17,6 +17,7 @@ from docengine.view.text_layer import text_layer
 from docparse._distribution import compat_version
 from docparse._gap import log_empty_fields, logged_gap
 from docparse._okf import hwp_source
+from docparse.errors import VersionMismatchError
 from docparse.extractors.select import translate_parse_error
 
 REA_LAYOUT_FORMAT = 2
@@ -157,6 +158,9 @@ def render_rea_page_html(
     image_url: Callable[[str], str] | None = None,
 ) -> list[str]:
     """쪽마다 쪽 SVG 위에 투명 글줄 층을 얹는다. image_url은 그림 파일 이름을 받아 그림 href에 넣을 값을 돌려준다(3차 대조)."""
+    # 추론: 비교 방식(!=), minimum 값, format 키가 없는 서식을 받아들이는 것(docs/mission/viewpath9.md)
+    if "format" in layout and layout["format"] != REA_LAYOUT_FORMAT:
+        raise VersionMismatchError(layout["format"], str(REA_LAYOUT_FORMAT))
     log_empty_fields("docparse.render_rea.render_rea_page_html", "data-band·data-end 속성")
     return [_page_html(page_number, page, image_url) for page_number, page in enumerate(layout["pages"], 1)]
 
@@ -175,7 +179,7 @@ def _page_html(page_number: int, page: dict, image_url: Callable[[str], str] | N
         for line in page["text_lines"]
     )
     return (
-        f'<div class="page" data-page="{page_number}" style="position:relative;width:{width}pt;height:{height}pt">'
+        f'<div data-page="{page_number}" class="page" style="position:relative;width:{width}pt;height:{height}pt">'
         f"{page['svg'] if image_url is None else _with_image_urls(page['svg'], image_url)}"
         f'<svg class="text-lines" xmlns="{SVG_NS}" width="{width}pt" height="{height}pt" viewBox="0 0 {width} {height}" '
         f'fill="transparent" style="position:absolute;left:0;top:0">{lines}</svg>'

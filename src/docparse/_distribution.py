@@ -11,9 +11,18 @@ from typing import Any
 NAME = "docparse"
 
 
+#: docparse 0.4.0 계약 JSON의 docparse_version. agent-w는 이 판을 「docparse {판}」으로 기록만 하고 판 비교는 하지 않는다(5차 대조).
+DOCPARSE_VERSION = "0.4.0"
+
+
 def compat_version() -> str:
-    """근거: 요구사항 정의서 본문 13절 첫 문단(저장소 밖 문서, 지휘자 전달)의 1.x 판 배포. 로컬 판에 docengine 판을 붙인다."""
-    return f"1.0.0.dev0+docengine.{importlib.metadata.version('docengine')}"
+    """importlib.metadata.version("docparse")와 rea 서식 docparse_version이 내는 판. docengine 판은 engine_version()이다."""
+    return DOCPARSE_VERSION
+
+
+def engine_version() -> str:
+    """호환 계층 아래에서 도는 docengine 배포물의 판."""
+    return importlib.metadata.version("docengine")
 
 
 class _CompatDistribution(importlib.metadata.Distribution):

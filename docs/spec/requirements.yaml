@@ -1088,7 +1088,7 @@ requirements:
   milestone: m1
 - id: REQ-CMP-003
   section: '13'
-  summary: '출력은 docparse 0.4.0 계약을 따른다: OKF 문서 JSON(docs/data-format.md), 청크 12칸(docs/chunk-schema.md), TableGrid, rea 서식 JSON 형식 2(REA_LAYOUT_FORMAT), OUTPUT_VERSION의 text·view 키.'
+  summary: '출력은 docparse 0.4.0 계약을 따른다: OKF 문서 JSON(docs/data-format.md), 청크 12칸(docs/chunk-schema.md), TableGrid, rea 서식 JSON 형식 2(REA_LAYOUT_FORMAT), OUTPUT_VERSION의 text·view 키. importlib.metadata.version("docparse")와 rea 서식의 docparse_version은 docparse와 같은 0.4.0이고, docengine 판은 docparse.engine_version()으로 얻는다(2026-12-03 운영자 결정, 정의서 13절의 1.x 판 배포를 바꿈).'
   acceptance: [AT]
   th: []
   milestone: m1
