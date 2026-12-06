@@ -21,7 +21,7 @@ from test_req_cmp_004_text_once import in_cell, parent_index
 
 import docparse
 from docengine.api import chunk as engine_chunk
-from docparse.chunk.merge import _canonical, _line_cut, plain_text
+from docparse.chunk.merge import _canonical, _line_cut, _uncut_chunks, plain_text
 from docparse.document import Cell, Element, ElementKind, OkfDocument, Table
 from docparse.render import render_text
 
@@ -379,14 +379,21 @@ def d11_document() -> OkfDocument:
 
 @cache
 def d11_chunks(text_style: str) -> tuple[list[str], list[str]]:
-    """d11의 청크 글과, 나누기 전 docengine 청크 기록의 글(plain이면 plain으로 바꾼 글)."""
+    """d11의 청크 글과, 줄 경계에서 자르기 전 청크 글(절마다 나눈 docengine 기록을 묶은 글)을 낸다."""
     document = d11_document()
     chunks = [chunk.text for chunk in docparse.chunk_document(document, ceiling=CEILING, text_style=text_style)]
-    records = [
-        str(record["text"])
-        for record in engine_chunk(_canonical(list(document.elements)), ceiling=CEILING, context_header=False)
-    ]
-    return chunks, (records if text_style == "markdown" else [plain_text(text) for text in records])
+    return chunks, [text for _, text in _uncut_chunks(document, CEILING, text_style)]
+
+
+def whole_document_records(document: OkfDocument, text_style: str) -> list[str]:
+    """양식 머리말(in_metadata)을 뺀 문서 전체를 docengine으로 한 번 나눈 기록 글을 낸다. plain이면 plain으로 바꾼 글을 낸다."""
+    kept = [element for element in document.elements if not element.in_metadata]
+    records = [str(record["text"]) for record in engine_chunk(_canonical(kept), ceiling=CEILING, context_header=False)]
+    return records if text_style == "markdown" else [plain_text(text) for text in records]
+
+
+def without_spaces(texts: list[str]) -> str:
+    return "".join("".join(text.split()) for text in texts)
 
 
 def by_record(chunks: list[str], records: list[str]) -> list[tuple[str, list[int]]]:
@@ -424,6 +431,15 @@ def test_chunks_join_back_to_the_record_texts_without_loss_or_overlap(text_style
     chunks, records = d11_chunks(text_style)
 
     assert "".join(chunks) == "".join(records)
+
+
+@pytest.mark.corpus
+@pytest.mark.parametrize("text_style", ["markdown", "plain"])
+def test_texts_before_line_cutting_hold_the_letters_of_the_whole_document_records(text_style: str) -> None:
+    # 절마다 나눈 글이 문서 전체를 한 번 나눈 기록 글을 잃거나 겹치지 않는다. 절 사이 빈 줄만 다를 수 있어 공백을 걷는다.
+    _, uncut = d11_chunks(text_style)
+
+    assert without_spaces(uncut) == without_spaces(whole_document_records(d11_document(), text_style))
 
 
 @pytest.mark.corpus

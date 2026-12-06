@@ -13,7 +13,7 @@ from rea_hwp.models.controls import CellListHeader
 
 import docparse
 from docparse.document import ElementKind
-from docparse.layout import Border, CellLook, Run, TableLook
+from docparse.layout import Border, CellLook, Run, TableLook, cell_look_for
 
 pytestmark = pytest.mark.corpus
 
@@ -114,9 +114,41 @@ def test_runs_of_spaces_take_the_stored_ratio_too(law_signature_cell: CellLook) 
     assert spaces and all(run.ratio == 100 for run in spaces)
 
 
-def test_the_empty_field_warning_names_only_the_paragraph_style(caplog: pytest.LogCaptureFixture) -> None:
+def test_read_table_grid_leaves_no_warning_for_the_empty_paragraph_style(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.WARNING, logger="docparse.extractors.hwp.extract"):
-        docparse.read_table_grid(LAW)
+        grid = docparse.read_table_grid(LAW)
 
-    (warning,) = [r.getMessage() for r in caplog.records if r.name == "docparse.extractors.hwp.extract"]
-    assert "CellLook.style" in warning and "Run.ratio" not in warning and "height_pt" not in warning
+    warnings = [r.getMessage() for r in caplog.records if r.name == "docparse.extractors.hwp.extract"]
+    assert grid.tables and all(cell.style is None for look in grid.tables.values() for cell in look.cells.values())
+    assert len(warnings) == 0, warnings
+
+
+@pytest.mark.parametrize("path", [D01, LAW], ids=["d01", "law"])
+def test_cell_look_for_finds_every_grid_cell_by_its_own_text(path) -> None:  # type: ignore[no-untyped-def]
+    grid = docparse.read_table_grid(path)
+    tables = [element for element in grid.elements if element.kind == ElementKind.TABLE and element.table is not None]
+
+    missing = [
+        (table.source_paragraph, cell.start_row, cell.start_col)
+        for table in tables
+        for cell in table.table.cells  # type: ignore[union-attr]
+        if cell_look_for(grid.tables[table.source_paragraph or ""], cell.start_row, cell.start_col, cell.text) is None
+    ]
+    assert tables and missing == []
+
+
+@pytest.mark.parametrize("path", [D01, LAW], ids=["d01", "law"])
+def test_cell_look_for_gives_no_look_for_another_cell_text(path) -> None:  # type: ignore[no-untyped-def]
+    grid = docparse.read_table_grid(path)
+    tables = [element for element in grid.elements if element.kind == ElementKind.TABLE and element.table is not None]
+
+    found = [
+        (table.source_paragraph, cell.start_row, cell.start_col)
+        for table in tables
+        for cell in table.table.cells  # type: ignore[union-attr]
+        if cell_look_for(
+            grid.tables[table.source_paragraph or ""], cell.start_row, cell.start_col, cell.text + "다른 글"
+        )
+        is not None
+    ]
+    assert tables and found == []

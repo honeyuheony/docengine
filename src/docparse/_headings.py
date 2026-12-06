@@ -33,17 +33,25 @@ _COLON = re.compile(r"[:：]")
 #: 문장 끝(마침표·물음표·느낌표 뒤가 공백이거나 글 끝). 앞이 숫자인 「2026. 12. 1.」은 날짜·번호라서 넣지 않는다.
 _SENTENCE_END = re.compile(r"(?<!\d)[.?!](?=\s|$)")
 #: 개조식 기호 머리. 「※」와 * 계열은 넣지 않는다(3차 대조: 올리지 않는 참고 줄이고 앞 항목에 딸린 내용이다).
-#: 뒤에 공백이 와야 하는 기호는 따로 둔다(「-1」「ㅇ나」 같은 글과 구별한다).
+#: 뒤에 공백이 와야 하는 기호는 따로 둔다(「-1」「ㅇ나」「of」 같은 글과 구별한다). 라틴 소문자 「o」는 docparse가 「○」처럼 묶는다(2026-12-04 양식 대조).
 _SYMBOL_HEADS = frozenset("□■◆◇▶▷▣▢￭○●◎◦▪▫∙•❍◈")
-_SPACED_SYMBOL_HEADS = frozenset("-–—·ㅇ")
+_SPACED_SYMBOL_HEADS = frozenset("-–—·ㅇo")
 #: 기호 머리의 차례(작을수록 바깥, 공문서 개조식의 □ → ○ → - → ·). 추론: 2·3차 대조에서 docparse에만 있던 제목의 상당수가 기호 머리다.
 _SYMBOL_RANKS = {
     **dict.fromkeys("□■◆◇▶▷▣▢￭", 0),
-    **dict.fromkeys("○●◎◦❍◈ㅇ", 1),
+    **dict.fromkeys("○●◎◦❍◈ㅇo", 1),
     **dict.fromkeys("-–—▪▫", 2),
     **dict.fromkeys("·∙•", 3),
 }
 _ROMAN_NUMBER = re.compile(r"[Ⅰ-Ⅻ]\.?(?=\s|$)")
+_ROMAN_HEAD = "roman_numeral"
+#: 기호 항목을 닫는 번호 체계(「1.」 꼴, docengine.engines.hwp.markers의 체계 이름).
+_DECIMAL = "decimal"
+#: 제목이 하나도 없는 문서에서 항목 하나뿐인 맨 바깥 묶음도 올리는 머리. 추론: 5차 대조에서 호환 끔 제목이 0개인 7건의
+#: docparse 제목이 모두 1단계이고 머리가 「1.」·□·■다. 머리를 넓히면 H1에서 시험지 답 줄(①)과 「- 다음 -」 줄이 제목이 된다.
+_LONE_ROOT_MARKERS = frozenset({_DECIMAL, "□", "■"})
+#: 단독 항목으로는 올리지 않는 끝(물음표, 쉼표, 시험지 배점 「[3점]」). 시험 문항과 이어지는 문장 줄이고, 7건 docparse 제목에도 없다.
+_LONE_ROOT_UNLIKE_END = re.compile(r"(?:[?？,，]|\[\d+점\])$")
 #: 번호 체계마다의 첫 번호. 같은 표지가 이 번호로 다시 시작하면 앞 항목들의 형제가 아니라 새 묶음이다(추론).
 _FIRST_NUMBERS = frozenset({"1", "가", "①", "㉮", "㉠", "㈎", "I", "a", "A"})
 
@@ -68,10 +76,13 @@ def raise_list_headings(elements: Sequence[Element], is_note_line: Callable[[str
     """OKF 요소 목록에서 올린 개조식 묶음의 문단을 제목으로 바꾼 새 목록. 받은 요소는 고치지 않는다.
 
     원본 기록 위치가 없는 문단(선 없는 표 행을 푼 문단 등)도 대상이다. 문단 끝의 각주 줄은 판정에서 빼고, 올린 제목에서는
-    떼어 같은 기록 위치·쪽의 바로 뒤 문단으로 남긴다(3차 대조 부록 1.8).
+    떼어 같은 기록 위치·쪽의 바로 뒤 문단으로 남긴다(3차 대조 부록 1.8). 그래도 제목이 하나도 없으면 맨 바깥의 단독 항목 묶음도 본다.
     """
     bodies = [_split_note_lines(element.text, is_note_line) for element in elements]
-    levels = _list_levels(elements, [body for body, _ in bodies])
+    texts = [body for body, _ in bodies]
+    levels = _list_levels(elements, texts)
+    if not levels and not any(element.kind == ElementKind.HEADING for element in elements):
+        levels = _list_levels(elements, texts, lone_roots=True)
     return _with_headings(elements, bodies, levels)
 
 
@@ -105,10 +116,10 @@ def _fitted_engine_levels(
         marker: str | None
         if element.kind == ElementKind.HEADING:
             level: int | None = element.level or 1
-            marker = _list_marker(element.text.strip())
+            marker = _sibling_marker(element.text.strip())
         elif index in candidates:
             text = bodies[index][0].strip()
-            marker = _list_marker(text)
+            marker = _sibling_marker(text)
             latest = latest_by_marker.get(marker) if marker is not None else None
             sibling_level = _sibling_level(latest, open_headings, candidates, index, text)
             level = _fitted_level(elements, bodies, index, candidates[index], sibling_level)
@@ -241,7 +252,7 @@ class _Item:
     children: list[list["_Item"]] = field(default_factory=list)
 
 
-def _list_levels(elements: Sequence[Element], bodies: Sequence[str]) -> dict[int, int]:
+def _list_levels(elements: Sequence[Element], bodies: Sequence[str], lone_roots: bool = False) -> dict[int, int]:
     """올린 형제 묶음의 항목 차례 → 단계(기준 + 묶음 깊이). 부모 묶음이 올라가 있지 않은 묶음은 올리지 않는다.
 
     묶음을 정하는 방법은 추론이다: 같거나 더 바깥 차례의 다른 기호 줄은 쌓인 기호 항목을 닫는다. 쌓인 항목에 같은 표지가 있으면 그 형제이고
@@ -267,8 +278,7 @@ def _list_levels(elements: Sequence[Element], bodies: Sequence[str]) -> dict[int
             if stack:
                 stack[-1].has_content = True
             continue
-        while stack and _closes(marker, stack[-1].marker):
-            stack.pop()
+        del stack[_closed_from(stack, marker) :]
         same = next((at for at in range(len(stack) - 1, -1, -1) if stack[at].marker == marker), None)
         sibling = stack[same] if same is not None else None
         if same is not None:
@@ -287,7 +297,7 @@ def _list_levels(elements: Sequence[Element], bodies: Sequence[str]) -> dict[int
     pending = list(roots)
     while pending:
         group = pending.pop()
-        if not _promoted(group):
+        if not _promoted(group, lone_root=lone_roots and group[0].depth == 1):
             continue
         for item in group:
             levels[item.index] = min(item.base + item.depth, MAX_LEVEL)
@@ -312,6 +322,23 @@ def _first_number(text: str) -> bool:
     return core in _FIRST_NUMBERS
 
 
+def _closed_from(stack: Sequence[_Item], marker: str) -> int:
+    """marker 줄이 닫는 쌓인 항목의 시작 위치(닫지 않으면 len(stack)).
+
+    기호 줄은 위에서부터 같거나 더 안쪽 차례의 다른 기호 항목을 닫는다. 「1.」 꼴 번호 줄은 위에 이어 쌓인 기호 항목을 모두 닫되, 그 가운데
+    맨 바깥 항목이 제목처럼 읽힐 때만 닫는다. 추론: d02의 「1.」 절 줄 아래 □는 docparse 2단계이고 그 앞 절의 □는 1단계다. 문장인 안내
+    기호 줄(시험지 첫머리의 「◦ … 쓰십시오.」)은 닫지 않아, 그 뒤 문항 줄이 맨 바깥 묶음으로 올라가지 않는다(H1 표본 판정).
+    """
+    start = len(stack)
+    if marker == _DECIMAL:
+        while start and stack[start - 1].marker in _SYMBOL_RANKS:
+            start -= 1
+        return start if start < len(stack) and _title_like(stack[start].text) else len(stack)
+    while start and _closes(marker, stack[start - 1].marker):
+        start -= 1
+    return start
+
+
 def _closes(marker: str, open_marker: str) -> bool:
     """같거나 더 바깥 차례의 다른 기호가 쌓인 기호 항목을 닫는다(□ 뒤의 ■는 □의 자식이 아니다). 번호와 기호 사이에는 차례가 없다."""
     rank, open_rank = _SYMBOL_RANKS.get(marker), _SYMBOL_RANKS.get(open_marker)
@@ -320,11 +347,19 @@ def _closes(marker: str, open_marker: str) -> bool:
     return rank < open_rank or (rank == open_rank and marker != open_marker)
 
 
-def _promoted(group: Sequence[_Item]) -> bool:
-    """형제가 둘 이상이고(추론: 항목 하나는 형제 묶음이 아니다), 과반이 제목처럼 읽히며 과반이 딸린 내용을 가진다."""
+def _promoted(group: Sequence[_Item], lone_root: bool = False) -> bool:
+    """형제가 둘 이상이고(추론: 항목 하나는 형제 묶음이 아니다), 과반이 제목처럼 읽히며 과반이 딸린 내용을 가진다.
+
+    lone_root면 「1.」·□·■ 머리의 항목 하나뿐인 묶음도 본다(제목이 하나도 없는 문서의 맨 바깥 묶음, raise_list_headings).
+    """
     titled = sum(1 for item in group if _title_like(item.text))
     owning = sum(1 for item in group if item.has_content)
-    return len(group) >= 2 and titled * 2 > len(group) and owning * 2 > len(group)
+    siblings = len(group) >= 2 or (lone_root and _lone_root_like(group[0]))
+    return siblings and titled * 2 > len(group) and owning * 2 > len(group)
+
+
+def _lone_root_like(item: _Item) -> bool:
+    return item.marker in _LONE_ROOT_MARKERS and not _LONE_ROOT_UNLIKE_END.search(item.text.strip())
 
 
 def _title_like(text: str) -> bool:
@@ -332,16 +367,23 @@ def _title_like(text: str) -> bool:
     return len(stripped) <= MAX_TITLE_CHARS and not _COLON.search(stripped) and not _TITLE_UNLIKE_END.search(stripped)
 
 
+def _sibling_marker(text: str) -> str | None:
+    """켬 출력에서 엔진 제목의 형제를 찾는 표지. 로마 숫자 장 번호(Ⅰ.)는 묶음 승격의 표지가 아니지만 엔진 제목끼리는 형제로 본다."""
+    return _ROMAN_HEAD if _ROMAN_NUMBER.match(text) else _list_marker(text)
+
+
 def _list_marker(text: str) -> str | None:
-    """개조식 줄의 표지 종류(번호 체계, 「1.1.」의 점 수, 기호 글자). 「※」와 * 계열은 None이다."""
+    """개조식 줄의 표지 종류(번호 체계, 「1.1.」의 점 수, 기호 글자). 「※」·* 계열과 유니코드 로마 숫자(Ⅰ~Ⅻ)는 None이다.
+
+    추론: d02의 「Ⅰ. 2021년 평가」 같은 장 줄은 docparse에서 제목이 아니고, 그 아래 □가 1단계다.
+    """
     if not text:
         return None
     if text[0] in _SYMBOL_HEADS:
-        return text[0]
+        # 기호만 있는 줄(서식의 빈 체크 칸 「□」)은 항목이 아니다. 「1.」 줄이 기호 항목을 닫은 뒤 H1에서 이런 줄 5개가 제목이 되었다.
+        return text[0] if len(text) > 1 else None
     if text[0] in _SPACED_SYMBOL_HEADS and len(text) > 1 and text[1].isspace():
         return text[0]
-    if _ROMAN_NUMBER.match(text):
-        return "roman_numeral"
     number = typed_number(text)
     if number is None:
         return None

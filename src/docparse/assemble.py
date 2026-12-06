@@ -7,7 +7,7 @@ from pathlib import Path
 from docengine.api import parse
 from docengine.errors import ParseError
 from docengine.model import Canonical, FormatCode
-from docparse._gap import GAP_LOGGER, log_empty_fields
+from docparse._gap import GAP_LOGGER
 from docparse._okf import (
     HwpSource,
     furniture_metadata,
@@ -20,6 +20,7 @@ from docparse._okf import (
 )
 from docparse._table_look import table_looks
 from docparse.document import Element, ElementKind, OkfDocument, Role
+from docparse.extractors.hwp.extract import HwpExtractor
 from docparse.extractors.select import translate_parse_error
 from docparse.layout import TableLook
 from docparse.render_rea import rea_layout
@@ -109,6 +110,14 @@ def document_from_canonical(
 
 
 def read_table_grid(path) -> TableGrid:  # type: ignore[no-untyped-def]  # 계약의 path에는 형 주석이 없다
+    """파일을 직접 열지 않고 extract_with_layout으로 만든다. docparse도 이 메서드를 거친다는 것은 추론이다(docs/compat/mapping.md)."""
+    extractor = HwpExtractor(image_dir=None, strict=False, visible_tables=False)
+    elements, layout = extractor.extract_with_layout(path)
+    return TableGrid(tuple(elements), layout.tables)
+
+
+def read_file_grid(path: str | os.PathLike[str]) -> TableGrid:
+    """파일을 읽어 파일 격자 추출기(visible_tables=False)가 내는 TableGrid를 만든다. 표는 나누거나 풀지 않는다."""
     data, canonical, _ = _read(path)
     return _table_grid(data, canonical)
 
@@ -126,10 +135,8 @@ def _table_grid(data: bytes, canonical: Canonical) -> TableGrid:
             "docparse 호환 계층의 미완성 호출: docparse.read_table_grid의 tables에 source_paragraph가 없는 표 %d개의 서식을 넣지 못합니다",
             len(unkeyed),
         )
-    looks = table_looks(canonical, located.paragraphs, elements, data)
-    if looks:
-        log_empty_fields("docparse.read_table_grid", "CellLook.style")
-    return TableGrid(tuple(elements), looks)
+    # CellLook.style은 빈 값이지만 경고를 남기지 않는다. agent-w가 이 로거의 경고 수를 표 기록에 저장하고, 회사 표 기록에서 docparse는 0건이었다.
+    return TableGrid(tuple(elements), table_looks(canonical, located.paragraphs, elements, data))
 
 
 def read_hwp_view(path, image_dir) -> tuple[dict, TableGrid]:  # type: ignore[no-untyped-def,type-arg]  # 계약 모양 그대로다

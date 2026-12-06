@@ -330,10 +330,72 @@ def test_group_mostly_without_content_stays_paragraphs() -> None:
     assert headings_of(canonical) == []
 
 
-def test_single_item_group_stays_a_paragraph() -> None:
-    canonical = hwp(paragraph("p0", "□ 추진 배경", 16.0), body_text("p1"))
+def test_single_item_group_stays_a_paragraph_when_the_document_has_other_headings() -> None:
+    # 같은 차례의 다른 기호(■ 뒤의 □)는 앞 묶음을 닫으므로 「□ 추진 배경」은 항목 하나뿐인 새 묶음이다.
+    canonical = hwp(
+        paragraph("p0", "■ 사업 목적", 16.0),
+        body_text("p1"),
+        paragraph("p2", "■ 사업 범위", 16.0),
+        body_text("p3"),
+        paragraph("p4", "□ 추진 배경", 16.0),
+        body_text("p5"),
+    )
+    elements = okf_elements(canonical, HwpSource())
+
+    assert headings_of(canonical) == [("■ 사업 목적", 1), ("■ 사업 범위", 1)]
+    assert [e.kind for e in elements if e.text == "□ 추진 배경"] == [ElementKind.PARAGRAPH]
+
+
+def test_single_item_group_stays_a_paragraph_when_the_document_has_a_style_heading() -> None:
+    canonical = hwp(paragraph("p0", "사업 개요", BODY), paragraph("p1", "□ 추진 배경", 16.0), body_text("p2"))
+
+    assert headings_of(canonical, {"p0": "개요 1"}) == [("사업 개요", 1)]
+
+
+@pytest.mark.parametrize("line", ["1. 사업 개요", "1. 수출 실적", "□ 추진 배경", "■ 시행규칙 [별지 제1호서식]"])
+def test_single_item_rises_in_a_document_without_headings(line: str) -> None:
+    # 호환 끔에서 제목이 0개인 문서의 docparse 1단계 제목은 머리가 「1.」·□·■인 단독 줄이었다(5차 대조 7건).
+    canonical = hwp(paragraph("p0", line), body_text("p1"))
+
+    assert headings_of(canonical) == [(line, 1)]
+
+
+@pytest.mark.parametrize(
+    "line", ["① 첫째 답", "- 세부 내용", "- 다음 -", "가. 세부 내용", "● 이수 과목", "○ 추진 배경"]
+)
+def test_single_item_with_another_head_stays_a_paragraph_in_a_document_without_headings(line: str) -> None:
+    canonical = hwp(paragraph("p0", line), body_text("p1"))
 
     assert headings_of(canonical) == []
+
+
+@pytest.mark.parametrize(
+    "line", ["1. 다음 가운데 옳은 것은?", "□ 질의 응답을 살펴보면,", "1. 다음 글의 주제로 알맞은 것 [3점]"]
+)
+def test_single_item_ending_like_a_question_or_clause_stays_a_paragraph_in_a_document_without_headings(
+    line: str,
+) -> None:
+    assert headings_of(hwp(paragraph("p0", line), body_text("p1"))) == []
+
+
+@pytest.mark.parametrize(
+    "children",
+    [
+        (paragraph("p0", "1. 신청 기간 안에 서류를 낸다."), body_text("p1")),
+        (body_text("p0"), paragraph("p1", "1. 사업 개요")),
+    ],
+    ids=["not-title-like", "without-content"],
+)
+def test_single_item_missing_a_group_condition_stays_a_paragraph_in_a_document_without_headings(
+    children: tuple[Element, ...],
+) -> None:
+    assert headings_of(hwp(*children)) == []
+
+
+def test_only_the_outermost_single_item_rises_in_a_document_without_headings() -> None:
+    canonical = hwp(paragraph("p0", "1. 사업 개요"), paragraph("p1", "□ 세부 배경"), body_text("p2"))
+
+    assert headings_of(canonical) == [("1. 사업 개요", 1)]
 
 
 def test_child_group_rises_only_when_its_parent_group_rises() -> None:
@@ -417,6 +479,142 @@ def test_outer_symbol_line_closes_inner_symbol_items_before_it() -> None:
     )
 
     assert headings_of(canonical) == [("■ 식품산업 활성화", 1), ("■ 소비자 선택권 보장", 1)]
+
+
+def test_roman_numeral_chapter_lines_are_not_list_items() -> None:
+    # d02처럼 장 줄이 「Ⅰ.」「Ⅱ.」이면 장 줄은 문단이고, 그 아래 □ 묶음이 1단계 제목이다.
+    canonical = hwp(
+        paragraph("p0", "Ⅰ. 지난해 성과"),
+        paragraph("p1", "□ 자료 기반 강화"),
+        body_text("p2"),
+        paragraph("p3", "□ 지원 체계 정비"),
+        body_text("p4"),
+        paragraph("p5", "Ⅱ. 올해 방향"),
+        paragraph("p6", "□ 좋은 여건"),
+        body_text("p7"),
+        paragraph("p8", "□ 나쁜 여건"),
+        body_text("p9"),
+    )
+
+    assert headings_of(canonical) == [
+        ("□ 자료 기반 강화", 1),
+        ("□ 지원 체계 정비", 1),
+        ("□ 좋은 여건", 1),
+        ("□ 나쁜 여건", 1),
+    ]
+
+
+def test_decimal_number_line_closes_open_symbol_items_and_owns_the_symbol_group_after_it() -> None:
+    # d02처럼 앞 절의 □ 항목 뒤에 「1.」 절 줄이 오면 「1.」 줄이 바깥 묶음이고 그 아래 □가 2단계다.
+    canonical = hwp(
+        paragraph("p0", "□ 좋은 여건"),
+        body_text("p1"),
+        paragraph("p2", "□ 나쁜 여건"),
+        body_text("p3"),
+        paragraph("p4", "1. 자료 확대 구축"),
+        paragraph("p5", "□ 말뭉치 구축"),
+        body_text("p6"),
+        paragraph("p7", "□ 공유 체계 운영"),
+        body_text("p8"),
+        paragraph("p9", "2. 사전 기능 강화"),
+        paragraph("p10", "□ 기준 사전 개편"),
+        body_text("p11"),
+        paragraph("p12", "□ 통합 사전 정비"),
+        body_text("p13"),
+    )
+
+    assert headings_of(canonical) == [
+        ("□ 좋은 여건", 1),
+        ("□ 나쁜 여건", 1),
+        ("1. 자료 확대 구축", 1),
+        ("□ 말뭉치 구축", 2),
+        ("□ 공유 체계 운영", 2),
+        ("2. 사전 기능 강화", 1),
+        ("□ 기준 사전 개편", 2),
+        ("□ 통합 사전 정비", 2),
+    ]
+
+
+def test_latin_small_o_lines_form_a_symbol_group_like_circles() -> None:
+    # 보고 양식처럼 「2.」 항목 아래 「o」 줄이 「-」 줄을 거느리면 「o」 묶음이 2단계 제목이다.
+    canonical = hwp(
+        paragraph("p0", "1. 한 줄 요약"),
+        paragraph("p1", "※ 덧붙이는 설명"),
+        paragraph("p2", "2. 관련 사항"),
+        paragraph("p3", "o 첫째 사항"),
+        paragraph("p4", "- 세부 내용"),
+        paragraph("p5", "- 다른 세부 내용"),
+        paragraph("p6", "o 둘째 사항"),
+        paragraph("p7", "- 세부 내용"),
+        paragraph("p8", "3. 참고 사항"),
+        paragraph("p9", "o 문의처는 담당 부서다. 끝."),
+    )
+
+    assert headings_of(canonical) == [
+        ("1. 한 줄 요약", 1),
+        ("2. 관련 사항", 1),
+        ("o 첫째 사항", 2),
+        ("o 둘째 사항", 2),
+        ("3. 참고 사항", 1),
+    ]
+
+
+def test_latin_small_o_without_a_space_after_it_is_not_a_symbol_head() -> None:
+    canonical = hwp(
+        paragraph("p0", "ok 사인을 받은 항목"),
+        body_text("p1"),
+        paragraph("p2", "ok 사인을 받지 못한 항목"),
+        body_text("p3"),
+    )
+
+    assert headings_of(canonical) == []
+
+
+def test_decimal_number_line_keeps_open_symbol_items_whose_outer_item_is_a_sentence() -> None:
+    # 시험지 첫머리처럼 문장인 「◦」 안내 줄 뒤의 문항 줄은 안내 줄의 자식으로 남아 제목이 되지 않는다.
+    canonical = hwp(
+        paragraph("p0", "◦ 이 시험지는 두 문항으로 되어 있습니다."),
+        paragraph("p1", "◦ 답은 답안지에 적으십시오."),
+        paragraph("p2", "1. 다음 가운데 옳은 것은?"),
+        paragraph("p3", "① 첫째 답"),
+        paragraph("p4", "② 둘째 답"),
+        paragraph("p5", "2. 다음 가운데 틀린 것은?"),
+        paragraph("p6", "① 첫째 답"),
+        paragraph("p7", "② 둘째 답"),
+    )
+
+    assert headings_of(canonical) == []
+
+
+def test_symbol_line_without_text_is_not_a_group_item() -> None:
+    # 신청서의 빈 체크 칸처럼 기호만 있는 줄은 항목이 아니라 앞 항목에 딸린 내용이다.
+    canonical = hwp(
+        paragraph("p0", "□ 추진 배경"),
+        body_text("p1"),
+        paragraph("p2", "□"),
+        body_text("p3"),
+        paragraph("p4", "□ 추진 계획"),
+        body_text("p5"),
+    )
+    elements = okf_elements(canonical, HwpSource())
+
+    assert headings_of(canonical) == [("□ 추진 배경", 1), ("□ 추진 계획", 1)]
+    assert [e.section_path for e in elements if e.text == "□"] == [("□ 추진 배경",)]
+
+
+@pytest.mark.parametrize("first, second", [("1) 세부 배경", "2) 세부 경과"), ("(1) 세부 배경", "(2) 세부 경과")])
+def test_other_number_lines_under_a_symbol_item_stay_its_children(first: str, second: str) -> None:
+    canonical = hwp(
+        paragraph("p0", "□ 추진 배경"),
+        paragraph("p1", first),
+        body_text("p2"),
+        paragraph("p3", second),
+        body_text("p4"),
+        paragraph("p5", "□ 추진 계획"),
+        body_text("p6"),
+    )
+
+    assert headings_of(canonical) == [("□ 추진 배경", 1), (first, 2), (second, 2), ("□ 추진 계획", 1)]
 
 
 def test_section_marker_lines_form_a_list_group_like_other_numbers() -> None:
@@ -572,7 +770,6 @@ def test_raised_list_heading_leaves_its_note_line_as_the_next_paragraph() -> Non
 @pytest.mark.parametrize(
     "line",
     [
-        pytest.param(paragraph("p0", "1. 수출 실적"), id="numbered-line-in-body-look"),
         pytest.param(paragraph("p0", "1. " + "가" * 78, bold=True), id="over-80-characters"),
         pytest.param(paragraph("p0", "1. 신청 기간 안에 서류를 내야 합니다.", bold=True), id="sentence-end"),
         pytest.param(paragraph("p0", "① ② ③", bold=True), id="answer-choices-without-letters"),
@@ -587,6 +784,12 @@ def test_raised_list_heading_leaves_its_note_line_as_the_next_paragraph() -> Non
 )
 def test_marked_line_that_is_body_text_stays_a_paragraph(line: Element) -> None:
     assert headings_of(hwp(line, body_text("p1"))) == []
+
+
+def test_numbered_line_in_body_look_stays_a_paragraph_when_the_document_has_a_style_heading() -> None:
+    canonical = hwp(paragraph("h0", "사업 개요", BODY), paragraph("p0", "1. 수출 실적"), body_text("p1"))
+
+    assert headings_of(canonical, {"h0": "개요 1"}) == [("사업 개요", 1)]
 
 
 def footnote(element_id: str, text: str) -> Element:
@@ -604,12 +807,15 @@ def engine_heading_items(source: HeadingSource) -> list[tuple[ElementKind, str |
     """목록 표지 「□」를 단 엔진 제목 문단(출처 source)을 호환 계층이 문단으로 낼 때의 (종류, 표지)."""
     item = ListItemInfo("□", 0, MarkerType.BULLET)
     heading = HeadingInfo(1, source)
+    # 앞의 스타일 제목은 문서에 제목을 두어, 제목 없는 문서의 단독 「□」 줄 승격이 검사 대상 문단을 제목으로 바꾸지 않게 한다.
     canonical = hwp(
+        paragraph("h0", "사업 개요", BODY),
         body_text("p0"),
         paragraph("p1", "□ 추진 배경", 14.0, True, kind=Kind.HEADING, heading=heading, list_item=item),
         body_text("p2"),
     )
-    return [(e.kind, e.list_marker) for e in okf_elements(canonical, HwpSource()) if e.text.endswith("추진 배경")]
+    elements = okf_elements(canonical, HwpSource(styles={"h0": "개요 1"}))
+    return [(e.kind, e.list_marker) for e in elements if e.text.endswith("추진 배경")]
 
 
 @pytest.mark.parametrize("source", [HeadingSource.FONT_EMPHASIS, HeadingSource.NUMBER_MARKER])

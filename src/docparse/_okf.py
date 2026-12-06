@@ -32,6 +32,11 @@ _PARAGRAPH_KINDS = frozenset({Kind.PARAGRAPH, Kind.LIST_ITEM, Kind.QUOTE, Kind.C
 _CELL_TEXT_KINDS = frozenset({*_PARAGRAPH_KINDS, Kind.HEADING})
 #: 칸 줄에서 빈칸 하나로 접는 공백 글자(3차 대조 1.6: 빈칸·U+00A0·U+3000, 탭은 접지 않는다).
 _CELL_SPACE_RUN = re.compile("[ \u00a0\u3000]+")
+#: 낱자 하나씩을 두 칸 이상 띄운 말(「모  집  공  고」「건  명:」). 회사 양식 대조에서 docparse가 붙였다(측정함, 4건).
+#: 단어 사이 두 칸과 한 칸씩 띄운 낱자 곁의 틈은 붙이지 않는다(추론: 양식 대조에 한글 단어끼리의 예가 없다).
+_SPACED_SYLLABLES = re.compile("(?<!\\w)(?<!\\w )[가-힣](?:[ \u00a0\u3000]{2,}[가-힣])+(?!\\w)(?! \\w)")
+#: 장식 줄로 보아 내지 않는 문단: 가로줄 글자만 세 개 이상 되풀이한 글. 「*」 102개는 측정함, 다른 글자와 길이 문턱은 추론(mapping.md).
+_DECORATION_LINE = re.compile("[*\\-=_–—─━┄┅┈┉╌╍═]{3,}")
 #: 개요 수준·스타일 이름이 아니라 글자 크기·굵기·번호 표지로 엔진이 고른 제목 출처.
 _LOOK_SOURCES = frozenset({HeadingSource.FONT_EMPHASIS, HeadingSource.NUMBER_MARKER})
 _MISSING_IMAGE = "docengine 정본 쪽 모델에 이 그림의 바이트가 없습니다"
@@ -113,6 +118,20 @@ def _clean_cell_line(line: str) -> str:
     return _CELL_SPACE_RUN.sub(" ", line).strip(" ")
 
 
+def _tidy_paragraph_piece(piece: str) -> str:
+    """문단 정본 글 조각: 낱자를 띄운 말을 붙이고 공백 묶음을 빈칸 하나로 접는다(회사 양식 대조, mapping.md 「문단 글 다듬기」)."""
+    joined = _SPACED_SYLLABLES.sub(lambda spaced: _CELL_SPACE_RUN.sub("", spaced.group()), piece)
+    return _CELL_SPACE_RUN.sub(" ", joined)
+
+
+def _keep_piece(piece: str) -> str:
+    return piece
+
+
+def _is_decoration(text: str) -> bool:
+    return _DECORATION_LINE.fullmatch("".join(text.split())) is not None
+
+
 def _formula_text(element: CanonicalElement) -> str:
     return f"${element.text}$" if element.text else ""
 
@@ -160,6 +179,8 @@ class _Flattener:
         self.visible_tables = visible_tables
         #: 참이면 docparse 규칙이 끝난 뒤 남은 문단 가운데 정본 제목이던 것을 엔진 단계의 제목으로 바꾼다(hwp5만 해당).
         self.engine_headings = engine_headings
+        #: 문단 글 다듬기와 장식 줄 빼기는 근거인 회사 양식이 hwp5라서 hwp5에만 쓴다(hwpx는 회사 확인 목록, mapping.md).
+        self.tidy_paragraphs = canonical.metadata.format is FormatCode.HWP5
         #: id(OKF 문단) → (그 문단, 엔진 제목 단계). 정리 단계 뒤에도 같은 객체로 남은 문단만 바꾼다.
         self.engine_heading_paragraphs: dict[int, tuple[Element, int]] = {}
         self.elements: list[Element] = []
@@ -234,8 +255,8 @@ class _Flattener:
         found = self.source.note_labels.get(note.id)
         return found if found is not None else f"{self.note_numbers[note.id]})"
 
-    def composed(self, element: CanonicalElement) -> str:
-        """정본 글 제자리에 자동 번호·수식·각주 참조 표지를 넣는다. 자리를 모르는 수식은 끝에, 참조 표지는 글 끝에 붙인다."""
+    def composed(self, element: CanonicalElement, *, tidy: bool = False) -> str:
+        """정본 글 제자리에 자동 번호·수식·각주 참조 표지를 넣는다. tidy면 넣은 것 밖의 정본 글만 다듬고 글 앞뒤 빈칸을 걷는다."""
         text = element.text or ""
         recounted, inlines = self.source.inlines.get(element.id, ("", ()))
         if recounted != text:
@@ -256,22 +277,24 @@ class _Flattener:
             offset = self.ref_offsets.get(note.id)
             place = at.get(note.id) or ((offset, -1) if offset is not None and offset <= len(text) else (len(text), -1))
             pieces.append((*place, self.label(note)))
+        own = _tidy_paragraph_piece if tidy else _keep_piece
         parts: list[str] = []
         last = 0
         for offset, _, shown in sorted(pieces, key=lambda piece: piece[:2]):
-            parts += [text[last:offset], shown]
+            parts += [own(text[last:offset]), shown]
             last = offset
-        parts.append(text[last:])
-        return " ".join(part for part in ("".join(parts), *trailing) if part) if trailing else "".join(parts)
+        parts.append(own(text[last:]))
+        joined = " ".join(part for part in ("".join(parts), *trailing) if part) if trailing else "".join(parts)
+        return joined.strip(" ") if tidy else joined
 
-    def with_notes(self, element: CanonicalElement, *, in_cell: bool = False) -> str:
+    def with_notes(self, element: CanonicalElement, *, in_cell: bool = False, tidy: bool = False) -> str:
         """각주는 주인 문단 글 뒤 줄에 둔다. 표 밖은 각주 줄 하나로 묶고, 칸 안은 각주 문단 글만 표지 없이 줄마다 둔다(3차 대조)."""
         notes = self.pending_notes(element.id)
         if in_cell:
             note_lines = [line for note in notes for line in self.cell_note_lines(note)]
         else:
             note_lines = [self.note_line(notes)] if notes else []
-        return "\n".join([self.composed(element), *note_lines])
+        return "\n".join([self.composed(element, tidy=tidy), *note_lines])
 
     def cell_note_lines(self, note: CanonicalElement) -> list[str]:
         self.emitted_notes.add(note.id)
@@ -370,14 +393,16 @@ class _Flattener:
     def add_text_element(self, element: CanonicalElement, *, numbered: bool = True, in_cell: bool = False) -> None:
         """종류를 먼저 정해야 각주 자리가 맞는다. 제목이면 각주를 walk 끝의 emit_notes_of가 뒤 문단으로 내고, 문단이면 글 안에 넣는다."""
         level = self.heading_level(element)
+        # 칸 하나뿐인 선 없는 행에서 푼 문단은 칸 글 규칙을 따르고, 코드 블록은 줄 앞 들여쓰기가 내용이라 다듬지 않는다.
+        tidy = self.tidy_paragraphs and not in_cell and element.kind is not Kind.CODE_BLOCK
         if level is not None:
             # 제목 글에는 참조 표지만 넣는다(d01 실측 「※ 연금 재정 전망1)」).
-            text = self.composed(element)
-            if text.strip():
+            text = self.composed(element, tidy=tidy)
+            if text.strip() and not (tidy and _is_decoration(text)):
                 self.emit(element, ElementKind.HEADING, numbered=numbered, text=text, level=level)
             return
-        text = self.with_notes(element, in_cell=in_cell)
-        if not text.strip():
+        text = self.with_notes(element, in_cell=in_cell, tidy=tidy)
+        if not text.strip() or (tidy and _is_decoration(text)):
             return
         # 정본 제목이 호환 계층에서 문단이 되면 목록 표지를 붙이지 않는다(OKF 제목에는 표지가 없다).
         # 겉모양으로 고른 엔진 제목은 엔진 규칙이 바뀔 때마다 오가므로 끔 출력이 그 판정에 기대지 않게 표지를 남긴다.
@@ -431,8 +456,8 @@ class _Flattener:
     def add_table(self, table: CanonicalElement) -> None:
         """표 캡션은 표 caption 칸이 아니라 표 앞 문단이다(2차 대조: docparse는 캡션이 있는 표가 0개)."""
         for caption in self.captions.get(table.id, ()):
-            text = self.with_notes(caption)
-            if text.strip():
+            text = self.with_notes(caption, tidy=self.tidy_paragraphs)
+            if text.strip() and not (self.tidy_paragraphs and _is_decoration(text)):
                 self.emit(caption, ElementKind.PARAGRAPH, text=text)
         if self.visible_tables:
             self.add_visible_table(table)

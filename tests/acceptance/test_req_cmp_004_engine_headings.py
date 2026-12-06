@@ -95,6 +95,24 @@ def test_list_group_raised_by_docparse_keeps_its_group_level_when_on() -> None:
     ]
 
 
+def test_roman_numeral_engine_heading_takes_the_level_of_its_open_roman_sibling_when_on() -> None:
+    # 로마 숫자 장 줄은 묶음 승격의 표지가 아니지만, 켬 출력에서 엔진 제목끼리는 열린 형제의 단계를 따른다.
+    canonical = hwp(
+        engine_heading("p0", "Ⅰ. 지난해 성과", 1, 20.0),
+        body_text("p1"),
+        engine_heading("p2", "가. 자료 확대 구축", 2, 18.0),
+        body_text("p3"),
+        engine_heading("p4", "Ⅱ. 올해 방향", 2, 20.0),
+        body_text("p5"),
+    )
+
+    assert headings(elements_of(canonical, on=True)) == [
+        ("Ⅰ. 지난해 성과", 1),
+        ("가. 자료 확대 구축", 2),
+        ("Ⅱ. 올해 방향", 1),
+    ]
+
+
 def test_engine_heading_in_a_table_cell_stays_cell_text_when_on() -> None:
     title = engine_heading("t/c0/p0", "추진 배경", 1, 20.0)
     cell = Element("t/c0", Kind.TABLE_CELL, "t/c0", Method.SOURCE_STRUCTURE, (), children=(title,))

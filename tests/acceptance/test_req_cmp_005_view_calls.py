@@ -14,11 +14,12 @@ from external_inputs import corpus_root
 import docparse
 from docparse._gap import CompatGapError
 from docparse.chunk.model import Chunk
-from docparse.document import ElementKind
+from docparse.document import Cell, Element, ElementKind, Table
 from docparse.eval.hwp_source import read_grade_signals, read_table_shapes
 from docparse.eval.tables import TableShape
 from docparse.extractors.hwp import HwpExtractor
 from docparse.extractors.select import UnknownFormatError
+from docparse.layout import CellLook, Layout, TableLook
 from docparse.render_rea import REA_LAYOUT_FORMAT, build_rea_layout, render_rea_page_html
 
 CORPUS = corpus_root()
@@ -204,12 +205,59 @@ def test_calls_with_empty_fields_leave_one_warning_naming_them(
 
 
 @pytest.mark.corpus
-def test_table_grid_and_table_shapes_leave_one_empty_field_warning_each(caplog: pytest.LogCaptureFixture) -> None:
+def test_table_grid_leaves_no_warning_and_table_shapes_leaves_one(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.WARNING, logger="docparse.extractors.hwp.extract"):
         docparse.read_table_grid(D01)
-    assert len(gap_warnings(caplog)) == 1 and "CellLook.style" in gap_warnings(caplog)[0]
+    assert len(gap_warnings(caplog)) == 0, gap_warnings(caplog)
 
     caplog.clear()
     with caplog.at_level(logging.WARNING, logger="docparse.extractors.hwp.extract"):
         read_table_shapes(D01)
     assert [message for message in gap_warnings(caplog) if "readable" in message] != []
+
+
+#: 파일 격자 추출기를 바꿔 끼운 결과. agent-w 경고 집계 시험은 없는 파일 이름으로 read_table_grid를 부르고, 이 메서드를 바꿔 끼우는 것으로 추론했다.
+SWAPPED_TABLE = Element(ElementKind.TABLE, 1, table=Table(1, 1, [Cell("바꿔 끼운 칸", 0, 0)]), source_paragraph="0:7")
+SWAPPED_LOOK = TableLook({(0, 0): CellLook("바꿔 끼운 칸", None, None, None, None, None, 40.0, 10.0, "CENTER")})
+
+
+@pytest.fixture
+def swapped_extractor(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, bool, object]]:
+    calls: list[tuple[object, bool, object]] = []
+
+    def extract_with_layout(self, path, *, document=None):  # type: ignore[no-untyped-def]
+        calls.append((path, self.visible_tables, document))
+        logging.getLogger("docparse.extractors.hwp.extract").warning("바꿔 끼운 추출기의 경고")
+        return [SWAPPED_TABLE], Layout(tables={"0:7": SWAPPED_LOOK})
+
+    monkeypatch.setattr(HwpExtractor, "extract_with_layout", extract_with_layout)
+    return calls
+
+
+@pytest.mark.corpus
+def test_read_table_grid_returns_what_the_grid_extractor_gives(
+    swapped_extractor: list[tuple[object, bool, object]],
+) -> None:
+    grid = docparse.read_table_grid(D01)
+
+    assert grid == docparse.TableGrid((SWAPPED_TABLE,), {"0:7": SWAPPED_LOOK})
+    assert swapped_extractor == [(D01, False, None)]
+
+
+def test_read_table_grid_leaves_the_file_to_the_extractor(
+    swapped_extractor: list[tuple[object, bool, object]], caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="docparse.extractors.hwp.extract"):
+        grid = docparse.read_table_grid(Path("없는 표 문서.hwp"))
+
+    assert grid.elements == (SWAPPED_TABLE,) and grid.tables == {"0:7": SWAPPED_LOOK}
+    assert gap_warnings(caplog) == ["바꿔 끼운 추출기의 경고"]
+
+
+@pytest.mark.corpus
+def test_file_grid_extractor_gives_the_grid_elements_and_their_table_looks() -> None:
+    elements, layout = HwpExtractor(image_dir=None, strict=False, visible_tables=False).extract_with_layout(D01)
+
+    tables = [element.source_paragraph for element in elements if element.kind == ElementKind.TABLE]
+    assert isinstance(elements, list) and isinstance(layout, Layout)
+    assert tables and set(layout.tables) == set(tables) and layout.images == {}

@@ -88,8 +88,9 @@ class Layout:
 
 
 def cell_look_for(look: TableLook, row: int, col: int, text: str) -> CellLook | None:
-    """text를 어디에 쓰는지 몰라 쓰지 않는다(docs/compat/mapping.md)."""
-    return look.cells.get((row, col))
+    """서식의 칸 글이 text와 글자 그대로 같지 않으면 None을 돌려준다. 이 비교 규칙은 추론이다(docs/compat/mapping.md)."""
+    cell = look.cells.get((row, col))
+    return cell if cell is not None and cell.text == text else None
 
 
 def runs_for(runs, text) -> tuple[Run, ...] | None:  # type: ignore[no-untyped-def]  # 3차 대조가 밝힌 시그니처에 인자 형이 없다
