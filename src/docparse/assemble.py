@@ -36,6 +36,14 @@ class TableGrid:
     tables: dict[str, TableLook]
 
 
+@dataclass(frozen=True)
+class ReadFile:
+    """read_hwp_view가 한 번 읽은 파일. 파일 격자 추출기의 document 인자로 넘겨 파일을 다시 읽지 않게 한다."""
+
+    data: bytes
+    canonical: Canonical
+
+
 def engine_headings_from_env() -> bool:
     """0·1 밖의 값은 끔으로 읽는다. 설정 오타 하나로 모든 변환이 실패하지 않게 하고, agent-w가 parser_warnings로 세는 로거에 남긴다."""
     raw = os.environ.get(ENGINE_HEADINGS_ENV, "").strip()
@@ -116,17 +124,19 @@ def read_table_grid(path) -> TableGrid:  # type: ignore[no-untyped-def]  # 계�
     return TableGrid(tuple(elements), layout.tables)
 
 
-def read_file_grid(path: str | os.PathLike[str]) -> TableGrid:
-    """파일을 읽어 파일 격자 추출기(visible_tables=False)가 내는 TableGrid를 만든다. 표는 나누거나 풀지 않는다."""
-    data, canonical, _ = _read(path)
-    return _table_grid(data, canonical)
+def read_file_grid(path: str | os.PathLike[str], document: ReadFile | None = None) -> TableGrid:
+    """파일 격자 추출기(visible_tables=False)가 내는 TableGrid를 만든다. document가 있으면 파일을 읽지 않는다."""
+    if document is None:
+        data, canonical, _ = _read(path)
+        document = ReadFile(data, canonical)
+    return _table_grid(document.data, document.canonical)
 
 
 def _table_grid(data: bytes, canonical: Canonical) -> TableGrid:
     """표는 파일 격자 그대로다. tables의 열쇠는 표의 source_paragraph라서 hwp 밖 형식의 표는 서식을 넣지 못한다."""
     located = _hwp_source(data, canonical)
     elements = in_record_order(
-        okf_elements(canonical, located, engine_headings=engine_headings_from_env()),
+        okf_elements(canonical, located, engine_headings=engine_headings_from_env(), drop_decoration_lines=False),
         furniture_tables(canonical, located),
     )
     unkeyed = [e for e in elements if e.kind == ElementKind.TABLE and e.source_paragraph is None]
@@ -140,6 +150,9 @@ def _table_grid(data: bytes, canonical: Canonical) -> TableGrid:
 
 
 def read_hwp_view(path, image_dir) -> tuple[dict, TableGrid]:  # type: ignore[no-untyped-def,type-arg]  # 계약 모양 그대로다
-    """파일을 한 번 읽어 rea 서식 dict(build_rea_layout과 같음)와 read_table_grid 결과를 함께 돌려준다."""
+    """파일을 한 번 읽어 rea 서식 dict(build_rea_layout과 같음)와, 읽은 파일을 넘긴 파일 격자 추출기의 TableGrid를 돌려준다."""
+    # 추론: docparse도 이 메서드를 거치고 document 인자로 읽은 파일을 넘긴다(docs/compat/mapping.md)
     data, canonical, images = _read(path)
-    return rea_layout(data, canonical, images, Path(image_dir)), _table_grid(data, canonical)
+    extractor = HwpExtractor(image_dir=None, strict=False, visible_tables=False)
+    elements, layout = extractor.extract_with_layout(path, document=ReadFile(data, canonical))
+    return rea_layout(data, canonical, images, Path(image_dir)), TableGrid(tuple(elements), layout.tables)

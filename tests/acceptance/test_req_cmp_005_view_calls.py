@@ -170,7 +170,6 @@ def test_read_table_grid_tables_are_keyed_only_by_table_elements() -> None:
 EMPTY_FIELD_CALLS = {
     "docparse.extractor_for": (lambda folder: docparse.extractor_for(Path("보고서.hwp")), "strict"),
     "docparse.write_okf": (lambda folder: docparse.write_okf([CHUNK], folder), "tags"),
-    "docparse.render_rea.render_rea_page_html": (lambda folder: render_rea_page_html({"pages": []}), "data-band"),
 }
 CHUNK = Chunk(
     text="본문",
@@ -261,3 +260,43 @@ def test_file_grid_extractor_gives_the_grid_elements_and_their_table_looks() -> 
     tables = [element.source_paragraph for element in elements if element.kind == ElementKind.TABLE]
     assert isinstance(elements, list) and isinstance(layout, Layout)
     assert tables and set(layout.tables) == set(tables) and layout.images == {}
+
+
+@pytest.mark.corpus
+def test_read_hwp_view_takes_its_table_grid_from_the_grid_extractor_and_its_warning_is_counted(
+    swapped_extractor: list[tuple[object, bool, object]], caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="docparse.extractors.hwp.extract"):
+        view, grid = docparse.read_hwp_view(D01, tmp_path)
+
+    assert grid == docparse.TableGrid((SWAPPED_TABLE,), {"0:7": SWAPPED_LOOK})
+    assert gap_warnings(caplog) == ["바꿔 끼운 추출기의 경고"]
+    assert [(path, visible) for path, visible, _ in swapped_extractor] == [(D01, False)]
+    assert len(view["pages"]) == 1
+
+
+@pytest.mark.corpus
+def test_read_hwp_view_reads_the_file_once_and_hands_it_to_the_grid_extractor(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    parsed: list[str | None] = []
+    real_parse = docparse.assemble.parse
+
+    def counting_parse(data, name, **options):  # type: ignore[no-untyped-def]
+        parsed.append(name)
+        return real_parse(data, name, **options)
+
+    monkeypatch.setattr(docparse.assemble, "parse", counting_parse)
+
+    _, grid = docparse.read_hwp_view(D01, tmp_path)
+
+    assert parsed == [D01.name]
+    monkeypatch.setattr(docparse.assemble, "parse", real_parse)
+    assert grid == docparse.read_table_grid(D01)
+
+
+def test_grid_extractor_refuses_a_document_made_outside_the_compat_layer() -> None:
+    extractor = HwpExtractor(image_dir=None, strict=False, visible_tables=False)
+
+    with pytest.raises(CompatGapError):
+        extractor.extract_with_layout(Path("없는 표 문서.hwp"), document=object())

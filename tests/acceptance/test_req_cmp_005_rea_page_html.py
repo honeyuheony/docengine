@@ -4,6 +4,7 @@ agent-w는 쪽 HTML에서 `<div data-page="`를 세고, render_rea_page_html이 
 근거와 추론한 부분: docs/mission/viewpath9.md
 """
 
+import html
 import re
 from pathlib import Path
 
@@ -63,3 +64,76 @@ def test_older_compat_layout_still_renders_pages() -> None:
     pages = render_rea_page_html(stored_layout(docparse_version="0.3.0"))
 
     assert len(pages) == 2 and all('data-source-paragraph="0:0">본문</text>' in page for page in pages)
+
+
+BIZ_PLAN = corpus_root() / "oss" / "rhwp" / "biz_plan.hwp"
+LAYER_MARK = '<svg class="text-layer"'
+LAYER_LINE = re.compile(r'<text style="white-space:pre" class="ln" ([^>]*)>(.*?)</text>')
+
+
+def test_page_html_puts_the_stored_text_layer_right_after_the_page_svg() -> None:
+    layout = stored_layout()
+    layer = '<svg class="text-layer" viewBox="0 0 595 842"><text class="ln"><tspan x="72" y="100">지은 글</tspan></text></svg>'
+    layout["pages"][1] = {**layout["pages"][1], "text_layer": layer}
+
+    pages = render_rea_page_html(layout)
+
+    assert pages[1].endswith(layout["pages"][1]["svg"] + layer + "</div>")
+
+
+@pytest.mark.parametrize("stored", ["", '<div class="tl"><span data-eid="e1" data-off="0">본문</span></div>'])
+def test_an_older_layout_without_a_docparse_text_layer_draws_its_text_lines_fitted(stored: str) -> None:
+    layout = stored_layout()
+    layout["pages"] = [{**layout["pages"][0], "text_layer": stored}]
+    line = layout["pages"][0]["text_lines"][0]
+    top = line["baseline_pt"] - 0.85 * line["size_pt"]
+    bottom = line["baseline_pt"] + 0.15 * line["size_pt"]
+
+    page = render_rea_page_html(layout)[0]
+
+    assert page.count(LAYER_MARK) == 1 and 'class="tl"' not in page
+    assert (
+        '<text style="white-space:pre" class="ln fit" x="72" y="100" font-size="10" '
+        'textLength="20" lengthAdjust="spacingAndGlyphs" '
+        f'data-end="{line["x_pt"] + line["width_pt"]:g}" data-band="{top:g} {bottom - top:g}" '
+        'data-source-paragraph="0:0">본문</text>'
+    ) in page
+
+
+@pytest.mark.corpus
+def test_every_page_of_a_built_layout_has_one_text_layer_svg(tmp_path: Path) -> None:
+    layout = build_rea_layout(BIZ_PLAN, tmp_path)
+
+    pages = render_rea_page_html(layout, image_url=lambda name: name)
+
+    assert len(pages) == 6
+    assert [page.count(LAYER_MARK) for page in pages] == [1] * 6
+    assert "".join(pages).count(LAYER_MARK) == 6
+
+
+@pytest.mark.corpus
+def test_text_layer_lines_copy_the_text_lines_and_sit_on_the_drawn_glyphs(tmp_path: Path) -> None:
+    page = build_rea_layout(D01, tmp_path)["pages"][0]
+
+    found = LAYER_LINE.findall(page["text_layer"])
+
+    assert page["text_layer"].startswith(LAYER_MARK + ' style="') and len(found) == len(page["text_lines"]) > 0
+    for (attributes, body), line in zip(found, page["text_lines"], strict=True):
+        assert html.unescape(re.sub(r"<[^>]+>", "", body)) == line["text"]
+        assert re.match(r'data-source-paragraph="([^"]*)"', attributes)[1] == line["paragraph"]  # type: ignore[index]
+        xs = [float(x) for value in re.findall(r'<tspan x="([^"]*)"', body) for x in value.split()]
+        assert xs and all(line["x_pt"] - 0.01 <= x < line["x_pt"] + line["width_pt"] for x in xs)
+
+
+@pytest.mark.corpus
+def test_text_layer_band_spans_the_glyph_box_and_ends_at_the_line_end(tmp_path: Path) -> None:
+    page = build_rea_layout(D01, tmp_path)["pages"][0]
+    line = page["text_lines"][0]
+
+    attributes = LAYER_LINE.findall(page["text_layer"])[0][0]
+
+    end = float(re.search(r'data-end="([^"]*)"', attributes)[1])  # type: ignore[index]
+    top, height = map(float, re.search(r'data-band="([^"]*)"', attributes)[1].split())  # type: ignore[index]
+    assert end == pytest.approx(line["x_pt"] + line["width_pt"], abs=0.01)
+    assert top == pytest.approx(line["baseline_pt"] - 0.85 * line["size_pt"], abs=0.01)
+    assert height == pytest.approx(line["size_pt"], abs=0.01)

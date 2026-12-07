@@ -141,21 +141,21 @@ def test_plain_chunks_of_d11_have_no_br() -> None:
 
 @pytest.mark.corpus
 def test_markdown_chunks_keep_the_head_row_of_tables_whose_rows_pass_the_ceiling() -> None:
-    # 이 문서의 「현 행 | 개 정 안」 표 가운데에는 데이터 행마다 머리 행과 함께 상한을 넘는 표가 있다.
+    # 이 문서의 「현행 | 개정안」 표 가운데에는 데이터 행마다 머리 행과 함께 상한을 넘는 표가 있다.
     document = docparse.build_document(SAMPLES / "80168_regulatory_analysis.hwp")
     chunks = docparse.chunk_document(document)
     tables = [
         element.reading_order
         for element in document.elements
         if element.table is not None
-        and [cell.text for cell in element.table.cells if cell.start_row == 0] == ["현 행", "개 정 안"]
+        and [cell.text for cell in element.table.cells if cell.start_row == 0] == ["현행", "개정안"]
     ]
 
     missing = [
         order
         for order in tables
         if not any(
-            "| 현 행 | 개 정 안 |" in chunk.text
+            "| 현행 | 개정안 |" in chunk.text
             for chunk in chunks
             if chunk.reading_order_start <= order <= chunk.reading_order_end
         )

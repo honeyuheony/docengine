@@ -124,7 +124,7 @@ def test_short_symbol_lines_with_text_marks_stay() -> None:
     ]
 
 
-def test_cell_text_keeps_the_cell_line_rule_without_joining_syllables() -> None:
+def test_hwp5_cell_text_joins_single_syllables_spaced_apart() -> None:
     cell_paragraph = paragraph("t/c0/p0", "  건  명  ")
     line = Border("solid", 0.4, "#000000")
     boxed = CellInfo(0, 0, 1, 1, False, Borders(line, line, line, line))
@@ -132,7 +132,7 @@ def test_cell_text_keeps_the_cell_line_rule_without_joining_syllables() -> None:
     table = Element("t", Kind.TABLE, "t", Method.SOURCE_STRUCTURE, (), children=(cell,), table=TableInfo(1, 1))
     elements = okf_elements(hwp(table), HwpSource())
 
-    assert [cell.text for e in elements if e.table for cell in e.table.cells] == ["건 명"]
+    assert [cell.text for e in elements if e.table for cell in e.table.cells] == ["건명"]
 
 
 def test_code_block_keeps_its_indentation_and_space_runs() -> None:
@@ -254,3 +254,61 @@ def test_spaced_title_of_a_real_document_comes_out_joined() -> None:
     texts_out = [e.text for e in docparse.build_document(SPACED_TITLE).elements]
 
     assert ("목차" in texts_out, "목  차" in texts_out) == (True, False)
+
+
+def boxed_cell_texts(text: str, fmt: FormatCode) -> list[str]:
+    """선을 두른 칸 하나짜리 표에 문단 하나를 넣고, fmt 형식 정본으로 본 칸 글."""
+    line = Border("solid", 0.4, "#000000")
+    boxed = CellInfo(0, 0, 1, 1, False, Borders(line, line, line, line))
+    cell = Element(
+        "t/c0", Kind.TABLE_CELL, "t/c0", Method.SOURCE_STRUCTURE, (), children=(paragraph("t/c0/p0", text),), cell=boxed
+    )
+    table = Element("t", Kind.TABLE, "t", Method.SOURCE_STRUCTURE, (), children=(cell,), table=TableInfo(1, 1))
+    elements = okf_elements(hwp(table, fmt=fmt), HwpSource())
+    return [cell.text for e in elements if e.table for cell in e.table.cells]
+
+
+@pytest.mark.parametrize("fmt", [FormatCode.HWPX, FormatCode.DOCX])
+def test_cell_text_outside_hwp5_folds_spaces_but_keeps_syllables_apart(fmt: FormatCode) -> None:
+    assert boxed_cell_texts("  성    명 :  ", fmt) == ["성 명 :"]
+
+
+def test_hwp5_cell_keeps_words_spaced_apart_by_two_spaces_as_words() -> None:
+    assert boxed_cell_texts("접수  기관", FormatCode.HWP5) == ["접수 기관"]
+
+
+def grid_texts(*paragraphs: Element) -> list[str]:
+    """read_table_grid 경로처럼 장식 줄을 빼지 않고 낸 요소 글."""
+    elements = okf_elements(hwp(*paragraphs), HwpSource(), drop_decoration_lines=False)
+    return [e.text for e in elements if e.kind != ElementKind.TABLE]
+
+
+def test_table_grid_path_keeps_rule_lines_and_still_tidies_paragraphs() -> None:
+    rule = "*" * 102
+    assert grid_texts(paragraph("p0", " 참  가  안  내"), paragraph("p1", rule), paragraph("p2", "알림  글 ")) == [
+        "참가안내",
+        rule,
+        "알림 글",
+    ]
+
+
+def test_table_grid_path_keeps_rule_captions() -> None:
+    elements = okf_elements(
+        hwp(*captioned_table("  표  1. 사업비  ", "-" * 42)), HwpSource(), drop_decoration_lines=False
+    )
+
+    assert [e.text for e in elements if e.kind != ElementKind.TABLE] == ["표 1. 사업비", "-" * 42]
+
+
+@pytest.mark.corpus
+@pytest.mark.parametrize("reader", ["read_table_grid", "read_hwp_view"])
+def test_table_grid_of_a_real_document_keeps_the_rule_lines_between_captions(reader: str, tmp_path: Path) -> None:
+    rule = "-" * 42
+    grid = (
+        docparse.read_table_grid(RULED_CAPTIONS)
+        if reader == "read_table_grid"
+        else docparse.read_hwp_view(RULED_CAPTIONS, tmp_path)[1]
+    )
+    texts_out = [e.text for e in grid.elements]
+
+    assert (texts_out.count(rule), "표 8 한 줄로 입력" in texts_out) == (2, True)

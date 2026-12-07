@@ -559,6 +559,61 @@ def test_latin_small_o_lines_form_a_symbol_group_like_circles() -> None:
     ]
 
 
+@pytest.mark.parametrize("head", ["o", "ㅇ"])
+def test_single_circle_like_child_with_content_rises_under_a_raised_item(head: str) -> None:
+    # 특수 보고 양식처럼 올라간 「2.」 항목 아래 「o」 줄이 하나뿐이어도 「-」 줄을 거느리면 2단계 제목이다.
+    canonical = hwp(
+        paragraph("p0", "1. 한 줄 요약"),
+        body_text("p1"),
+        paragraph("p2", "2. 관련 사항"),
+        paragraph("p3", f"{head} 첫째 사항"),
+        paragraph("p4", "- 세부 내용"),
+    )
+
+    assert headings_of(canonical) == [("1. 한 줄 요약", 1), ("2. 관련 사항", 1), (f"{head} 첫째 사항", 2)]
+
+
+@pytest.mark.parametrize(
+    ("child", "after"),
+    [
+        pytest.param("o 문의처는 담당 부서다", "- 세부 내용", id="not-title-like"),
+        pytest.param("o 첫째 사항", None, id="without-content"),
+        pytest.param("○ 첫째 사항", "- 세부 내용", id="other-circle"),
+        pytest.param("- 첫째 사항", "· 세부 내용", id="dash"),
+        pytest.param("가. 첫째 사항", "- 세부 내용", id="hangul-number"),
+    ],
+)
+def test_single_child_stays_a_paragraph_under_a_raised_item(child: str, after: str | None) -> None:
+    lines = [paragraph("p0", "1. 한 줄 요약"), body_text("p1"), paragraph("p2", "2. 관련 사항"), paragraph("p3", child)]
+    if after is not None:
+        lines.append(paragraph("p4", after))
+    else:
+        lines.append(paragraph("p4", "3. 참고 사항"))
+        lines.append(body_text("p5"))
+    heads = [text for text, _ in headings_of(hwp(*lines))]
+
+    assert child not in heads
+    assert heads[:2] == ["1. 한 줄 요약", "2. 관련 사항"]
+
+
+def test_single_circle_like_item_right_under_a_style_heading_stays_a_paragraph() -> None:
+    canonical = hwp(paragraph("p0", "사업 개요", BODY), paragraph("p1", "o 추진 배경"), body_text("p2"))
+
+    assert headings_of(canonical, {"p0": "개요 1"}) == [("사업 개요", 1)]
+
+
+def test_single_circle_like_child_stays_a_paragraph_under_an_item_that_does_not_rise() -> None:
+    canonical = hwp(
+        paragraph("p0", "1. 신청서를 내면 담당자가 확인하여 결과를 알린다."),
+        body_text("p1"),
+        paragraph("p2", "2. 서류를 허위로 적으면 선정을 취소한다."),
+        paragraph("p3", "o 첫째 사항"),
+        paragraph("p4", "- 세부 내용"),
+    )
+
+    assert headings_of(canonical) == []
+
+
 def test_latin_small_o_without_a_space_after_it_is_not_a_symbol_head() -> None:
     canonical = hwp(
         paragraph("p0", "ok 사인을 받은 항목"),
@@ -584,6 +639,49 @@ def test_decimal_number_line_keeps_open_symbol_items_whose_outer_item_is_a_sente
     )
 
     assert headings_of(canonical) == []
+
+
+def test_title_like_decimal_line_closes_a_sentence_symbol_item_in_a_document_without_headings() -> None:
+    # 보도자료처럼 첫머리 요약 문장 줄(◇) 뒤에 절 번호 줄이 오면, 제목이 하나도 없는 문서에서는 절 번호 묶음이 1단계 제목이다.
+    canonical = hwp(
+        paragraph("p0", "◇ 시는 올해 지역 축제 안내 자료를 새로 펴냈다고 밝혔다."),
+        body_text("p1"),
+        paragraph("p2", "1. 봄 축제 일정"),
+        body_text("p3"),
+        paragraph("p4", "2. 가을 축제 일정"),
+        body_text("p5"),
+    )
+
+    assert headings_of(canonical) == [("1. 봄 축제 일정", 1), ("2. 가을 축제 일정", 1)]
+
+
+def test_sentence_decimal_line_keeps_a_sentence_symbol_item_open_in_a_document_without_headings() -> None:
+    canonical = hwp(
+        paragraph("p0", "◇ 시는 올해 지역 축제 안내 자료를 새로 펴냈다고 밝혔다."),
+        body_text("p1"),
+        paragraph("p2", "1. 신청서를 내면 담당자가 확인하여 결과를 알린다."),
+        body_text("p3"),
+        paragraph("p4", "2. 축제 일정"),
+        body_text("p5"),
+        paragraph("p6", "3. 참가 비용"),
+        body_text("p7"),
+    )
+
+    assert headings_of(canonical) == []
+
+
+def test_decimal_line_keeps_a_sentence_symbol_item_open_when_the_document_has_a_style_heading() -> None:
+    canonical = hwp(
+        paragraph("p0", "축제 안내", BODY),
+        paragraph("p1", "◇ 시는 올해 지역 축제 안내 자료를 새로 펴냈다고 밝혔다."),
+        body_text("p2"),
+        paragraph("p3", "1. 봄 축제 일정"),
+        body_text("p4"),
+        paragraph("p5", "2. 가을 축제 일정"),
+        body_text("p6"),
+    )
+
+    assert headings_of(canonical, {"p0": "개요 1"}) == [("축제 안내", 1)]
 
 
 def test_symbol_line_without_text_is_not_a_group_item() -> None:
@@ -1114,3 +1212,90 @@ def test_d10_flattened_numbered_list_paragraph_is_content_and_its_group_rises() 
 
     assert block.kind == ElementKind.PARAGRAPH
     assert (report.kind, report.level) == (ElementKind.HEADING, 2)
+
+
+def bullet(element_id: str, text: str) -> Element:
+    """엔진이 글 앞머리 「-」를 글머리표로 읽은 문단(typed_list_marker와 같은 값)."""
+    return paragraph(element_id, text, list_item=ListItemInfo("-", 0, MarkerType.BULLET))
+
+
+def report_form(fmt: FormatCode = FormatCode.HWP5) -> Canonical:
+    """번호 절 아래 「o」 묶음과 그 아래 「-」 줄, 마지막 절의 「o」 줄 하나가 있는 보고서 꼴(지은 글)."""
+    return hwp(
+        paragraph("p0", "1. 사업 개요"),
+        paragraph("p1", "※ 배경 설명"),
+        paragraph("p2", "2. 추진 내용"),
+        paragraph("p3", "  o 첫째 과제"),
+        bullet("p4", "    - 세부 일정"),
+        paragraph("p5", "  o 둘째 과제"),
+        bullet("p6", "    - 세부 예산"),
+        paragraph("p7", "3. 맺음말"),
+        paragraph("p8", "  o 마지막 항목"),
+        fmt=fmt,
+    )
+
+
+def test_raised_list_headings_keep_their_marker_text() -> None:
+    elements = okf_elements(report_form(), HwpSource())
+
+    assert [(e.text, e.level, e.list_marker, e.list_level) for e in elements if e.kind == ElementKind.HEADING] == [
+        ("1. 사업 개요", 1, "1.", None),
+        ("2. 추진 내용", 1, "2.", None),
+        ("o 첫째 과제", 2, "o", None),
+        ("o 둘째 과제", 2, "o", None),
+        ("3. 맺음말", 1, "3.", None),
+    ]
+
+
+def test_hwp5_paragraph_led_by_latin_o_carries_marker_o_at_level_one() -> None:
+    last = okf_elements(report_form(), HwpSource())[-1]
+
+    assert (last.kind, last.text, last.list_marker, last.list_level) == (
+        ElementKind.PARAGRAPH,
+        "o 마지막 항목",
+        "o",
+        1,
+    )
+
+
+def test_paragraph_led_by_latin_o_outside_hwp5_has_no_marker() -> None:
+    # hwp5 밖 형식은 글을 다듬지 않으므로 줄 앞 빈칸 없이 「o」로 시작하는 줄을 넣는다.
+    elements = okf_elements(hwp(paragraph("p0", "o 마지막 항목"), fmt=FormatCode.HWPX), HwpSource())
+
+    assert [(e.text, e.list_marker, e.list_level) for e in elements] == [("o 마지막 항목", None, None)]
+
+
+@pytest.mark.parametrize("source", [HeadingSource.OUTLINE_LEVEL, HeadingSource.PARAGRAPH_STYLE])
+def test_outline_or_style_engine_heading_led_by_latin_o_gets_no_marker_as_a_paragraph(source: HeadingSource) -> None:
+    canonical = hwp(
+        paragraph("h0", "사업 개요", BODY),
+        body_text("p0"),
+        paragraph("p1", "o 추진 배경", 14.0, True, kind=Kind.HEADING, heading=HeadingInfo(1, source)),
+        body_text("p2"),
+    )
+    elements = okf_elements(canonical, HwpSource(styles={"h0": "개요 1"}))
+
+    assert [(e.kind, e.list_marker) for e in elements if e.text.endswith("추진 배경")] == [
+        (ElementKind.PARAGRAPH, None)
+    ]
+
+
+#: 번호·원 번호·「o」·「-」 개조식 묶음이 제목으로 올라가고, 묶이지 않은 「o」 줄도 있는 공개 규제영향분석서.
+REGULATORY_ANALYSIS = CORPUS / "oss/rhwp/issue6111__56345_regulatory_impact_analysis.hwp"
+
+
+@pytest.mark.corpus
+def test_real_report_keeps_marker_text_on_raised_headings_and_latin_o_paragraphs() -> None:
+    elements = docparse.build_document(REGULATORY_ANALYSIS).elements
+    headings = [(e.text, e.list_marker) for e in elements if e.kind == ElementKind.HEADING]
+    o_lines = [(e.text, e.list_marker, e.list_level) for e in elements if e.text in {"o 해외사례", "o 타법사례"}]
+
+    assert headings[:6] == [
+        ("1. 추진배경 및 정부개입 필요성", "1."),
+        ("2. 규제 대안 검토 및 선택", "2."),
+        ("① 대안의 비교", "①"),
+        ("o 규제대안의 내용", "o"),
+        ("o 규제대안의 비교", "o"),
+        ("② 이해관계자 의견수렴", "②"),
+    ]
+    assert o_lines == [("o 해외사례", "o", 1), ("o 타법사례", "o", 1)] * 2

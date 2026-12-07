@@ -26,16 +26,16 @@ class HwpExtractor(Extractor):
         )
 
     def extract_with_layout(self, path, *, document=None) -> tuple[list[Element], Layout]:  # type: ignore[no-untyped-def]
-        """visible_tables=False이고 document가 없을 때만 read_table_grid와 같은 파일 격자를 낸다(docs/compat/mapping.md)."""
-        if self.visible_tables or document is not None:
+        """visible_tables=False일 때 파일 격자를 낸다. document는 read_hwp_view가 읽은 파일만 받는다(docs/compat/mapping.md)."""
+        from docparse.assemble import ReadFile, read_file_grid  # assemble이 이 모듈을 가져오므로 부를 때 가져온다
+
+        if self.visible_tables or not (document is None or isinstance(document, ReadFile)):
             raise logged_gap(
                 "docparse.extractors.hwp.extract.HwpExtractor.extract_with_layout",
-                "visible_tables=True의 요소와 Layout, document 인자의 형",
+                "visible_tables=True의 요소와 Layout, 호환 계층 밖에서 만든 document 인자의 형",
                 _NEEDED,
             )
-        from docparse.assemble import read_file_grid  # assemble이 이 모듈을 가져오므로 부를 때 가져온다
-
-        grid = read_file_grid(path)
+        grid = read_file_grid(path, document)
         return list(grid.elements), Layout(tables=grid.tables)
 
     def header_footer(self, path) -> dict[str, str]:  # type: ignore[no-untyped-def]

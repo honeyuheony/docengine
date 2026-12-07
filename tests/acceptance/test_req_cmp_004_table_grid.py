@@ -87,7 +87,7 @@ def test_cell_lines_fold_space_runs_and_drop_edge_spaces() -> None:
     assert request == (
         "「산업표준화법」 제5조제4항 및 같은 법 시행규칙 제2조제3항에 따라 협력기관으로 지정받기 위하여 위와 같이 신청합니다.\n"
         "\n"
-        "년 월 일\n"
+        "년월일\n"
         "\n"
         "신 청 인 (서명 또는 인)\n"
         "\n"

@@ -37,6 +37,8 @@ _CELL_SPACE_RUN = re.compile("[ \u00a0\u3000]+")
 _SPACED_SYLLABLES = re.compile("(?<!\\w)(?<!\\w )[가-힣](?:[ \u00a0\u3000]{2,}[가-힣])+(?!\\w)(?! \\w)")
 #: 장식 줄로 보아 내지 않는 문단: 가로줄 글자만 세 개 이상 되풀이한 글. 「*」 102개는 측정함, 다른 글자와 길이 문턱은 추론(mapping.md).
 _DECORATION_LINE = re.compile("[*\\-=_–—─━┄┅┈┉╌╍═]{3,}")
+#: 글머리표로 쓴 라틴 소문자 「o」 뒤에 공백이 오는 문단 머리.
+_LATIN_O_BULLET = re.compile("o\\s")
 #: 개요 수준·스타일 이름이 아니라 글자 크기·굵기·번호 표지로 엔진이 고른 제목 출처.
 _LOOK_SOURCES = frozenset({HeadingSource.FONT_EMPHASIS, HeadingSource.NUMBER_MARKER})
 _MISSING_IMAGE = "docengine 정본 쪽 모델에 이 그림의 바이트가 없습니다"
@@ -172,6 +174,7 @@ class _Flattener:
         pictures: Mapping[str, Path | None] | None,
         visible_tables: bool = False,
         engine_headings: bool = False,
+        drop_decoration_lines: bool = True,
     ) -> None:
         self.source = source
         self.pictures = pictures
@@ -181,6 +184,8 @@ class _Flattener:
         self.engine_headings = engine_headings
         #: 문단 글 다듬기와 장식 줄 빼기는 근거인 회사 양식이 hwp5라서 hwp5에만 쓴다(hwpx는 회사 확인 목록, mapping.md).
         self.tidy_paragraphs = canonical.metadata.format is FormatCode.HWP5
+        #: 거짓이면 다듬은 hwp5 장식 줄도 요소로 낸다. docparse read_table_grid는 표 앞뒤 문맥에 장식 줄을 남긴다(회사 표 포착 문맥, 측정함).
+        self.drop_decoration_lines = drop_decoration_lines
         #: id(OKF 문단) → (그 문단, 엔진 제목 단계). 정리 단계 뒤에도 같은 객체로 남은 문단만 바꾼다.
         self.engine_heading_paragraphs: dict[int, tuple[Element, int]] = {}
         self.elements: list[Element] = []
@@ -390,6 +395,9 @@ class _Flattener:
             return None
         return element.heading.level if element.heading is not None else 1
 
+    def is_dropped_decoration(self, text: str) -> bool:
+        return self.drop_decoration_lines and _is_decoration(text)
+
     def add_text_element(self, element: CanonicalElement, *, numbered: bool = True, in_cell: bool = False) -> None:
         """종류를 먼저 정해야 각주 자리가 맞는다. 제목이면 각주를 walk 끝의 emit_notes_of가 뒤 문단으로 내고, 문단이면 글 안에 넣는다."""
         level = self.heading_level(element)
@@ -398,17 +406,21 @@ class _Flattener:
         if level is not None:
             # 제목 글에는 참조 표지만 넣는다(d01 실측 「※ 연금 재정 전망1)」).
             text = self.composed(element, tidy=tidy)
-            if text.strip() and not (tidy and _is_decoration(text)):
+            if text.strip() and not (tidy and self.is_dropped_decoration(text)):
                 self.emit(element, ElementKind.HEADING, numbered=numbered, text=text, level=level)
             return
         text = self.with_notes(element, in_cell=in_cell, tidy=tidy)
-        if not text.strip() or (tidy and _is_decoration(text)):
+        if not text.strip() or (tidy and self.is_dropped_decoration(text)):
             return
-        # 정본 제목이 호환 계층에서 문단이 되면 목록 표지를 붙이지 않는다(OKF 제목에는 표지가 없다).
+        # 개요·스타일로 정한 정본 제목이 호환 계층에서 문단이 되면 목록 표지를 붙이지 않는다.
         # 겉모양으로 고른 엔진 제목은 엔진 규칙이 바뀔 때마다 오가므로 끔 출력이 그 판정에 기대지 않게 표지를 남긴다.
-        item = element.list_item if element.kind is not Kind.HEADING or _look_heading(element) else None
+        markable = element.kind is not Kind.HEADING or _look_heading(element)
+        item = element.list_item if markable else None
         marker = item.marker if item is not None else None
         depth = item.depth + 1 if item is not None else None
+        if markable and item is None and self.tidy_paragraphs and _LATIN_O_BULLET.match(text):
+            # 엔진은 라틴 소문자 「o」를 글머리표로 보지 않지만 docparse는 hwp5 문단의 「o 」 머리를 1단계 표지로 낸다(회사 양식, 측정함).
+            marker, depth = "o", 1
         paragraph = self.emit(
             element, ElementKind.PARAGRAPH, numbered=numbered, text=text, list_marker=marker, list_level=depth
         )
@@ -444,7 +456,10 @@ class _Flattener:
                     yield _formula_text(part)
             elif part.kind in _CELL_TEXT_KINDS:
                 # 공백뿐인 문단(탭만 있는 문단 포함)은 다듬기 전처럼 빈 줄이다. docparse가 탭을 남기는지는 확인하지 못했다.
-                text = self.with_notes(part, in_cell=True)
+                # hwp5 칸 문단도 정본 글 조각의 낱자 띄운 말을 붙인다(회사 양식 표 격자의 항목 이름 칸, 측정함).
+                text = self.with_notes(
+                    part, in_cell=True, tidy=self.tidy_paragraphs and part.kind is not Kind.CODE_BLOCK
+                )
                 yield "\n".join(_clean_cell_line(line) for line in text.split("\n")) if text.strip() else ""
             yield from self.cell_lines(part)
 
@@ -457,7 +472,7 @@ class _Flattener:
         """표 캡션은 표 caption 칸이 아니라 표 앞 문단이다(2차 대조: docparse는 캡션이 있는 표가 0개)."""
         for caption in self.captions.get(table.id, ()):
             text = self.with_notes(caption, tidy=self.tidy_paragraphs)
-            if text.strip() and not (self.tidy_paragraphs and _is_decoration(text)):
+            if text.strip() and not (self.tidy_paragraphs and self.is_dropped_decoration(text)):
                 self.emit(caption, ElementKind.PARAGRAPH, text=text)
         if self.visible_tables:
             self.add_visible_table(table)
@@ -692,9 +707,10 @@ def okf_elements(
     *,
     visible_tables: bool = False,
     engine_headings: bool = False,
+    drop_decoration_lines: bool = True,
 ) -> list[Element]:
     """pictures를 주면 그림 요소에 image_path나 image_error를 채운다. visible_tables는 docparse HwpExtractor의 같은 이름 필드다."""
-    return _Flattener(canonical, source, pictures, visible_tables, engine_headings).run(
+    return _Flattener(canonical, source, pictures, visible_tables, engine_headings, drop_decoration_lines).run(
         canonical.document.body, canonical.document.furniture
     )
 

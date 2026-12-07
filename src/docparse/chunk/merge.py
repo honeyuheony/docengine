@@ -31,6 +31,7 @@ from docengine.model import (
 )
 from docengine.model.grid import GridBudget, grid_slots
 from docparse._gap import logged_gap
+from docparse._headings import title_like_list_line
 from docparse.chunk.model import Chunk
 from docparse.document import Element, ElementKind, OkfDocument
 from docparse.extractors.select import translate_parse_error
@@ -210,6 +211,18 @@ class _Record:
 _Section = list[_Record]
 
 
+def _subsection_numbers(numbers: list[int], elements: list[Element]) -> list[list[int]]:
+    """상한을 넘는 절을 제목처럼 읽히는 「1.」·「가.」 번호 문단마다 나눈다. 추론: 6차 대조 입찰 공고의 상한을 넘는 세 절에서 docparse 청크 경계 9곳과 맞는다."""
+    subsections: list[list[int]] = [[]]
+    for number in numbers:
+        element = elements[number]
+        starts = element.kind == ElementKind.PARAGRAPH and title_like_list_line(element.text)
+        if starts and subsections[-1]:
+            subsections.append([])
+        subsections[-1].append(number)
+    return subsections
+
+
 def _section_numbers(elements: list[Element]) -> list[list[int]]:
     """제목마다 절을 새로 연다. 양식 머리말로 표시한 요소(in_metadata)는 어느 절에도 넣지 않는다."""
     sections: list[list[int]] = [[]]
@@ -289,7 +302,7 @@ def _chunk_path(members: list[Element]) -> tuple[str, ...]:
 
 
 def chunk_document(document: OkfDocument, *, ceiling: int = 1200, text_style: str = "markdown") -> list[Chunk]:
-    """절(제목)마다 청크를 끊고, 하한보다 짧은 절만 이웃 절에 붙이며, 상한보다 긴 절은 docengine 규칙으로 안에서 나눈다."""
+    """절(제목)마다 청크를 끊고 하한보다 짧은 절만 이웃 절에 붙인다. 상한보다 긴 절은 하위 절로 나눈 뒤 docengine 규칙으로 안에서 나눈다."""
     if text_style not in _TEXT_STYLES:
         raise logged_gap(
             f"docparse.chunk_document(text_style={text_style!r})",
@@ -314,7 +327,15 @@ def _uncut_chunks(document: OkfDocument, ceiling: int, text_style: str) -> list[
 
     # 머리말로 표시한 제목은 청크에 들지 않으므로 `#` 수를 정하는 단계에서도 뺀다.
     markers = _level_markers([part for part, element in zip(parts, elements, strict=True) if not element.in_metadata])
-    sections = [[_records(numbers, parts, markers, ceiling)] for numbers in _section_numbers(elements)]
+    sections: list[list[_Section]] = []
+    for numbers in _section_numbers(elements):
+        records = _records(numbers, parts, markers, ceiling)
+        subsections = _subsection_numbers(numbers, elements) if size(_joined(records)) > ceiling else [numbers]
+        if len(subsections) == 1:
+            sections.append([records])
+            continue
+        # 하위 절은 절처럼 하한으로만 서로 붙고, 짧은 끝 하위 절은 다음 절이 아니라 같은 절의 앞 하위 절에 붙는다(추론).
+        sections.extend(_settle_short_sections([[_records(sub, parts, markers, ceiling)] for sub in subsections], size))
     uncut = []
     for group in _settle_short_sections(sections, size):
         for pack in _packs(group, ceiling, size):

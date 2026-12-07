@@ -52,6 +52,9 @@ _DECIMAL = "decimal"
 _LONE_ROOT_MARKERS = frozenset({_DECIMAL, "□", "■"})
 #: 단독 항목으로는 올리지 않는 끝(물음표, 쉼표, 시험지 배점 「[3점]」). 시험 문항과 이어지는 문장 줄이고, 7건 docparse 제목에도 없다.
 _LONE_ROOT_UNLIKE_END = re.compile(r"(?:[?？,，]|\[\d+점\])$")
+#: 올라간 항목 아래에서 하나뿐이어도 올리는 자식 머리. 추론: 6차 대조의 특수 보고 양식에서 「2.」 아래 하나뿐인 「o」 줄(「-」 줄을 거느림)과
+#: d02의 □ 아래 하나뿐인 「ㅇ」 줄이 docparse 2단계 제목이다. 모든 단독 자식을 올리면 13건 오차가 49에서 59로 는다(d11 311 → 323).
+_LONE_CHILD_MARKERS = frozenset("oㅇ")
 #: 번호 체계마다의 첫 번호. 같은 표지가 이 번호로 다시 시작하면 앞 항목들의 형제가 아니라 새 묶음이다(추론).
 _FIRST_NUMBERS = frozenset({"1", "가", "①", "㉮", "㉠", "㈎", "I", "a", "A"})
 
@@ -200,7 +203,14 @@ def _with_headings(
             continue
         body, notes = bodies[index]
         raised.append(
-            replace(element, kind=ElementKind.HEADING, text=body, level=level, list_marker=None, list_level=None)
+            replace(
+                element,
+                kind=ElementKind.HEADING,
+                text=body,
+                level=level,
+                list_marker=_marker_text(body),
+                list_level=None,
+            )
         )
         raised.extend(
             Element(ElementKind.PARAGRAPH, 0, text=note, page=element.page, source_paragraph=element.source_paragraph)
@@ -278,7 +288,7 @@ def _list_levels(elements: Sequence[Element], bodies: Sequence[str], lone_roots:
             if stack:
                 stack[-1].has_content = True
             continue
-        del stack[_closed_from(stack, marker) :]
+        del stack[_closed_from(stack, marker, text, sentence_symbols_close=lone_roots) :]
         same = next((at for at in range(len(stack) - 1, -1, -1) if stack[at].marker == marker), None)
         sibling = stack[same] if same is not None else None
         if same is not None:
@@ -322,18 +332,25 @@ def _first_number(text: str) -> bool:
     return core in _FIRST_NUMBERS
 
 
-def _closed_from(stack: Sequence[_Item], marker: str) -> int:
-    """marker 줄이 닫는 쌓인 항목의 시작 위치(닫지 않으면 len(stack)).
+def _closed_from(stack: Sequence[_Item], marker: str, text: str, sentence_symbols_close: bool = False) -> int:
+    """marker 줄(글 text)이 닫는 쌓인 항목의 시작 위치(닫지 않으면 len(stack)).
 
     기호 줄은 위에서부터 같거나 더 안쪽 차례의 다른 기호 항목을 닫는다. 「1.」 꼴 번호 줄은 위에 이어 쌓인 기호 항목을 모두 닫되, 그 가운데
     맨 바깥 항목이 제목처럼 읽힐 때만 닫는다. 추론: d02의 「1.」 절 줄 아래 □는 docparse 2단계이고 그 앞 절의 □는 1단계다. 문장인 안내
     기호 줄(시험지 첫머리의 「◦ … 쓰십시오.」)은 닫지 않아, 그 뒤 문항 줄이 맨 바깥 묶음으로 올라가지 않는다(H1 표본 판정).
+    sentence_symbols_close(제목이 하나도 없는 문서의 두 번째 판)면 번호 줄 자신이 제목처럼 읽히고 ?·,·[N점]으로 끝나지 않을 때 문장 기호
+    항목도 닫는다. 추론: 6차 대조 d14의 docparse 1단계 「1.」~「3.」 줄이 호환 끔에서 문단이었고, H1 보도자료 9건에서 첫머리 요약 문장
+    줄(◇·◈ 등) 아래에 절 번호 묶음이 갇혀 있었다.
     """
     start = len(stack)
     if marker == _DECIMAL:
         while start and stack[start - 1].marker in _SYMBOL_RANKS:
             start -= 1
-        return start if start < len(stack) and _title_like(stack[start].text) else len(stack)
+        if start < len(stack) and (
+            _title_like(stack[start].text) or (sentence_symbols_close and _lone_title_like(text))
+        ):
+            return start
+        return len(stack)
     while start and _closes(marker, stack[start - 1].marker):
         start -= 1
     return start
@@ -351,15 +368,24 @@ def _promoted(group: Sequence[_Item], lone_root: bool = False) -> bool:
     """형제가 둘 이상이고(추론: 항목 하나는 형제 묶음이 아니다), 과반이 제목처럼 읽히며 과반이 딸린 내용을 가진다.
 
     lone_root면 「1.」·□·■ 머리의 항목 하나뿐인 묶음도 본다(제목이 하나도 없는 문서의 맨 바깥 묶음, raise_list_headings).
+    올라간 항목 아래(깊이 2 이상)의 「o」·「ㅇ」 머리 단독 항목도 본다. 이 함수는 부모가 올라간 묶음에만 불린다.
     """
     titled = sum(1 for item in group if _title_like(item.text))
     owning = sum(1 for item in group if item.has_content)
-    siblings = len(group) >= 2 or (lone_root and _lone_root_like(group[0]))
+    siblings = len(group) >= 2 or (lone_root and _lone_root_like(group[0])) or _lone_child_like(group[0])
     return siblings and titled * 2 > len(group) and owning * 2 > len(group)
 
 
 def _lone_root_like(item: _Item) -> bool:
     return item.marker in _LONE_ROOT_MARKERS and not _LONE_ROOT_UNLIKE_END.search(item.text.strip())
+
+
+def _lone_child_like(item: _Item) -> bool:
+    return item.depth >= 2 and item.marker in _LONE_CHILD_MARKERS
+
+
+def _lone_title_like(text: str) -> bool:
+    return _title_like(text) and not _LONE_ROOT_UNLIKE_END.search(text.strip())
 
 
 def _title_like(text: str) -> bool:
@@ -370,6 +396,18 @@ def _title_like(text: str) -> bool:
 def _sibling_marker(text: str) -> str | None:
     """켬 출력에서 엔진 제목의 형제를 찾는 표지. 로마 숫자 장 번호(Ⅰ.)는 묶음 승격의 표지가 아니지만 엔진 제목끼리는 형제로 본다."""
     return _ROMAN_HEAD if _ROMAN_NUMBER.match(text) else _list_marker(text)
+
+
+def _marker_text(text: str) -> str | None:
+    """줄 머리의 번호·기호 표지 글자(「1.」「가.」「o」). docparse는 올린 개조식 제목에도 표지를 남긴다(회사 양식 제목 18개, 측정함)."""
+    stripped = text.strip()
+    if (number := typed_number(stripped)) is not None:
+        return number.marker
+    if stripped[:1] in _SYMBOL_HEADS and len(stripped) > 1:
+        return stripped[0]
+    if stripped[:1] in _SPACED_SYMBOL_HEADS and stripped[1:2].isspace():
+        return stripped[0]
+    return None
 
 
 def _list_marker(text: str) -> str | None:
@@ -390,3 +428,15 @@ def _list_marker(text: str) -> str | None:
     if number.scheme == "decimal_dotted":
         return f"{number.scheme}:{number.marker.rstrip('.').count('.')}"
     return number.scheme
+
+
+#: 청크 하위 절 머리로 보는 번호 체계. 6차 대조 입찰 공고의 머리가 모두 「1.」·「가.」였고, 기호·원 숫자·괄호 번호는 근거가 없어 넣지 않는다.
+_SUBSECTION_SCHEMES = frozenset({_DECIMAL, "hangul"})
+
+
+def title_like_list_line(text: str) -> bool:
+    """제목처럼 읽히는 「1.」·「가.」 번호 한 줄(「1. 문의처」, 「라. 유의사항」)이다. 목차 줄과 탭으로 칸을 벌린 줄은 아니다."""
+    stripped = text.strip()
+    if "\n" in stripped or "\t" in stripped or _TOC_TAIL.search(stripped):
+        return False
+    return _list_marker(stripped) in _SUBSECTION_SCHEMES and _title_like(stripped)
