@@ -193,7 +193,7 @@ def _layer_line(line: _Line, texts: Mapping[str, str], placed: Mapping[str, Mapp
     """글자마다 그린 자리에 tspan x·y를 둔다. 회전 글자가 든 줄은 rea-hwp처럼 줄 폭에 맞춘 줄(ln fit)로 덮는다."""
     fit = any(run.rotation for run in line.runs)
     attrs = (
-        f'style="white-space:pre" class="ln{" fit" if fit else ""}" data-source-paragraph={quoteattr(line.paragraph)}'
+        f'class="ln{" fit" if fit else ""}" data-source-paragraph={quoteattr(line.paragraph)} style="white-space:pre"'
     )
     band = _band(line.x, line.right, ((run.baseline_y, run.size) for run in line.runs))
     if fit:

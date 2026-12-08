@@ -32,10 +32,9 @@ def missing_viewer_npm() -> str | None:
 
 
 def missing_browser() -> str | None:
-    # bench 묶음(playwright·pymupdf)을 import하므로 browser 표시가 있는 시험에서만 부른다.
-    from docengine.bench.browser import DEFAULT_CHROMIUM
+    from docengine.bench.chromium import chromium_executable
 
-    executable = Path(os.environ.get("DOCENGINE_CHROMIUM") or DEFAULT_CHROMIUM)
+    executable = chromium_executable()
     if executable.is_file():
         return None
     return f"chromium 실행 파일 {executable}이 없다. DOCENGINE_CHROMIUM에 경로를 주거나 playwright install chromium을 실행한다"

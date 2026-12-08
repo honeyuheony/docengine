@@ -1,0 +1,354 @@
+"""인터넷 없는 리눅스 x86_64·CPython 3.12 기계에 docengine을 설치할 묶음(wheel·해시 목록·설치 안내)을 만든다.
+
+버전과 해시는 uv.lock을 따른다. 종료 코드: 0 성공, 1 받기·빌드·대조 실패, 2 잘못된 입력.
+"""
+
+import argparse
+import hashlib
+import io
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import tomllib
+import urllib.request
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from packaging.markers import Marker
+from packaging.tags import Tag, compatible_tags, cpython_tags
+from packaging.utils import canonicalize_name, parse_wheel_filename
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DIGEST_SCRIPT = REPO_ROOT / "tools" / "compat_digest.py"
+PROJECT_NAME = "docengine"
+TARGET_PYTHON = (3, 12)
+#: 호환 계층(docparse)이 hwp를 읽는 데 필요한 extras. 늘 넣는다.
+REQUIRED_EXTRAS = ("hwp",)
+#: 배포물에 넣지 않는 extras와 그 이유
+REFUSED_EXTRAS = {"bench": "점수판 전용(pymupdf AGPL·playwright)이라 배포물에 넣지 않는다(REQ-NFR-045)"}
+#: manylinux_2_28은 RHEL 8·Debian 10 이후의 glibc다. image extras의 onnxruntime이 이보다 낮은 wheel을 내지 않는다(uv.lock 1.31.1)
+DEFAULT_GLIBC = "2.28"
+#: PEP 600 이전 이름은 같은 glibc의 새 이름과 같은 플랫폼이다
+LEGACY_MANYLINUX = {17: "manylinux2014", 12: "manylinux2010", 5: "manylinux1"}
+HASH_LIST_NAME = "SHA256SUMS"
+#: 검증 안 됨: 응답이 멈췄을 때 끝내려는 값이다. 느린 망에서 잰 적은 없다
+DOWNLOAD_TIMEOUT_SECONDS = 120
+
+EXIT_OK = 0
+EXIT_FAILED = 1
+EXIT_BAD_INPUT = 2
+
+
+class BadInput(Exception):
+    """종료 코드 2로 끝나는 잘못된 입력."""
+
+
+class BundleFailed(Exception):
+    """종료 코드 1로 끝나는 받기·빌드·대조 실패."""
+
+
+@dataclass(frozen=True)
+class BundledWheel:
+    name: str
+    version: str
+    path: Path
+    sha256: str
+    #: "uv.lock" 또는 빌드한 원본("git <커밋>")
+    origin: str
+
+
+def optional_extras(pyproject: Path) -> tuple[str, ...]:
+    declared = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["optional-dependencies"]
+    return tuple(name for name in declared if name not in REQUIRED_EXTRAS and name not in REFUSED_EXTRAS)
+
+
+def chosen_extras(requested: Iterable[str], available: Sequence[str]) -> tuple[str, ...]:
+    extras = list(REQUIRED_EXTRAS)
+    for name in requested:
+        if name in REFUSED_EXTRAS:
+            raise BadInput(f"extras {name}은 넣을 수 없다: {REFUSED_EXTRAS[name]}")
+        if name not in available and name not in REQUIRED_EXTRAS:
+            raise BadInput(f"모르는 extras {name}이다. 고를 수 있는 것: {', '.join(available)}")
+        if name not in extras:
+            extras.append(name)
+    return tuple(extras)
+
+
+def glibc_minor(text: str) -> int:
+    match = re.fullmatch(r"2\.(\d+)", text)
+    if match is None or int(match.group(1)) < 5:
+        raise BadInput(f"--glibc는 2.5 이상의 '2.<숫자>' 꼴이어야 한다: {text!r}")
+    return int(match.group(1))
+
+
+def target_platforms(max_glibc_minor: int) -> list[str]:
+    platforms = []
+    for minor in range(max_glibc_minor, 4, -1):
+        platforms.append(f"manylinux_2_{minor}_x86_64")
+        if minor in LEGACY_MANYLINUX:
+            platforms.append(f"{LEGACY_MANYLINUX[minor]}_x86_64")
+    return platforms
+
+
+def target_tags(max_glibc_minor: int) -> list[Tag]:
+    """앞일수록 먼저 고른다. 버전이 높은 CPython 태그가 먼저이고, 같은 태그 안에서는 glibc가 높은 쪽이 먼저다."""
+    platforms = target_platforms(max_glibc_minor)
+    interpreter = f"cp{TARGET_PYTHON[0]}{TARGET_PYTHON[1]}"
+    return [
+        *cpython_tags(TARGET_PYTHON, abis=[interpreter], platforms=platforms),
+        *compatible_tags(TARGET_PYTHON, interpreter, platforms),
+    ]
+
+
+def target_environment() -> dict[str, str]:
+    # 패치 버전은 모르므로 3.12.0으로 둔다. python_full_version으로 패치 버전을 가르는 표식은 가장 낮은 버전으로 판정한다.
+    version = f"{TARGET_PYTHON[0]}.{TARGET_PYTHON[1]}"
+    return {
+        "implementation_name": "cpython",
+        "implementation_version": f"{version}.0",
+        "os_name": "posix",
+        "platform_machine": "x86_64",
+        "platform_python_implementation": "CPython",
+        "platform_release": "",
+        "platform_system": "Linux",
+        "platform_version": "",
+        "python_full_version": f"{version}.0",
+        "python_version": version,
+        "sys_platform": "linux",
+    }
+
+
+def export_lock(extras: Sequence[str]) -> list[dict[str, Any]]:
+    """uv.lock이 pyproject.toml과 어긋나면 uv가 거절한다(--locked)."""
+    command = ["uv", "export", "--locked", "--no-dev", "--no-emit-project", "--format", "pylock.toml"]
+    for name in extras:
+        command += ["--extra", name]
+    completed = subprocess.run(command, cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+    if completed.returncode != 0:
+        raise BundleFailed(f"uv export가 종료 코드 {completed.returncode}로 끝났다: {completed.stderr.strip()}")
+    packages: list[dict[str, Any]] = tomllib.loads(completed.stdout)["packages"]
+    return packages
+
+
+def packages_for_target(packages: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    environment = target_environment()
+    return [
+        package for package in packages if "marker" not in package or Marker(package["marker"]).evaluate(environment)
+    ]
+
+
+def wheel_filename(wheel: dict[str, Any]) -> str:
+    url: str = wheel["url"]
+    return url.rsplit("/", 1)[-1]
+
+
+def select_wheel(package: dict[str, Any], tags: Sequence[Tag]) -> dict[str, Any]:
+    rank = {tag: index for index, tag in enumerate(tags)}
+    best: tuple[int, dict[str, Any]] | None = None
+    for wheel in package.get("wheels", []):
+        wheel_tags = parse_wheel_filename(wheel_filename(wheel))[3]
+        ranks = [rank[tag] for tag in wheel_tags if tag in rank]
+        if ranks and (best is None or min(ranks) < best[0]):
+            best = (min(ranks), wheel)
+    if best is None:
+        raise BundleFailed(
+            f"{package['name']} {package['version']}에 대상(CPython 3.12, 리눅스 x86_64, glibc 상한)에 맞는 wheel이 "
+            "uv.lock에 없다. --glibc를 올리거나 그 extras를 빼야 한다"
+        )
+    return best[1]
+
+
+def sha256_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def fetch_wheel(url: str, expected_sha256: str, destination: Path) -> Path:
+    """받은 바이트의 SHA-256이 uv.lock과 다르면 파일을 남기지 않고 실패한다."""
+    partial = destination.with_name(destination.name + ".part")
+    digest = hashlib.sha256()
+    with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response, partial.open("wb") as stream:
+        for block in iter(lambda: response.read(1 << 20), b""):
+            digest.update(block)
+            stream.write(block)
+    if digest.hexdigest() != expected_sha256:
+        partial.unlink()
+        raise BundleFailed(f"{url}의 SHA-256 {digest.hexdigest()}이 uv.lock의 {expected_sha256}과 다르다")
+    partial.replace(destination)
+    return destination
+
+
+def run_checked(command: Sequence[str], cwd: Path) -> str:
+    completed = subprocess.run(list(command), cwd=cwd, capture_output=True, text=True, check=False)
+    if completed.returncode != 0:
+        raise BundleFailed(
+            f"{' '.join(command)}가 종료 코드 {completed.returncode}로 끝났다: {completed.stderr.strip()}"
+        )
+    return completed.stdout
+
+
+def build_wheel(source: Path, out_dir: Path, name: str, version: str) -> Path:
+    # uv build는 출력 폴더에 .gitignore를 함께 쓰므로 원본 옆 폴더에 빌드하고 wheel만 옮긴다.
+    build_dir = source.with_name(source.name + "-dist")
+    run_checked(["uv", "build", "--wheel", "--out-dir", str(build_dir), str(source)], cwd=source)
+    built = sorted(build_dir.glob("*.whl"))
+    if len(built) != 1:
+        raise BundleFailed(f"{source}에서 wheel이 하나 나와야 하는데 {len(built)}개 나왔다")
+    built_name, built_version, _, _ = parse_wheel_filename(built[0].name)
+    if built_name != canonicalize_name(name) or str(built_version) != version:
+        raise BundleFailed(f"{built[0].name}은 기대한 {name} {version}이 아니다")
+    return built[0].replace(out_dir / built[0].name)
+
+
+def build_project_wheel(ref: str, workdir: Path, out_dir: Path) -> tuple[Path, str]:
+    """작업 트리의 커밋하지 않은 변경이 섞이지 않게 커밋을 git archive로 풀어 빌드한다."""
+    commit = run_checked(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=REPO_ROOT).strip()
+    archive = subprocess.run(
+        ["git", "archive", "--format=tar", commit], cwd=REPO_ROOT, capture_output=True, check=False
+    )
+    if archive.returncode != 0:
+        raise BundleFailed(f"git archive {commit}가 실패했다: {archive.stderr.decode(errors='replace').strip()}")
+    source = workdir / f"{PROJECT_NAME}-{commit[:12]}"
+    with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+        tar.extractall(source, filter="data")
+    version = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    return build_wheel(source, out_dir, PROJECT_NAME, version), commit
+
+
+def build_git_wheel(package: dict[str, Any], workdir: Path, out_dir: Path) -> Path:
+    vcs = package["vcs"]
+    commit = vcs["commit-id"]
+    source = workdir / f"{package['name']}-{commit[:12]}"
+    source.mkdir()
+    run_checked(["git", "init", "--quiet"], cwd=source)
+    run_checked(["git", "fetch", "--quiet", "--depth", "1", vcs["url"], commit], cwd=source)
+    run_checked(["git", "checkout", "--quiet", "--detach", "FETCH_HEAD"], cwd=source)
+    fetched = run_checked(["git", "rev-parse", "HEAD"], cwd=source).strip()
+    if fetched != commit:
+        raise BundleFailed(f"{vcs['url']}에서 받은 커밋 {fetched}이 uv.lock의 {commit}과 다르다")
+    return build_wheel(source, out_dir, package["name"], package["version"])
+
+
+def requirements_text(project: BundledWheel, extras: Sequence[str], dependencies: Sequence[BundledWheel]) -> str:
+    lines = [f"{project.name}[{','.join(extras)}]=={project.version} --hash=sha256:{project.sha256}"]
+    lines += [f"{wheel.name}=={wheel.version} --hash=sha256:{wheel.sha256}" for wheel in dependencies]
+    return "\n".join(lines) + "\n"
+
+
+def write_hash_list(bundle: Path) -> Path:
+    """sha256sum -c로 대조할 수 있는 꼴로 묶음 안 모든 파일(목록 자신 제외)을 적는다."""
+    hash_list = bundle / HASH_LIST_NAME
+    files = sorted(path for path in bundle.rglob("*") if path.is_file() and path != hash_list)
+    hash_list.write_text(
+        "".join(f"{sha256_of(path)}  {path.relative_to(bundle).as_posix()}\n" for path in files), encoding="utf-8"
+    )
+    return hash_list
+
+
+def install_guide(extras: Sequence[str], glibc: str) -> str:
+    return f"""# docengine 오프라인 설치 묶음
+
+대상: CPython 3.12, 리눅스 x86_64, glibc {glibc} 이상. 넣은 extras: {", ".join(extras)}.
+
+1. 묶음이 온전한지 대조한다: `sha256sum -c {HASH_LIST_NAME}`
+2. 새 가상환경에 묶음 안의 wheel로만 설치한다.
+
+   ```bash
+   python3.12 -m venv .venv
+   .venv/bin/pip install --no-index --find-links wheelhouse --require-hashes -r requirements.txt
+   ```
+
+3. 호환 계층을 확인한다: `.venv/bin/python compat_digest.py <hwp 파일>`
+   build_document·read_table_grid·chunk_document 출력의 SHA-256을 낸다. 같은 문서를 개발 환경에서 돌린 값과 같아야 한다.
+
+버전·해시와 만든 커밋은 bundle.json에 있다.
+"""
+
+
+def build_bundle(out: Path, extras: Sequence[str], glibc: str, ref: str) -> dict[str, Any]:
+    tags = target_tags(glibc_minor(glibc))
+    packages = packages_for_target(export_lock(extras))
+    # 맞는 wheel이 없는 패키지는 아무것도 받기 전에 알린다. 출력 폴더에 반쯤 받은 묶음이 남지 않는다.
+    chosen = {package["name"]: select_wheel(package, tags) for package in packages if "vcs" not in package}
+    wheelhouse = out / "wheelhouse"
+    wheelhouse.mkdir(parents=True)
+    dependencies: list[BundledWheel] = []
+    with tempfile.TemporaryDirectory(prefix="docengine-bundle-") as name:
+        workdir = Path(name)
+        for package in packages:
+            if "vcs" in package:
+                path = build_git_wheel(package, workdir, wheelhouse)
+                origin = f"git {package['vcs']['url']} {package['vcs']['commit-id']}"
+            else:
+                wheel = chosen[package["name"]]
+                path = fetch_wheel(wheel["url"], wheel["hashes"]["sha256"], wheelhouse / wheel_filename(wheel))
+                origin = "uv.lock"
+            dependencies.append(BundledWheel(package["name"], package["version"], path, sha256_of(path), origin))
+        project_path, commit = build_project_wheel(ref, workdir, wheelhouse)
+    project_version = str(parse_wheel_filename(project_path.name)[1])
+    project = BundledWheel(PROJECT_NAME, project_version, project_path, sha256_of(project_path), f"git {commit}")
+    (out / "requirements.txt").write_text(requirements_text(project, extras, dependencies), encoding="utf-8")
+    shutil.copyfile(DIGEST_SCRIPT, out / DIGEST_SCRIPT.name)
+    (out / "INSTALL.md").write_text(install_guide(extras, glibc), encoding="utf-8")
+    manifest = {
+        "target": {"python": "3.12", "platform": "linux x86_64", "glibc_max": glibc},
+        "extras": list(extras),
+        "uv_lock_sha256": sha256_of(REPO_ROOT / "uv.lock"),
+        "wheels": [
+            {
+                "name": w.name,
+                "version": w.version,
+                "file": w.path.name,
+                "sha256": w.sha256,
+                "bytes": w.path.stat().st_size,
+                "origin": w.origin,
+            }
+            for w in [project, *dependencies]
+        ],
+    }
+    (out / "bundle.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    write_hash_list(out)
+    return manifest
+
+
+def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, required=True, help="묶음을 만들 폴더. 없거나 비어 있어야 한다")
+    parser.add_argument("--extra", action="append", default=[], help="hwp 말고 더 넣을 extras(여러 번 줄 수 있다)")
+    parser.add_argument("--glibc", default=DEFAULT_GLIBC, help=f"설치할 기계의 glibc 버전(기본 {DEFAULT_GLIBC})")
+    parser.add_argument("--ref", default="HEAD", help="docengine wheel을 빌드할 커밋(기본 HEAD)")
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    try:
+        extras = chosen_extras(args.extra, optional_extras(REPO_ROOT / "pyproject.toml"))
+        glibc_minor(args.glibc)
+        out: Path = args.out.resolve()
+        if out.exists() and (not out.is_dir() or any(out.iterdir())):
+            raise BadInput(f"--out {out}은 없거나 빈 폴더여야 한다")
+    except BadInput as error:
+        print(f"잘못된 입력: {error}", file=sys.stderr)
+        return EXIT_BAD_INPUT
+    try:
+        manifest = build_bundle(out, extras, args.glibc, args.ref)
+    except BundleFailed as error:
+        print(f"묶음을 만들지 못했다: {error}", file=sys.stderr)
+        return EXIT_FAILED
+    total = sum(wheel["bytes"] for wheel in manifest["wheels"])
+    print(f"{out}: wheel {len(manifest['wheels'])}개, {total} 바이트, extras {','.join(extras)}")
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())

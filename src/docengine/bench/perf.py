@@ -420,9 +420,9 @@ class ViewerTimes:
 
 
 def chromium_path() -> Path:
-    from docengine.bench.browser import DEFAULT_CHROMIUM
+    from docengine.bench.chromium import chromium_executable
 
-    return Path(os.environ.get("DOCENGINE_CHROMIUM", DEFAULT_CHROMIUM))
+    return chromium_executable()
 
 
 def measure_viewer(prepared: Sequence[Prepared], workdir: Path, repeats: int, seed: int) -> ViewerTimes:

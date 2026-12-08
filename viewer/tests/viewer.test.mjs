@@ -1,5 +1,5 @@
 // viewer-js와 기본 뷰어 화면의 적합성 시험(REQ-VIEW-040~042, REQ-UI-001~011, REQ-SRV-003·005, TH-18).
-// 이 기계의 chromium(DOCENGINE_CHROMIUM 또는 playwright 캐시)으로 로컬 HTTP 서버에 띄운 패키지를 연다.
+// chromium(DOCENGINE_CHROMIUM 또는 playwright 캐시의 가장 높은 판)으로 로컬 HTTP 서버에 띄운 패키지를 연다.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -9,11 +9,9 @@ import { tmpdir, homedir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { gzipSync } from "node:zlib";
 import { chromium, firefox } from "playwright-core";
+import { chromiumExecutable } from "./chromium.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
-const CHROMIUM =
-  process.env.DOCENGINE_CHROMIUM ??
-  join(homedir(), ".cache/ms-playwright/chromium_headless_shell-1243/chrome-headless-shell-linux64/chrome-headless-shell");
 // REQ-VIEW-042의 Firefox. 이 기계에는 ESR 판이 없어 playwright-core 1.64.1이 고정한 Firefox 157을 쓴다.
 const FIREFOX = process.env.DOCENGINE_FIREFOX ?? join(homedir(), ".cache/ms-playwright/firefox-1555/firefox/firefox");
 // 기본 뷰어 화면이 지켜야 하는 엄격한 콘텐츠 보안 정책(REQ-UI-008): 인라인 스크립트·바깥 요청 금지.
@@ -46,7 +44,8 @@ before(async () => {
   server = serve({ "/app/": join(ROOT, "dist/app"), "/pkg/": join(out, "plain"), "/enc/": join(out, "enc"), "/bad/": join(out, "bad"), "/flow/": join(out, "flow"), "/grid/": join(out, "grid"), "/t/": join(ROOT, "tests/pages") });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ executablePath: CHROMIUM });
+  // 점수판과 같은 규칙으로 고른 경로. DOCENGINE_CHROMIUM이 없을 때만 여기서 uv를 부른다.
+  browser = await chromium.launch({ executablePath: chromiumExecutable() });
 });
 
 after(async () => {

@@ -35,6 +35,7 @@ from docparse._headings import title_like_list_line
 from docparse.chunk.model import Chunk
 from docparse.document import Element, ElementKind, OkfDocument
 from docparse.extractors.select import translate_parse_error
+from docparse.render import INDENT, indented_lines, list_depths
 
 _NO_LINE = Border("none", 0.0, "#000000")
 _NO_BORDERS = Borders(_NO_LINE, _NO_LINE, _NO_LINE, _NO_LINE)
@@ -50,6 +51,10 @@ _CELL_BREAK = re.compile(r"(?<!\\)((?:\\\\)*)<br>")
 _HEADING_MARK = re.compile(r"^#{1,6} ", re.MULTILINE)
 _STRONG_LINE = re.compile(r"^\*\*(.*)\*\*$", re.MULTILINE)
 _ESCAPED = re.compile(r"\\([!-/:-@\[-`{-~])")
+#: plain 청크의 개조식 들여쓰기 한 단계를 md에 실어 보내는 표지. docengine md는 줄 앞 공백을 걷으므로 공백이 아닌 사용자 정의 영역 글자를
+#: INDENT와 같은 길이로 쓰고 plain_text가 줄 앞에서만 되돌린다. 줄 앞에 이 두 글자를 그대로 쓴 원문은 빈칸으로 바뀐다(알려진 한계).
+_INDENT_MARK = "\ue000\ue0ff"
+_LEADING_INDENT_MARKS = re.compile(f"^(?:{_INDENT_MARK})+", re.MULTILINE)
 
 
 def _canonical_element(element_id: str, kind: Kind, text: str | None = None, **fields: object) -> CanonicalElement:
@@ -87,11 +92,15 @@ def _table_element(element_id: str, element: Element, budget: GridBudget) -> Can
     return _canonical_element(element_id, Kind.TABLE, table=TableInfo(rows, cols), children=tuple(cells))
 
 
-def _canonical_parts(elements: list[Element]) -> list[list[CanonicalElement]]:
-    """요소 i는 id "e{i}"(표 칸은 "e{i}/…")가 된다. 그림은 캡션 글만 남긴다(docparse 청크의 그림 표기를 모른다)."""
+def _canonical_parts(elements: list[Element], *, indent_lists: bool = False) -> list[list[CanonicalElement]]:
+    """요소 i는 id "e{i}"(표 칸은 "e{i}/…")가 된다. 그림은 캡션 글만 남긴다(docparse 청크의 그림 표기를 모른다).
+
+    indent_lists면 개조식 항목 문단 줄 앞에 render_text와 같은 깊이의 들여쓰기 표지를 넣는다(plain 청크, 3차 대조 부록 A 2.10).
+    """
     parts: list[list[CanonicalElement]] = []
     budget = GridBudget()
-    for number, element in enumerate(elements):
+    depths = list_depths(elements) if indent_lists else [None] * len(elements)
+    for number, (element, depth) in enumerate(zip(elements, depths, strict=True)):
         element_id = f"e{number}"
         part: list[CanonicalElement] = []
         if _is_heading(element):
@@ -100,7 +109,8 @@ def _canonical_parts(elements: list[Element]) -> list[list[CanonicalElement]]:
         elif element.kind == ElementKind.TABLE and element.table is not None:
             part.append(_table_element(element_id, element, budget))
         elif element.kind != ElementKind.IMAGE and element.text.strip():
-            part.append(_canonical_element(element_id, Kind.PARAGRAPH, element.text))
+            text = element.text if depth is None else "\n".join(indented_lines(element.text, depth, _INDENT_MARK))
+            part.append(_canonical_element(element_id, Kind.PARAGRAPH, text))
         if element.kind in (ElementKind.TABLE, ElementKind.IMAGE) and element.caption:
             part.append(_canonical_element(f"{element_id}/caption", Kind.PARAGRAPH, element.caption))
         parts.append(part)
@@ -155,6 +165,7 @@ def plain_text(markdown: str) -> str:
             # docengine이 긴 표 행을 나눈 둘째 조각부터는 「| 」로 시작하지 않는다. 그 안의 칸 줄바꿈도 공백 하나로 바꾼다.
             lines.append(_without_cell_breaks(line))
     text = _STRONG_LINE.sub(r"\1", _HEADING_MARK.sub("", "\n".join(lines)))
+    text = _LEADING_INDENT_MARKS.sub(lambda marks: INDENT * (len(marks.group()) // len(_INDENT_MARK)), text)
     return _ESCAPED.sub(r"\1", text)
 
 
@@ -319,7 +330,7 @@ def chunk_document(document: OkfDocument, *, ceiling: int = 1200, text_style: st
 def _uncut_chunks(document: OkfDocument, ceiling: int, text_style: str) -> list[tuple[list[Element], str]]:
     """줄 경계에서 자르기 전의 청크마다 그 청크에 든 요소 목록과 글을 짝으로 낸다."""
     elements = list(document.elements)
-    parts = _canonical_parts(elements)
+    parts = _canonical_parts(elements, indent_lists=text_style == "plain")
     style = _style(text_style)
 
     def size(markdown: str) -> int:

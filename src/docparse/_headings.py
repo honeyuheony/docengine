@@ -57,6 +57,8 @@ _LONE_ROOT_UNLIKE_END = re.compile(r"(?:[?？,，]|\[\d+점\])$")
 _LONE_CHILD_MARKERS = frozenset("oㅇ")
 #: 번호 체계마다의 첫 번호. 같은 표지가 이 번호로 다시 시작하면 앞 항목들의 형제가 아니라 새 묶음이다(추론).
 _FIRST_NUMBERS = frozenset({"1", "가", "①", "㉮", "㉠", "㈎", "I", "a", "A"})
+#: 원문 줄 앞 공백 글자의 폭. 빈칸·U+00A0은 1이다. 전각 빈칸 2와 탭 4는 검증 안 됨(회사 양식 세 개는 빈칸만 썼다).
+_LEADING_WIDTHS = {" ": 1, " ": 1, "　": 2, "\t": 4}
 
 
 def compat_heading_levels(canonical: Canonical, styles: Mapping[str, str]) -> dict[str, int] | None:
@@ -87,6 +89,50 @@ def raise_list_headings(elements: Sequence[Element], is_note_line: Callable[[str
     if not levels and not any(element.kind == ElementKind.HEADING for element in elements):
         levels = _list_levels(elements, texts, lone_roots=True)
     return _with_headings(elements, bodies, levels)
+
+
+@dataclass(frozen=True)
+class ListLine:
+    """원문 글이 개조식 표지로 시작하는 hwp5 문단. adjustable이면 list_marker가 그 표지라서 list_level을 다시 센다."""
+
+    kind: str
+    width: int
+    adjustable: bool
+
+
+def list_line(raw: str, marker: str | None) -> ListLine | None:
+    """원문 글(줄 앞 공백 포함)과 요소의 list_marker로 본 개조식 줄. 번호 줄(「가.」)은 표지가 없어도 다른 줄의 부모가 된다."""
+    stripped = raw.lstrip("".join(_LEADING_WIDTHS))
+    width = sum(_LEADING_WIDTHS[char] for char in raw[: len(raw) - len(stripped)])
+    if marker is not None and stripped.startswith(marker):
+        return ListLine(marker, width, True)
+    kind = _list_marker(stripped) if typed_number(stripped) is not None else None
+    return ListLine(kind, width, False) if kind is not None else None
+
+
+def nest_list_levels(elements: Sequence[Element], lines: Mapping[int, ListLine]) -> list[Element]:
+    """lines(id(요소) → 개조식 줄)의 문단 list_level을 원문 줄 앞 공백으로 다시 센 새 목록. 받은 요소는 고치지 않는다.
+
+    제목은 쌓인 줄을 모두 닫는다. 쌓인 줄에 같은 표지 종류가 있으면 그 형제이고, 없으면 줄 앞 공백이 더 넓은 줄만 자식이 된다.
+    근거: 회사 입찰 공고 양식의 기호 줄 21개(docparse list_level 2~3)가 이 규칙과 모두 맞았다(2026-12-07 양식 구조 자료, docs/mission/indent12.md).
+    """
+    stack: list[ListLine] = []
+    nested: list[Element] = []
+    for element in elements:
+        line = lines.get(id(element))
+        if element.kind == ElementKind.HEADING:
+            stack = []
+        elif line is not None:
+            same = next((at for at in range(len(stack) - 1, -1, -1) if stack[at].kind == line.kind), None)
+            if same is not None:
+                del stack[same:]
+            while stack and stack[-1].width >= line.width:
+                stack.pop()
+            stack.append(line)
+            if line.adjustable and element.list_level != len(stack):
+                element = replace(element, list_level=len(stack))
+        nested.append(element)
+    return nested
 
 
 def raise_engine_headings(

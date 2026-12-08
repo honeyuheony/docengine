@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import math
-import os
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Self
@@ -14,14 +13,10 @@ from typing import Any, Self
 import pymupdf as _pymupdf
 from playwright.sync_api import sync_playwright
 
+from docengine.bench.chromium import chromium_executable
 from docengine.bench.ink import INK_DPI, gray_mask
 
 pymupdf: Any = _pymupdf
-#: 이 기계에 깔린 playwright chromium 머리 없는 실행 파일. 다른 기계는 DOCENGINE_CHROMIUM으로 준다.
-DEFAULT_CHROMIUM = (
-    Path.home()
-    / ".cache/ms-playwright/chromium_headless_shell-1243/chrome-headless-shell-linux64/chrome-headless-shell"
-)
 PX_PER_PT = INK_DPI / 72
 _SELECT_ALL = "() => { const s = window.getSelection(); s.selectAllChildren(document.body); return s.toString(); }"
 
@@ -32,7 +27,7 @@ class Browser:
         self._browser: Any = None
 
     def __enter__(self) -> Self:
-        executable = Path(os.environ.get("DOCENGINE_CHROMIUM", DEFAULT_CHROMIUM))
+        executable = chromium_executable()
         self._playwright = sync_playwright().start()
         try:
             self._browser = self._playwright.chromium.launch(executable_path=str(executable))

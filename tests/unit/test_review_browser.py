@@ -1,7 +1,6 @@
 """docengine review 화면을 chromium으로 띄워 쪽 보기·탭 넷·쪽 맞춤·흐름 보기·오류 표시·외부 요청 없음을 확인한다."""
 
 import json
-import os
 import shutil
 import socket
 import threading
@@ -73,12 +72,10 @@ def live(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveReview]:
 def browser() -> Iterator[Any]:
     from playwright.sync_api import sync_playwright
 
-    from docengine.bench.browser import DEFAULT_CHROMIUM
+    from docengine.bench.chromium import chromium_executable
 
     with sync_playwright() as playwright:
-        launched = playwright.chromium.launch(
-            executable_path=os.environ.get("DOCENGINE_CHROMIUM") or str(DEFAULT_CHROMIUM)
-        )
+        launched = playwright.chromium.launch(executable_path=str(chromium_executable()))
         yield launched
         launched.close()
 

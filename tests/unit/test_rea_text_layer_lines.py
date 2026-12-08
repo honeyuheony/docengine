@@ -1,5 +1,7 @@
 """rea 서식 글 층 한 줄의 모양: 글자 자리를 tspan x에 두고, 자리 없는 글자는 앞 글자에 잇고, 회전 글자 줄은 줄 폭에 맞춘다."""
 
+import re
+
 from docengine.model import FontClass, GlyphRun
 from docparse.render_rea import _layer_line, _Line
 
@@ -56,6 +58,15 @@ def test_a_line_with_turned_glyphs_is_fitted_to_the_line_width() -> None:
 
     line = layer_line("AB", runs, {0: ("r1", 0), 1: ("r1", 1)})
 
-    assert line.startswith('<text style="white-space:pre" class="ln fit" data-source-paragraph="0:3" x="30" y="100"')
+    assert line.startswith('<text class="ln fit" data-source-paragraph="0:3" style="white-space:pre" x="30" y="100"')
     assert 'textLength="20" lengthAdjust="spacingAndGlyphs"' in line and "<tspan" not in line
     assert line.endswith(">AB</text>")
+
+
+def test_layer_line_names_its_class_then_its_paragraph_right_after_the_tag_name() -> None:
+    """글 층 줄을 읽는 쪽이 태그 이름 바로 뒤의 class와 그 뒤의 문단 표지로 줄을 찾으므로 그 차례를 지킨다."""
+    runs = [glyph_run("r1", "AB", (30.0, 40.0))]
+
+    line = layer_line("AB", runs, {0: ("r1", 0), 1: ("r1", 1)})
+
+    assert re.match(r'<text class="ln[^"]*" data-source-paragraph="\d+:\d+"', line)

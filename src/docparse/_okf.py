@@ -11,7 +11,14 @@ from docengine.model import Canonical, FormatCode, HeadingSource, Kind
 from docengine.model import Element as CanonicalElement
 from docengine.model.traverse import iter_draw_items
 from docengine.model.types import NOTE_KINDS, Image
-from docparse._headings import compat_heading_levels, raise_engine_headings, raise_list_headings
+from docparse._headings import (
+    ListLine,
+    compat_heading_levels,
+    list_line,
+    nest_list_levels,
+    raise_engine_headings,
+    raise_list_headings,
+)
 from docparse._unfold import RowBlock, is_text_box_table, normalize, row_blocks
 from docparse.document import Cell, Element, ElementKind, Table
 
@@ -188,6 +195,8 @@ class _Flattener:
         self.drop_decoration_lines = drop_decoration_lines
         #: id(OKF 문단) → (그 문단, 엔진 제목 단계). 정리 단계 뒤에도 같은 객체로 남은 문단만 바꾼다.
         self.engine_heading_paragraphs: dict[int, tuple[Element, int]] = {}
+        #: id(OKF 문단) → 원문 글이 개조식 표지로 시작하는 hwp5 문단의 표지 종류와 줄 앞 공백 폭. 정리 단계 뒤 list_level을 다시 센다.
+        self.list_lines: dict[int, ListLine] = {}
         self.elements: list[Element] = []
         #: 정본 문단 id → 그 문단에서 만든 OKF 요소. 자리를 모르는 수식을 같은 문단 글에 덧붙일 때 찾는다.
         self.by_source: dict[str, Element] = {}
@@ -238,6 +247,9 @@ class _Flattener:
         if self.engine_heading_paragraphs:
             # 묶음 승격 뒤라서 docparse 규칙이 정한 제목과 단계는 그대로 두고, 남은 문단만 바꾼다.
             self.elements = raise_engine_headings(self.elements, self.engine_levels(), _is_note_line)
+        if self.list_lines:
+            # 제목이 쌓인 줄을 닫으므로 모든 제목 승격 뒤에 센다.
+            self.elements = nest_list_levels(self.elements, self.list_lines)
         for order, (okf, path) in enumerate(zip(self.elements, element_section_paths(self.elements), strict=True), 1):
             okf.reading_order = order
             okf.section_path = path
@@ -424,6 +436,9 @@ class _Flattener:
         paragraph = self.emit(
             element, ElementKind.PARAGRAPH, numbered=numbered, text=text, list_marker=marker, list_level=depth
         )
+        line = list_line(element.text or "", marker) if tidy else None
+        if line is not None:
+            self.list_lines[id(paragraph)] = line
         if self.engine_headings and self.heading_levels is not None and element.kind is Kind.HEADING:
             level = element.heading.level if element.heading is not None else 1
             self.engine_heading_paragraphs[id(paragraph)] = (paragraph, level)

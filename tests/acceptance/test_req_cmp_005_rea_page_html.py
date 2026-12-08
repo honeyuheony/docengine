@@ -68,7 +68,7 @@ def test_older_compat_layout_still_renders_pages() -> None:
 
 BIZ_PLAN = corpus_root() / "oss" / "rhwp" / "biz_plan.hwp"
 LAYER_MARK = '<svg class="text-layer"'
-LAYER_LINE = re.compile(r'<text style="white-space:pre" class="ln" ([^>]*)>(.*?)</text>')
+LAYER_LINE = re.compile(r'<text class="ln" ([^>]*)>(.*?)</text>')
 
 
 def test_page_html_puts_the_stored_text_layer_right_after_the_page_svg() -> None:

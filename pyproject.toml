@@ -43,6 +43,7 @@ dev = [
     "pypdfium2>=5.14.0",
     "markdown-it-py>=3.0",
     "httpx>=0.27",
+    "packaging>=24.0",  # tools/build_offline_bundle.py의 wheel 태그·환경 표식 판정
 ]
 
 [tool.uv.sources]

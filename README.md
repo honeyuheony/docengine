@@ -39,12 +39,50 @@ cd docengine
 uv sync --all-extras
 ```
 
-rea-hwp는 패키지 색인에 없고 GitHub의 고정된 커밋에서 설치된다. 인터넷이 막힌 환경에서는 rea-hwp wheel을 따로 만들어 가져가야 한다. 오피스 형식의 쪽 보기에는 LibreOffice가 따로 필요하다.
+rea-hwp는 패키지 색인에 없고 GitHub의 고정된 커밋에서 설치된다. 인터넷이 막힌 기계에는 아래 「인터넷 없이 설치」의 묶음으로 들여간다. 오피스 형식의 쪽 보기에는 LibreOffice가 따로 필요하다.
 
 ```bash
 uv run docengine --help
 uv run docengine md 문서.hwp
 ```
+
+### 인터넷 없이 설치
+
+인터넷이 되는 기계의 checkout에서 묶음 폴더를 만들고, 그 폴더를 통째로 설치할 기계에 옮긴다. 묶음은 CPython 3.12, 리눅스 x86_64용이고, 모든 버전과 해시는 `uv.lock`을 따른다.
+
+```bash
+uv run python tools/build_offline_bundle.py --out docengine-bundle                         # hwp 호환 계층만
+uv run python tools/build_offline_bundle.py --out docengine-bundle --extra pdf --extra md  # 선택 extras를 더할 때
+```
+
+- 늘 넣는 것: docengine wheel(`--ref`로 준 커밋, 기본은 HEAD를 `git archive`로 풀어 빌드하므로 커밋하지 않은 변경은 섞이지 않는다), rea-hwp wheel(`pyproject.toml`에 고정한 커밋을 받아 빌드한다), 그 의존성(cffi, cryptography, olefile, pycparser).
+- `--extra`로 더하는 것: `md`, `pdf`, `image`, `server`. 점수판 전용 `bench`는 배포물에 넣지 않으므로 거절한다.
+- `--glibc`(기본 2.28): 설치할 기계의 glibc 버전이다. 이 버전 이하용으로 만든 manylinux wheel만 고른다. hwp만 넣으면 2.17까지 내릴 수 있고, `image`는 onnxruntime 때문에 2.28 이상이어야 한다. 맞는 wheel이 없으면 아무것도 받기 전에 패키지 이름을 밝히고 멈춘다.
+- 묶음 구성: `wheelhouse/`(wheel), `requirements.txt`(모든 wheel을 버전과 SHA-256으로 고정), `SHA256SUMS`(묶음 안 모든 파일의 해시), `bundle.json`(만든 커밋, `uv.lock` 해시, wheel 목록과 출처), `INSTALL.md`, `compat_digest.py`.
+- 종료 코드: 0 성공, 1 받기·빌드·해시 대조 실패, 2 잘못된 입력(모르는 extras, 비어 있지 않은 출력 폴더, 잘못된 glibc 버전).
+
+설치할 기계에서는 python3.12와 묶음 폴더만 있으면 된다.
+
+```bash
+cd docengine-bundle
+sha256sum -c SHA256SUMS
+python3.12 -m venv .venv
+.venv/bin/pip install --no-index --find-links wheelhouse --require-hashes -r requirements.txt
+.venv/bin/python compat_digest.py 문서.hwp
+```
+
+`compat_digest.py`는 문서마다 `docparse.build_document`·`read_table_grid`·`chunk_document` 출력 repr의 SHA-256과 바이트 수를 낸다. 같은 문서를 개발 checkout에서 `uv run python tools/compat_digest.py 문서.hwp`로 낸 값과 같으면 설치한 호환 계층이 개발 환경과 같은 출력을 낸다. 네트워크를 끊은 python:3.12 컨테이너(glibc 2.41)에서 잰 값은 hwp 묶음 7.3MB(wheel 6개)에 pip 설치 1.2초, 선택 extras를 모두 넣은 묶음 60.0MB(wheel 23개)에 pip 설치 4.0초였다. glibc 2.28과 2.17 시스템 이미지에서도 설치했고, 세 환경 모두 공개 hwp 두 건의 출력 해시가 개발 환경과 같았다([docs/mission/offline12.md](docs/mission/offline12.md)). 검토 화면(`docengine review`)은 checkout의 `viewer` 빌드를 읽으므로 묶음 설치만으로는 쓰지 않는다.
+
+기본 `hwp` 묶음 밖의 구성 요소(선택 extras, LibreOffice, OCR 모델, 글꼴)가 없을 때의 동작은 아래와 같다. 명령줄의 종료 코드 3은 오류 코드 `MISSING_COMPONENT`다.
+
+| 없는 것 | 영향받는 형식·기능 | 동작 |
+|---|---|---|
+| LibreOffice(`soffice`가 PATH에 없고 `DOCENGINE_SOFFICE_COMMAND`도 없음) | docx, pptx, odt, odp의 쪽 보기 | 변환은 성공한다. 정본에 `RENDER_DEGRADED` 경고를 남기고 쪽 대신 흐름 보기(`flow.html`)만 낸다. 문서 구조, markdown, 청크는 그대로 나온다. 시험한 xlsx·ods 표본은 경고 없이 흐름 보기를 냈다 |
+| LibreOffice | doc, ppt, xls | `MISSING_COMPONENT`로 실패한다 |
+| `pdf`·`md`·`image` extras | pdf, md, 이미지 | 그 형식만 `MISSING_COMPONENT`로 실패한다 |
+| OCR 모델 폴더(`DOCENGINE_OCR_MODEL_DIR`) | 이미지 | `image` extras가 있어도 `MISSING_COMPONENT`로 실패한다 |
+| OCR 모델 폴더 또는 `image` extras | hwp 안의 그림 | 변환은 성공하고, 그림 속 글을 읽지 못했다는 `TEXT_LOSS` 경고를 남긴다. 개발 환경에서 낸 비교용 출력 해시도 이 변수 없이 낸 값이므로, 변수를 주면 그림이 있는 문서의 출력이 기준과 달라질 수 있다 |
+| 서버의 글꼴 파일 | hwp 쪽 보기 | 글꼴 폴더가 없는 컨테이너에서도 쪽 SVG를 낸다 |
 
 ## 검토 화면
 
@@ -67,11 +105,11 @@ uv run pytest -q
 uv run ruff check src
 ```
 
-시험 가운데 상당수는 평가용 문서 말뭉치와 그 정답 PDF를 읽는다. 말뭉치 위치는 환경 변수 `REA_HWP_CORPUS`로 주며, 주지 않았거나 그 폴더가 없으면 말뭉치를 읽는 시험은 사유를 밝히고 건너뛴다. 실제 LibreOffice로 도는 시험은 `DOCENGINE_TEST_LO_COMMAND`와 `DOCENGINE_TEST_LO_IMAGE`가 있을 때만 돈다. 뷰어 시험은 `npm`과 `viewer/node_modules`(`viewer`에서 `npm ci && npm run build`)가 없으면, 점수판의 브라우저 시험은 playwright chromium이 없으면 건너뛴다. 건너뛰는 조건은 `tests/external_inputs.py`에 모여 있다. `REA_HWP_CORPUS` 경로를 잘못 적어도 말뭉치 시험 400여 건이 실패 없이 건너뛰므로, 말뭉치로 검사할 때는 `pytest -rs`로 건너뜀 수와 사유를 확인한다. 뷰어 인수 시험(`viewer`에서 `npm run test:acceptance`)은 건너뛰지 않는다. 시험 패키지를 말뭉치 문서로 만들므로 `REA_HWP_CORPUS`가 없으면 `tests/make_fixture.py`가 그 변수를 달라는 메시지를 내고 멈추며, 시험 20건이 모두 실패한다. 이 시험은 `REA_HWP_CORPUS=<말뭉치 폴더> npm run test:acceptance`로 돌린다.
+시험 가운데 상당수는 평가용 문서 말뭉치와 그 정답 PDF를 읽는다. 말뭉치 위치는 환경 변수 `REA_HWP_CORPUS`로 주며, 주지 않았거나 그 폴더가 없으면 말뭉치를 읽는 시험은 사유를 밝히고 건너뛴다. 실제 LibreOffice로 도는 시험은 `DOCENGINE_TEST_LO_COMMAND`와 `DOCENGINE_TEST_LO_IMAGE`가 있을 때만 돈다. 뷰어 시험은 `npm`과 `viewer/node_modules`(`viewer`에서 `npm ci && npm run build`)가 없으면, 점수판의 브라우저 시험은 playwright chromium이 없으면 건너뛴다. 건너뛰는 조건은 `tests/external_inputs.py`에 모여 있다. 브라우저 시험·뷰어 인수 시험·점수판이 띄우는 chromium은 `docengine.bench.chromium`이 고른다. `DOCENGINE_CHROMIUM`에 실행 파일 경로를 주면 그것을 쓰고, 주지 않으면 playwright 브라우저 폴더(`PLAYWRIGHT_BROWSERS_PATH`, 없으면 리눅스 `~/.cache/ms-playwright`, macOS `~/Library/Caches/ms-playwright`, Windows `%LOCALAPPDATA%\ms-playwright`)의 `chromium_headless_shell-<판>` 가운데 실행할 수 있는 파일이 있는 가장 높은 판을 쓴다. 둘 다 없으면 `browser` 표시가 있는 파이썬 브라우저 시험은 건너뛰고, 점수판은 잉크 채점(TH-14) 문서와 뷰어 측정(TH-51)을 검사불가로 남긴다. 머리 없는 판(headless shell, 화면 없이 도는 chromium)은 `uv run playwright install chromium`으로 받는다. 뷰어 인수 시험은 브라우저를 띄우기 직전에 `uv run python -m docengine.bench.chromium`이 찍는 경로를 받아 같은 규칙을 쓰고, `DOCENGINE_CHROMIUM`이 있으면 uv를 부르지 않는다. `REA_HWP_CORPUS` 경로를 잘못 적어도 말뭉치 시험 400여 건이 실패 없이 건너뛰므로, 말뭉치로 검사할 때는 `pytest -rs`로 건너뜀 수와 사유를 확인한다. 뷰어 인수 시험(`viewer`에서 `npm run test:acceptance`)은 건너뛰지 않는다. 시험 패키지를 말뭉치 문서로 만들므로 `REA_HWP_CORPUS`가 없으면 `tests/make_fixture.py`가 그 변수를 달라는 메시지를 내고 멈추며, 시험 20건이 모두 실패한다. 이 시험은 `REA_HWP_CORPUS=<말뭉치 폴더> npm run test:acceptance`로 돌린다.
 
 ## 지금 수준
 
-2026-12-07~08 개발 기계(CPU 12개, 메모리 27GB)에서 커밋 59eacdc로 측정한 값이고, 말뭉치가 없는 기계에서는 재현할 수 없다. 자세한 표와 측정 명령은 [docs/mission/together11.md](docs/mission/together11.md)에, 그 전 측정은 [docs/mission/together10.md](docs/mission/together10.md), [docs/mission/together9.md](docs/mission/together9.md), [docs/mission/together8.md](docs/mission/together8.md), [docs/mission/together7.md](docs/mission/together7.md), [docs/mission/together6.md](docs/mission/together6.md), [docs/mission/together5.md](docs/mission/together5.md), [docs/mission/together4.md](docs/mission/together4.md), [docs/mission/together3.md](docs/mission/together3.md), [docs/mission/together2.md](docs/mission/together2.md), [docs/mission/together.md](docs/mission/together.md), [docs/mission/baseline.md](docs/mission/baseline.md)에 있다. hwp 5.0은 rea-hwp 0.2.22(공개 저장소 커밋 b81523f)로 조판한다. 오피스 pptx의 글자 원점처럼 실행마다 흔들리는 문서가 있는 값은 together4.md·together5.md·together6.md·together7.md·together8.md·together9.md·together10.md에 그 사실과 함께 적었다.
+2026-12-08 개발 기계(CPU 12개, 메모리 27GB)에서 커밋 3437c6f로 측정한 값이고, 말뭉치가 없는 기계에서는 재현할 수 없다. 자세한 표와 측정 명령은 [docs/mission/together12.md](docs/mission/together12.md)에, 그 전 측정은 [docs/mission/together11.md](docs/mission/together11.md), [docs/mission/together10.md](docs/mission/together10.md), [docs/mission/together9.md](docs/mission/together9.md), [docs/mission/together8.md](docs/mission/together8.md), [docs/mission/together7.md](docs/mission/together7.md), [docs/mission/together6.md](docs/mission/together6.md), [docs/mission/together5.md](docs/mission/together5.md), [docs/mission/together4.md](docs/mission/together4.md), [docs/mission/together3.md](docs/mission/together3.md), [docs/mission/together2.md](docs/mission/together2.md), [docs/mission/together.md](docs/mission/together.md), [docs/mission/baseline.md](docs/mission/baseline.md)에 있다. hwp 5.0은 rea-hwp 0.2.22(공개 저장소 커밋 b81523f)로 조판한다. 오피스 pptx의 글자 원점처럼 실행마다 흔들리는 문서가 있는 값은 together4.md·together5.md·together6.md·together7.md·together8.md·together9.md·together10.md·together11.md·together12.md에 그 사실과 함께 적었다.
 
 | 항목 | 값 |
 |---|---|
@@ -103,7 +141,7 @@ LLM·RAG용 파싱 출력의 품질은 공개 문서 369건으로 만든 정답 
 
 오피스 형식의 쪽 보기는 LibreOffice 조판이 Office와 달라 생기는 차이가 크다. 그래서 LibreOffice로 조판할 때마다 저장소에 든 OFL 파생 글꼴 두 가지(Docengine Tall Sans, Docengine Narrow Mono)를 문서마다 만드는 임시 프로필에 넣고, 정답 PC에 없는 Humnst777 Lt BT와 LibreOffice에 같은 폭의 글꼴이 없는 Consolas를 이 글꼴로 바꿔 그린다. 이 바꾸기는 docx만이 아니라 LibreOffice를 거치는 모든 형식(pptx, 인쇄 영역이 있는 xlsx, odt·odp·ods, OOXML로 바꾼 doc·ppt·xls)에 똑같이 들어간다. `DOCENGINE_FONT_DIR`로 원본 글꼴 폴더를 주면 바꾸기 표와 파생 글꼴을 모두 쓰지 않는다. 각주의 이어지는 줄은 4칸 들여쓰기로 내므로, 각주 확장이 없는 markdown 파서에서는 코드 블록으로 읽힌다.
 
-hwp 제목은 문단 모양의 개요 수준뿐 아니라 번호 체계(「1.」「가.」「제N장」 등), 문단 스타일 이름, 문서 제목 조건으로도 고른다. 기본값은 확신이 높은 강한 제목을 올리고, 본문과 같은 크기라도 굵게 쓴 번호 줄(「가. 과업목적」)은 같은 꼴이 둘 이상이면 올린다. 기호로 시작하는 줄(「□ …」)은 같은 기호·자리·단계에서 아래에 본문이 딸린 줄이 둘 이상일 때만 약한 제목으로 올리고, 글자 크기·굵기만으로 고른 번호 없는 줄은 올리지 않는다. 규제영향분석서처럼 같은 서식을 되풀이하는 문서에서는 같은 글로 되풀이되는 굵은 괄호 머리(「< 규제 개요 >」) 가운데 바로 뒤에 본문이 있고 다음 번호 제목이 1로 다시 시작하는 줄도 올려, 앞 서식의 번호 절을 거기서 닫는다. 새 번호 절이 상위 절 머리를 못 고르는 문서에서는 뒤 내용을 덮는다. 원본에서 그 위 절 머리가 새로 시작하는데 엔진이 그 머리(번호 없는 큰 줄, 굵지 않은 서식 머리, 「6 경고 및 표시」처럼 번호 체계로 읽지 못하는 줄, 목차로 잘못 본 별첨 상자 등)를 고르지 못하면 새 절이 다음 제목 앞까지 이어진다. 표가 문단에 붙은 번호 절(「② 이해관계자 의견수렴」)은 본문 없는 목록 줄로 보고 지우므로, 앞 절(「① 대안의 비교」)이 그 표까지 덮는다. H1에서 제목이 바뀐 58건의 경로가 바뀐 청크 1,469개 가운데 136개는 1c41354에서 맞던 경로 대신 이렇게 틀린 조상을 받는다([docs/mission/weakhead8.md](docs/mission/weakhead8.md) 4.4절). 위 표의 80.0%는 경로가 채워진 비율이고 맞는 비율이 아니다. 경로가 맞는지는 규칙을 다듬으며 읽은 표본 84건에서만 확인했다. docparse 0.4.0 호환 계층은 기본값에서 docparse처럼 스타일 이름과 개조식 묶음으로만 제목을 정한다. 개조식 묶음에서는 유니코드 로마 숫자 장 줄을 표지로 보지 않고, 「o」 뒤에 공백이 오면 ○처럼 기호 머리로 보며, 제목이 하나도 없는 문서는 맨 바깥 단독 항목도 제목으로 올린다([docs/mission/head10.md](docs/mission/head10.md)). 그런 문서에서는 제목처럼 읽히는 「1.」 줄이 첫머리 요약 문장 기호 줄(◇ 등)의 항목도 닫는다. 또 문서의 다른 제목 유무와 관계없이 올라간 항목 아래 하나뿐인 「o」·「ㅇ」 줄은 묶음 조건을 채우면 제목이 된다([docs/mission/head11.md](docs/mission/head11.md)). hwp 5.0 문단·제목 글은 docparse처럼 공백 묶음을 빈칸 하나로 접고, 낱자를 띄운 말을 붙이며, 가로줄 글자만 있는 장식 줄을 내지 않는다([docs/mission/text10.md](docs/mission/text10.md)). 표 칸 글도 낱자를 띄운 말을 붙이고, 표 격자는 장식 줄을 문단으로 남기며, 묶음 승격으로 올린 제목은 줄 머리 표지 글자를 `list_marker`로 남긴다([docs/mission/form11.md](docs/mission/form11.md)). 호환 계층 청크도 docparse처럼 그 제목으로 나눈 절마다 끊고, 80자 미만 절만 이웃 절에 붙이며, 양식 머리말로 표시한 요소(`in_metadata`)를 넣지 않는다([docs/mission/chunk10.md](docs/mission/chunk10.md)). 상한을 넘는 절은 제목처럼 읽히는 「1.」·「가.」 번호 줄마다 하위 절로 나누고, 80자 미만 하위 절만 이웃 하위 절에 붙인다. 이 규칙은 6차 대조 입찰 공고의 docparse 청크 경계에서 추론했다([docs/mission/chunk11.md](docs/mission/chunk11.md)). H1 545건(암호 문서 2건 제외)의 호환 계층 청크 가운데 절 경로가 채워진 청크는 7,923 / 9,839(80.53%)다. 환경 변수 `DOCPARSE_ENGINE_HEADINGS=1`을 주면 docparse 제목은 그대로 두고 엔진이 제목으로 본 줄을 주변 docparse 제목에 단계를 맞춰 더한다. 40자를 넘는 줄은 문장 끝이 없고 빼면 내용이 앞 형제 제목 아래로 넘어갈 때만 더한다. 켬에서는 제목이 5,846개에서 6,777개로 늘고, 절 경로가 채워진 청크가 8,740 / 10,106(86.48%)가 된다. 더한 제목의 단계가 바로 뒤 docparse 제목보다 깊어 범위가 비는 경우는 0건이다. 단계 맞춤으로 더한 제목을 50개씩 두 번 뽑아 읽었을 때 틀린 제목은 2개와 3개였다([docs/mission/headopt8.md](docs/mission/headopt8.md)). 이 변수를 주지 않은 출력은 약한 제목 규칙을 넣은 뒤(ee367f3)까지 변수를 더하기 전 커밋(3eac41b)과 545건 모두 같았다(문서·청크·표 격자 출력 repr의 SHA-256으로 비교). 0·1 밖의 값을 주면 경고를 남기고 주지 않은 것과 같이 동작한다. 그 뒤 표 칸 줄마다 빈칸·U+00A0·U+3000 묶음을 빈칸 하나로 접고 앞뒤 빈칸을 걷게 해(docparse가 칸 줄을 다듬는 규칙, 회사 3차 대조), 끔·켬 모두 202건에서 칸 글과 그 글에서 나온 문단 글·제목 글·절 경로·청크 경계가 바뀌었다. 바뀐 값은 빈칸만 다르고, 공백을 걷어 비교하면 문서와 표 격자 출력이 545건 모두 같다. 호환 계층은 `importlib.metadata.version("docparse")`와 rea 서식의 `docparse_version`으로 docparse와 같은 `0.4.0`을 내고, docengine 판은 `docparse.engine_version()`으로 얻는다. `read_table_grid`는 `HwpExtractor(visible_tables=False).extract_with_layout`을 거쳐 표 격자를 만들고, 표 서식의 빈 `style`에 경고를 남기지 않는다([docs/mission/table10.md](docs/mission/table10.md)). `read_hwp_view`는 파일을 한 번 읽어 같은 추출기 메서드로 표 격자를 만들고, rea 서식은 쪽마다 docparse 모양 글 층(`<svg class="text-layer"`)을 담는다([docs/mission/view11.md](docs/mission/view11.md)).
+hwp 제목은 문단 모양의 개요 수준뿐 아니라 번호 체계(「1.」「가.」「제N장」 등), 문단 스타일 이름, 문서 제목 조건으로도 고른다. 기본값은 확신이 높은 강한 제목을 올리고, 본문과 같은 크기라도 굵게 쓴 번호 줄(「가. 과업목적」)은 같은 꼴이 둘 이상이면 올린다. 기호로 시작하는 줄(「□ …」)은 같은 기호·자리·단계에서 아래에 본문이 딸린 줄이 둘 이상일 때만 약한 제목으로 올리고, 글자 크기·굵기만으로 고른 번호 없는 줄은 올리지 않는다. 규제영향분석서처럼 같은 서식을 되풀이하는 문서에서는 같은 글로 되풀이되는 굵은 괄호 머리(「< 규제 개요 >」) 가운데 바로 뒤에 본문이 있고 다음 번호 제목이 1로 다시 시작하는 줄도 올려, 앞 서식의 번호 절을 거기서 닫는다. 새 번호 절이 상위 절 머리를 못 고르는 문서에서는 뒤 내용을 덮는다. 원본에서 그 위 절 머리가 새로 시작하는데 엔진이 그 머리(번호 없는 큰 줄, 굵지 않은 서식 머리, 「6 경고 및 표시」처럼 번호 체계로 읽지 못하는 줄, 목차로 잘못 본 별첨 상자 등)를 고르지 못하면 새 절이 다음 제목 앞까지 이어진다. 표가 문단에 붙은 번호 절(「② 이해관계자 의견수렴」)은 본문 없는 목록 줄로 보고 지우므로, 앞 절(「① 대안의 비교」)이 그 표까지 덮는다. H1에서 제목이 바뀐 58건의 경로가 바뀐 청크 1,469개 가운데 136개는 1c41354에서 맞던 경로 대신 이렇게 틀린 조상을 받는다([docs/mission/weakhead8.md](docs/mission/weakhead8.md) 4.4절). 위 표의 80.0%는 경로가 채워진 비율이고 맞는 비율이 아니다. 경로가 맞는지는 규칙을 다듬으며 읽은 표본 84건에서만 확인했다. docparse 0.4.0 호환 계층은 기본값에서 docparse처럼 스타일 이름과 개조식 묶음으로만 제목을 정한다. 개조식 묶음에서는 유니코드 로마 숫자 장 줄을 표지로 보지 않고, 「o」 뒤에 공백이 오면 ○처럼 기호 머리로 보며, 제목이 하나도 없는 문서는 맨 바깥 단독 항목도 제목으로 올린다([docs/mission/head10.md](docs/mission/head10.md)). 그런 문서에서는 제목처럼 읽히는 「1.」 줄이 첫머리 요약 문장 기호 줄(◇ 등)의 항목도 닫는다. 또 문서의 다른 제목 유무와 관계없이 올라간 항목 아래 하나뿐인 「o」·「ㅇ」 줄은 묶음 조건을 채우면 제목이 된다([docs/mission/head11.md](docs/mission/head11.md)). hwp 5.0 문단·제목 글은 docparse처럼 공백 묶음을 빈칸 하나로 접고, 낱자를 띄운 말을 붙이며, 가로줄 글자만 있는 장식 줄을 내지 않는다([docs/mission/text10.md](docs/mission/text10.md)). 표 칸 글도 낱자를 띄운 말을 붙이고, 표 격자는 장식 줄을 문단으로 남기며, 묶음 승격으로 올린 제목은 줄 머리 표지 글자를 `list_marker`로 남긴다([docs/mission/form11.md](docs/mission/form11.md)). 호환 계층 청크도 docparse처럼 그 제목으로 나눈 절마다 끊고, 80자 미만 절만 이웃 절에 붙이며, 양식 머리말로 표시한 요소(`in_metadata`)를 넣지 않는다([docs/mission/chunk10.md](docs/mission/chunk10.md)). 상한을 넘는 절은 제목처럼 읽히는 「1.」·「가.」 번호 줄마다 하위 절로 나누고, 80자 미만 하위 절만 이웃 하위 절에 붙인다. 이 규칙은 6차 대조 입찰 공고의 docparse 청크 경계에서 추론했다([docs/mission/chunk11.md](docs/mission/chunk11.md)). H1 545건(암호 문서 2건 제외)의 호환 계층 청크 가운데 절 경로가 채워진 청크는 7,923 / 9,839(80.53%)다. 환경 변수 `DOCPARSE_ENGINE_HEADINGS=1`을 주면 docparse 제목은 그대로 두고 엔진이 제목으로 본 줄을 주변 docparse 제목에 단계를 맞춰 더한다. 40자를 넘는 줄은 문장 끝이 없고 빼면 내용이 앞 형제 제목 아래로 넘어갈 때만 더한다. 켬에서는 제목이 5,846개에서 6,777개로 늘고, 절 경로가 채워진 청크가 8,740 / 10,106(86.48%)가 된다. 더한 제목의 단계가 바로 뒤 docparse 제목보다 깊어 범위가 비는 경우는 0건이다. 단계 맞춤으로 더한 제목을 50개씩 두 번 뽑아 읽었을 때 틀린 제목은 2개와 3개였다([docs/mission/headopt8.md](docs/mission/headopt8.md)). 이 변수를 주지 않은 출력은 약한 제목 규칙을 넣은 뒤(ee367f3)까지 변수를 더하기 전 커밋(3eac41b)과 545건 모두 같았다(문서·청크·표 격자 출력 repr의 SHA-256으로 비교). 0·1 밖의 값을 주면 경고를 남기고 주지 않은 것과 같이 동작한다. 그 뒤 표 칸 줄마다 빈칸·U+00A0·U+3000 묶음을 빈칸 하나로 접고 앞뒤 빈칸을 걷게 해(docparse가 칸 줄을 다듬는 규칙, 회사 3차 대조), 끔·켬 모두 202건에서 칸 글과 그 글에서 나온 문단 글·제목 글·절 경로·청크 경계가 바뀌었다. 바뀐 값은 빈칸만 다르고, 공백을 걷어 비교하면 문서와 표 격자 출력이 545건 모두 같다. 호환 계층은 `importlib.metadata.version("docparse")`와 rea 서식의 `docparse_version`으로 docparse와 같은 `0.4.0`을 내고, docengine 판은 `docparse.engine_version()`으로 얻는다. `read_table_grid`는 `HwpExtractor(visible_tables=False).extract_with_layout`을 거쳐 표 격자를 만들고, 표 서식의 빈 `style`에 경고를 남기지 않는다([docs/mission/table10.md](docs/mission/table10.md)). `read_hwp_view`는 파일을 한 번 읽어 같은 추출기 메서드로 표 격자를 만들고, rea 서식은 쪽마다 docparse 모양 글 층(`<svg class="text-layer"`)을 담는다([docs/mission/view11.md](docs/mission/view11.md)). `render_text`와 plain 청크는 docparse처럼 개조식 항목을 깊이마다 빈칸 둘씩 들여쓰고 이어지는 줄은 둘 더 들여쓰며, hwp 5.0 본문 개조식 줄의 `list_level`은 원문 줄 앞 공백으로 중첩한다. 개조식 제목 아래 줄에 제목 깊이를 더하는 규칙은 7차 대조 양식 표시 줄에서 추론했고, 6차 대조 자료의 docparse 청크 글자 수와는 맞지 않아 다음 대조에서 확인한다([docs/mission/indent12.md](docs/mission/indent12.md), [docs/mission/together12.md](docs/mission/together12.md)).
 
 변환 서버는 결과 보관·진행 중 요청을 공유하는 키에 비밀번호와 파일 이름을 넣어, 틀린 비밀번호나 다른 파일 이름의 요청이 남의 결과를 받지 않는다. 진행 중 변환을 기다리던 요청은 변환을 맡은 요청이 정본을 만든 뒤 그 요청의 출력(outputs) 단계에서 실패하면 그 오류를 받지 않고 스스로 다시 변환한다. 그때만 같은 문서를 한 번 더 변환한다. 서명 비밀값을 주면 convert·render·locate 모두 HMAC 서명이 맞지 않는 요청을 거절하고, 요청 크기 상한은 길이를 알리지 않은 본문에도 적용된다.
 
