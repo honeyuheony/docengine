@@ -16,10 +16,11 @@ INDENT = "  "
 _NOTE_MARKERS = frozenset("※*＊")
 
 
-def list_depths(blocks: Sequence[Element]) -> list[int | None]:
+def list_depths(blocks: Sequence[Element], *, heading_depth: bool = True) -> list[int | None]:
     """요소마다 개조식 항목의 들여쓰기 깊이. 항목(list_marker와 list_level이 있는 문단)이 아니면 None이다.
 
     깊이는 list_level - 1에, 참고 줄이 아니면 맨 안쪽부터 이어진 개조식 제목(list_marker가 있는 제목) 수 - 1을 더한다.
+    heading_depth가 거짓이면 제목 수를 더하지 않는다(plain 청크: 회사 양식 docparse 청크 글자 수로 측정함, docs/mission/together12.md).
     추론: 회사 양식 세 개의 docparse 표시용 본문에서 들여쓴 네 가지 자리(짝이 있는 6줄)와 들여쓰지 않은 줄을 모두 맞추는 가장 좁은 규칙이다(docs/mission/indent12.md).
     """
     depths: list[int | None] = []
@@ -38,7 +39,7 @@ def list_depths(blocks: Sequence[Element]) -> list[int | None]:
         raised = 0
         while raised < len(headings) and headings[-1 - raised][1]:
             raised += 1
-        nested = max(raised - 1, 0) if element.list_marker not in _NOTE_MARKERS else 0
+        nested = max(raised - 1, 0) if heading_depth and element.list_marker not in _NOTE_MARKERS else 0
         depths.append(max(element.list_level - 1, 0) + nested)
     return depths
 

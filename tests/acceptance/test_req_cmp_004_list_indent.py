@@ -137,8 +137,9 @@ def test_markdown_chunks_do_not_depend_on_list_fields() -> None:
     assert markdown(elements) == markdown(unlisted)
 
 
-def test_plain_chunks_of_a_report_indent_the_list_line_below_a_raised_heading() -> None:
+def test_plain_chunks_of_a_report_do_not_add_the_raised_heading_depth_that_render_text_adds() -> None:
     document = OkfDocument("report.hwp", "hwp", elements=okf_elements(report_form(), HwpSource()))
     plain = "\n".join(chunk.text for chunk in chunk_document(document, ceiling=1177, text_style="plain"))
 
-    assert "o 첫째 과제\n  - 세부 일정" in plain
+    assert "o 첫째 과제\n- 세부 일정" in plain
+    assert "o 첫째 과제\n  - 세부 일정" in render_text(document.elements)

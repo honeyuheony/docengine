@@ -99,7 +99,7 @@ def _canonical_parts(elements: list[Element], *, indent_lists: bool = False) -> 
     """
     parts: list[list[CanonicalElement]] = []
     budget = GridBudget()
-    depths = list_depths(elements) if indent_lists else [None] * len(elements)
+    depths = list_depths(elements, heading_depth=False) if indent_lists else [None] * len(elements)
     for number, (element, depth) in enumerate(zip(elements, depths, strict=True)):
         element_id = f"e{number}"
         part: list[CanonicalElement] = []
