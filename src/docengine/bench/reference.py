@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import math
 import re
 from collections.abc import Sequence
@@ -51,6 +52,8 @@ class ReferencePage:
     blank_images: frozenset[int] = frozenset()
     #: images 가운데 tiling pattern 칸으로 무늬를 칠한 비트맵의 번호. get_image_info는 이 비트맵을 패턴 원점(쪽 왼쪽 아래)에 둔다.
     pattern_images: frozenset[int] = frozenset()
+    #: 이 쪽을 읽은 PDF와 쪽 번호(0부터). 쪽 상자에 걸친 글자는 edge_chars가 필요할 때만 다시 읽는다.
+    source: tuple[Path, int] | None = None
 
 
 class Placed(Protocol):
@@ -158,11 +161,34 @@ def _drawn_xrefs(page: Any, listed: Sequence[Any], infos: Sequence[dict[str, Any
     return [item[0] for item in drawn]
 
 
+def edge_chars(page: ReferencePage) -> tuple[ReferenceChar, ...]:
+    """쪽 상자 밖으로 걸치거나 나간 정답 글자. MuPDF 기본값(TEXT_MEDIABOX_CLIP)이 chars에서 이 글자를 빼므로 그 쪽만 자르기를 끄고 다시 읽는다."""
+    return _edge_chars(*page.source) if page.source is not None else ()
+
+
+@functools.lru_cache(maxsize=64)
+def _edge_chars(path: Path, number: int) -> tuple[ReferenceChar, ...]:
+    flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_MEDIABOX_CLIP
+    with pymupdf.open(path) as document:
+        page = document[number]
+        rect = page.rect
+        found = []
+        for block in page.get_text("rawdict", flags=flags)["blocks"]:
+            for line in block.get("lines", []):
+                for span in line["spans"]:
+                    for char in span["chars"]:
+                        x0, y0, x1, y1 = char["bbox"]
+                        if char["c"].strip() and (x0 < rect.x0 or y0 < rect.y0 or x1 > rect.x1 or y1 > rect.y1):
+                            x, y = char["origin"]
+                            found.append(ReferenceChar(char["c"], x, y, span["font"], (x0, y0, x1, y1)))
+    return tuple(found)
+
+
 def read_reference(path: Path) -> list[ReferencePage]:
     pages = []
     blank_by_xref: dict[int, bool] = {}
     with pymupdf.open(path) as document:
-        for page in document:
+        for number, page in enumerate(document):
             # get_image_info(xrefs=True)는 그림마다 디코딩해 해시를 구해 느리다(16,384쪽 PDF에서 1,400초). xref는 내용 스트림의 Do 차례로 찾는다.
             infos = page.get_image_info()
             listed = page.get_images(full=True)
@@ -194,6 +220,7 @@ def read_reference(path: Path) -> list[ReferencePage]:
                     images,
                     frozenset(blank),
                     frozenset(pattern),
+                    (path, number),
                 )
             )
     return pages

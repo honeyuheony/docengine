@@ -21,6 +21,7 @@ from pathlib import Path
 
 import jsonschema
 import pytest
+from docx_table_fixture import FLOATING, document_part, table, table_docx, table_row
 
 from docengine import api
 from docengine.engines.base import Engine, EngineContext, EngineOptions
@@ -875,6 +876,52 @@ def test_req_eng_041_real_libreoffice_makes_pages_from_docx(clean_environment: p
     assert any(
         element.kind is Kind.PARAGRAPH and element.glyph_map for element in iter_all_elements(canonical.document)
     )
+
+
+def test_req_eng_041_libreoffice_receives_docx_with_word_table_layout(tmp_path: Path) -> None:
+    proof = tmp_path / "input.docx"
+    script = tmp_path / "fake_soffice"
+    script.write_text(
+        f"#!{sys.executable}\nimport shutil, sys\nshutil.copy(sys.argv[-1], {str(proof)!r})\nsys.exit(3)\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    source = table_docx(table([table_row("head", header=True), table_row("body", "outset")], FLOATING))
+    with pytest.raises(RenderFailed):
+        LibreOfficeBackend(str(script)).render(source, ".docx", None, 30.0)
+    received = document_part(proof.read_bytes())
+    assert "tblHeader" not in received
+    assert 'w:val="outset"' not in received
+
+
+@needs_real_libreoffice
+def test_req_eng_041_libreoffice_draws_floating_table_header_row_once() -> None:
+    import pymupdf  # type: ignore[import-untyped]
+
+    assert REAL_COMMAND is not None
+    rows = [table_row("HEADROW", header=True)] + [table_row(f"line {index}") for index in range(120)]
+    body = "<w:p><w:r><w:t>before</w:t></w:r></w:p>" + table(rows, FLOATING) + "<w:p/>"
+    pdf = LibreOfficeBackend(REAL_COMMAND).render(table_docx(body), ".docx", None, 120.0).pdf
+    with pymupdf.open(stream=pdf, filetype="pdf") as document:
+        pages = [page.get_text() for page in document]
+    # 고치기 전에는 LibreOffice 26.2.6이 이 표의 머리글 행을 1·2·3쪽에 모두 그렸다. Word는 떠 있는 표의 머리글 행을 반복하지 않는다.
+    assert len(pages) == 3
+    assert [index for index, text in enumerate(pages) if "HEADROW" in text] == [0]
+
+
+@needs_real_libreoffice
+def test_req_eng_041_libreoffice_places_outset_rows_like_single_rows() -> None:
+    import pymupdf
+
+    assert REAL_COMMAND is not None
+    bottoms = []
+    for border in ("outset", "single"):
+        source = table_docx(table([table_row(f"row {index}", border) for index in range(30)]) + "<w:p/>")
+        pdf = LibreOfficeBackend(REAL_COMMAND).render(source, ".docx", None, 120.0).pdf
+        with pymupdf.open(stream=pdf, filetype="pdf") as document:
+            lines = [line for block in document[0].get_text("dict")["blocks"] for line in block.get("lines", [])]
+            bottoms.append(next(line["bbox"][3] for line in lines if line["spans"][0]["text"].strip() == "row 29"))
+    # 고치기 전에는 outset 표의 마지막 행이 24.0pt 아래에 있었다(행마다 테두리 하나만큼). Word는 테두리를 한 번만 센다.
+    assert bottoms[0] == pytest.approx(bottoms[1], abs=0.1)
 
 
 def _macro_odt(proof: str) -> bytes:

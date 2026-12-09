@@ -4,7 +4,7 @@ import pymupdf
 import pytest
 from external_inputs import corpus_root
 
-from docengine.bench.reference import read_reference
+from docengine.bench.reference import edge_chars, read_reference
 
 
 def reference_pdf(relative: str) -> Path:
@@ -151,3 +151,27 @@ def test_read_reference_marks_blank_circle_bitmaps_in_market_survey_by_drawn_xre
     page = pages[103]
     assert len(page.images) == 82
     assert len(page.blank_images) == 22
+
+
+def _pdf_with_glyph_crossing_left_edge(folder: Path) -> Path:
+    """Excel·LibreOffice처럼 앞 가로 쪽에서 넘친 칸 글을 쪽 왼쪽 가장자리 밖에서 시작해 찍고, 칸 자르기 경로(x 10부터)로 가린다."""
+    document = pymupdf.open()
+    font = document.get_new_xref()
+    document.update_object(font, "<</Type/Font/Subtype/Type1/BaseFont/Times-Roman>>")
+    _write_page(
+        document, f"<</Font<</F1 {font} 0 R>>>>", b"q 10 0 190 300 re W n BT /F1 14 Tf -5.2 250 Td (ouple) Tj ET Q"
+    )
+    path = folder / "edge.pdf"
+    document.save(path)
+    return path
+
+
+def test_read_reference_leaves_glyph_crossing_page_edge_out_of_chars(tmp_path: Path) -> None:
+    [page] = read_reference(_pdf_with_glyph_crossing_left_edge(tmp_path))
+    assert [char.char for char in page.chars] == ["p", "l", "e"]
+
+
+def test_edge_chars_reads_glyph_crossing_page_edge_again(tmp_path: Path) -> None:
+    [page] = read_reference(_pdf_with_glyph_crossing_left_edge(tmp_path))
+    [char] = edge_chars(page)
+    assert char.char == "o" and char.box[0] < 0 < char.box[2]

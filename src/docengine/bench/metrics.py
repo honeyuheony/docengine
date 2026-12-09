@@ -10,7 +10,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from docengine.bench.reference import Placed, ReferenceChar, ReferencePage, merge_effect_strikes
+from docengine.bench.reference import Placed, ReferenceChar, ReferencePage, edge_chars, merge_effect_strikes
 from docengine.bench.result import Box, EngineGlyph, EnginePage, EngineResult, Rect
 
 #: 16.3 무결 문서: 글자 재현율(차례 무관) 하한.
@@ -37,6 +37,10 @@ GLYPH_IMAGE_HEIGHT = 2.0
 #: 다른 쪽에서 같은 그림을 찾을 때 폭·높이 허용 차(pt와 비율 가운데 큰 값). 검증 안 됨: 임의로 정한 값.
 IMAGE_SIZE_SLACK_PT = 5.0
 IMAGE_SIZE_SLACK_RATIO = 0.1
+#: 폭이나 높이가 이 값(pt) 미만인 정답 비트맵은 보이지 않으므로 그림으로 세지 않는다(56644.xlsx의 폭 0 그림이 0.000061pt로 찍힘).
+INVISIBLE_IMAGE_PT = 1.0
+#: 쪽 밖 넘침을 정답 글자와 맞댈 때 가장자리를 따라 잰 위치 차의 상한(쪽 변 길이 비율). 측정함: Tables.xlsx 7쪽 상자 가운데 위치 차 0.0052, 0.02는 그 네 배 가까이로 정했다(추측함).
+OVERFLOW_EDGE_SLACK = 0.02
 
 CONDITIONS = ("render", "page_count", "recall", "overflow", "image_missing", "overlap")
 JUDGMENT_CHANGES = (
@@ -48,6 +52,8 @@ JUDGMENT_CHANGES = (
     "그림 누락: 빈 비트맵 여부는 쪽 내용 스트림의 그림 그리기(Do) 차례를 정답 비트맵 차례와 짝지어 그 비트맵의 xref로 정한다. 이전에는 화소 크기가 같은 그림이 모두 빈 것일 때만 빈 것으로 봤다. 개수나 크기가 맞지 않는 쪽(Form XObject·인라인 그림 등)은 이전 방식대로 본다.",
     "겹침: 두 글자가 모두 수식 글꼴이면 같은 수식 안의 배치로 보고 세지 않는다. 수식 글자와 일반 글자의 겹침은 그대로 센다.",
     "잉크 F1: MuPDF SVG 래스터화는 clip-path를 무시하므로, 사각형 clipPath 안의 그림은 잘린 범위만 남긴 그림으로 바꿔 브라우저처럼 잘린 모양으로 센다. 사각형이 아닌 clipPath는 그대로 둔다.",
+    "그림 누락(2026-12-09, xlsxview13): 폭이나 높이가 1pt 미만인 정답 비트맵은 보이지 않으므로 그림으로 세지 않는다. 이전에는 폭이나 높이가 0 이하일 때만 뺐다(56644.xlsx의 폭 0 그림이 0.000061pt 비트맵으로 찍힘).",
+    "넘침(2026-12-09, xlsxview13): 쪽 밖으로 나간 출력 글자라도, 정답 같은 쪽의 같은 글자가 같은 가장자리 밖으로 나가 있고 가장자리를 따라 잰 위치가 쪽 변 길이의 2% 안이면 정답에도 있는 넘침이므로 세지 않는다. 정답 글자는 쪽 상자 자르기를 끄고 그 쪽만 다시 읽어 찾는다(MuPDF 기본 읽기는 자르기 경로에 가린 글자를 뺀다). 정답 PDF는 인쇄 배율을 쪽 크기로 나타내므로 위치는 쪽 크기 비율로 비교한다(Tables.xlsx 7쪽: 앞 가로 쪽 칸에서 넘친 글이 Excel과 LibreOffice 모두 쪽 왼쪽 가장자리에 걸림).",
 )
 
 
@@ -347,13 +353,38 @@ def _page_overlaps(kept: Sequence[_Kept], reference: Sequence[ReferenceChar]) ->
     return counts
 
 
-def _overflow(page: EnginePage, kept: Sequence[_Kept]) -> tuple[int, int]:
+def _crossed_edges(box: Box, width: float, height: float) -> list[tuple[str, float]]:
+    """상자가 넘은 가장자리마다 (가장자리, 그 가장자리를 따라 잰 상자 가운데 위치 ÷ 변 길이)."""
+    y_share = (box[1] + box[3]) / 2 / height if height else 0.0
+    x_share = (box[0] + box[2]) / 2 / width if width else 0.0
+    edges = [("left", box[0] < 0, y_share), ("top", box[1] < 0, x_share)]
+    edges += [("right", box[2] > width, y_share), ("bottom", box[3] > height, x_share)]
+    return [(edge, position) for edge, crossed, position in edges if crossed]
+
+
+def _also_outside_in_reference(char: _Kept, edges: list[tuple[str, float]], reference: ReferencePage | None) -> bool:
+    if reference is None:
+        return False
+    outside = [
+        _crossed_edges(other.box, reference.width, reference.height)
+        for other in (*reference.chars, *edge_chars(reference))
+        if other.char == char.char
+    ]
+    return all(
+        any(edge == other_edge and abs(position - other_position) <= OVERFLOW_EDGE_SLACK
+            for edges_of_other in outside for other_edge, other_position in edges_of_other)
+        for edge, position in edges
+    )  # fmt: skip
+
+
+def _overflow(page: EnginePage, kept: Sequence[_Kept], reference: ReferencePage | None) -> tuple[int, int]:
     plain = equation = 0
     for char in kept:
         box = char.glyph.box
         if box is None:
             continue
-        if box[0] < 0 or box[1] < 0 or box[2] > page.width or box[3] > page.height:
+        edges = _crossed_edges(box, page.width, page.height)
+        if edges and not _also_outside_in_reference(char, edges, reference):
             if _is_equation(char.glyph):
                 equation += 1
             else:
@@ -427,7 +458,7 @@ def _missing_images(
         present: list[Rect] = []
         uncovered: list[Rect] = []
         for number, image in enumerate(reference_page.images):
-            if image[2] <= 0 or image[3] <= 0:
+            if image[2] < INVISIBLE_IMAGE_PT or image[3] < INVISIBLE_IMAGE_PT:
                 continue
             if is_glyph_image(image, glyph_boxes):
                 counts["glyph_images"] += 1
@@ -466,7 +497,7 @@ def _missing_images(
 
 def integrity(result: EngineResult, reference: Sequence[ReferencePage]) -> IntegrityVerdict:
     """16.3 무결 문서: 그리기 성공, 쪽 수가 정답과 같음, 글자 재현율(차례 무관) 0.95 이상, 쪽 밖 넘침 0, 그림 누락 0, 겹침 0. 겹침은 서로 다른 줄의 글자 상자가 글자 높이의 30% 넘게 겹치는데 정답 PDF의 같은 글자 쌍은 겹치지 않는 경우다."""
-    # 16.3 문장보다 정밀하게 판정한 곳은 JUDGMENT_CHANGES에 있다(그림 누락 여섯, 겹침 하나, docs/m0/h1-integrity.md의 오검출 대응).
+    # 16.3 문장보다 정밀하게 판정한 곳은 JUDGMENT_CHANGES에 있다(그림 누락 일곱, 겹침 하나, 넘침 하나, docs/m0/h1-integrity.md의 오검출 대응).
     if not result.rendered:
         return IntegrityVerdict(dict.fromkeys(CONDITIONS, None) | {"render": False}, {"error": result.error})
     kept_pages = [
@@ -480,7 +511,7 @@ def integrity(result: EngineResult, reference: Sequence[ReferencePage]) -> Integ
     totals: collections.Counter[str] = collections.Counter()
     examples: list[str] = []
     for index, (page, kept) in enumerate(zip(result.pages, kept_pages, strict=True)):
-        plain, equation = _overflow(page, kept)
+        plain, equation = _overflow(page, kept, reference[index] if index < len(reference) else None)
         totals["overflow"] += plain
         totals["overflow_equation"] += equation
         overlaps = _page_overlaps(kept, reference[index].chars if index < len(reference) else ())

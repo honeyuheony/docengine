@@ -1,10 +1,12 @@
 import random
+from pathlib import Path
 
+import pymupdf
 import pytest
 
 from docengine.bench import metrics
 from docengine.bench.metrics import InkMask, Ratio
-from docengine.bench.reference import ReferenceChar, ReferencePage
+from docengine.bench.reference import ReferenceChar, ReferencePage, read_reference
 from docengine.bench.result import EngineGlyph, EnginePage, EngineResult
 
 
@@ -185,9 +187,55 @@ def test_integrity_fails_unordered_recall_below_095() -> None:
 
 def test_integrity_fails_glyph_box_outside_page() -> None:
     verdict = metrics.integrity(
-        rendered([engine_page([glyph("가", 195, 20)])]), [reference_page([ref_char("가", 195, 20)])]
+        rendered([engine_page([glyph("가", 195, 20)])]), [reference_page([ref_char("가", 185, 20)])]
     )
     assert verdict.conditions["overflow"] is False
+
+
+def test_integrity_overflow_ignores_glyph_the_reference_also_draws_past_the_same_edge() -> None:
+    verdict = metrics.integrity(
+        rendered([engine_page([glyph("가", 195, 20)])]), [reference_page([ref_char("가", 195, 20)])]
+    )
+    assert verdict.conditions["overflow"] is True
+
+
+def test_integrity_overflow_matches_reference_glyph_that_crosses_the_page_edge_in_the_pdf(tmp_path: Path) -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=200, height=300)
+    font = document.get_new_xref()
+    document.update_object(font, "<</Type/Font/Subtype/Type1/BaseFont/Times-Roman>>")
+    document.xref_set_key(page.xref, "Resources", f"<</Font<</F1 {font} 0 R>>>>")
+    contents = document.get_new_xref()
+    document.update_object(contents, "<<>>")
+    document.update_stream(contents, b"q 10 0 190 300 re W n BT /F1 14 Tf -5.2 250 Td (o) Tj ET Q")
+    document.xref_set_key(page.xref, "Contents", f"{contents} 0 R")
+    document.save(tmp_path / "edge.pdf")
+    output = [engine_page([glyph("o", -4, 50)])]
+    verdict = metrics.integrity(rendered(output), read_reference(tmp_path / "edge.pdf"))
+    assert verdict.details["overflow"] == 0
+
+
+def test_integrity_overflow_compares_edge_position_as_share_of_scaled_reference_page() -> None:
+    scaled = ReferencePage(width=400.0, height=600.0, chars=(ref_char("가", 395, 34),), images=())
+    verdict = metrics.integrity(rendered([engine_page([glyph("가", 195, 20)])]), [scaled])
+    assert verdict.conditions["overflow"] is True
+
+
+@pytest.mark.parametrize(
+    ("reference", "page"),
+    [
+        (ref_char("가", -5, 20), 0),
+        (ref_char("나", 195, 20), 0),
+        (ref_char("가", 195, 200), 0),
+        (ref_char("가", 195, 20), 1),
+    ],
+    ids=["opposite_edge", "other_char", "far_along_edge", "other_page"],
+)
+def test_integrity_overflow_still_counts_when_reference_overflow_differs(reference: ReferenceChar, page: int) -> None:
+    pages = [reference_page([]), reference_page([])]
+    pages[page] = reference_page([reference])
+    output = [engine_page([glyph("가", 195, 20)]), engine_page([])]
+    assert metrics.integrity(rendered(output), pages).details["overflow"] == 1
 
 
 def test_integrity_overflow_ignores_equation_font_and_rotated_glyphs() -> None:
@@ -224,6 +272,16 @@ def test_integrity_overlap_needs_vertical_overlap_above_30_percent_of_glyph_heig
 
 def test_integrity_fails_reference_image_without_rendered_image() -> None:
     verdict = metrics.integrity(rendered([engine_page([])]), [reference_page([], images=((50, 50, 60, 60),))])
+    assert verdict.conditions["image_missing"] is False
+
+
+def test_integrity_reference_bitmap_thinner_than_one_point_is_not_a_picture() -> None:
+    verdict = metrics.integrity(rendered([engine_page([])]), [reference_page([], images=((50, 50, 0.9, 60),))])
+    assert verdict.conditions["image_missing"] is True
+
+
+def test_integrity_reference_bitmap_one_point_wide_is_still_missing() -> None:
+    verdict = metrics.integrity(rendered([engine_page([])]), [reference_page([], images=((50, 50, 1.0, 60),))])
     assert verdict.conditions["image_missing"] is False
 
 

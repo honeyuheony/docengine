@@ -77,7 +77,7 @@ def test_a_list_line_of_an_open_marker_kind_is_its_sibling_even_when_indented_de
     assert [level for _, level in levels(okf_elements(canonical, HwpSource()))] == [1, 2, 1]
 
 
-def test_render_text_indents_list_lines_below_raised_list_headings_but_not_reference_lines() -> None:
+def test_render_text_indents_list_lines_by_list_level_only_even_below_raised_list_headings() -> None:
     elements = okf_elements(report_form(), HwpSource())
     elements.insert(4, Element(ElementKind.PARAGRAPH, 0, text="* 담당 부서", list_marker="*", list_level=1))
 
@@ -87,9 +87,9 @@ def test_render_text_indents_list_lines_below_raised_list_headings_but_not_refer
         "2. 추진 내용",
         "o 첫째 과제",
         "* 담당 부서",
-        "  - 세부 일정",
+        "- 세부 일정",
         "o 둘째 과제",
-        "  - 세부 예산",
+        "- 세부 예산",
         "3. 맺음말",
         "o 마지막 항목",
     ]
@@ -137,9 +137,9 @@ def test_markdown_chunks_do_not_depend_on_list_fields() -> None:
     assert markdown(elements) == markdown(unlisted)
 
 
-def test_plain_chunks_of_a_report_do_not_add_the_raised_heading_depth_that_render_text_adds() -> None:
+def test_render_text_and_plain_chunks_of_a_report_do_not_add_a_raised_heading_depth() -> None:
     document = OkfDocument("report.hwp", "hwp", elements=okf_elements(report_form(), HwpSource()))
     plain = "\n".join(chunk.text for chunk in chunk_document(document, ceiling=1177, text_style="plain"))
 
     assert "o 첫째 과제\n- 세부 일정" in plain
-    assert "o 첫째 과제\n  - 세부 일정" in render_text(document.elements)
+    assert "o 첫째 과제\n- 세부 일정" in render_text(document.elements)

@@ -35,7 +35,7 @@ from docparse._headings import title_like_list_line
 from docparse.chunk.model import Chunk
 from docparse.document import Element, ElementKind, OkfDocument
 from docparse.extractors.select import translate_parse_error
-from docparse.render import INDENT, indented_lines, list_depths
+from docparse.render import INDENT, edged_table_rows, indented_lines, list_depths
 
 _NO_LINE = Border("none", 0.0, "#000000")
 _NO_BORDERS = Borders(_NO_LINE, _NO_LINE, _NO_LINE, _NO_LINE)
@@ -99,7 +99,7 @@ def _canonical_parts(elements: list[Element], *, indent_lists: bool = False) -> 
     """
     parts: list[list[CanonicalElement]] = []
     budget = GridBudget()
-    depths = list_depths(elements, heading_depth=False) if indent_lists else [None] * len(elements)
+    depths = list_depths(elements) if indent_lists else [None] * len(elements)
     for number, (element, depth) in enumerate(zip(elements, depths, strict=True)):
         element_id = f"e{number}"
         part: list[CanonicalElement] = []
@@ -331,7 +331,7 @@ def _uncut_chunks(document: OkfDocument, ceiling: int, text_style: str) -> list[
     """줄 경계에서 자르기 전의 청크마다 그 청크에 든 요소 목록과 글을 짝으로 낸다."""
     elements = list(document.elements)
     parts = _canonical_parts(elements, indent_lists=text_style == "plain")
-    style = _style(text_style)
+    style = _style(text_style, elements)
 
     def size(markdown: str) -> int:
         return len(style(markdown))
@@ -355,8 +355,19 @@ def _uncut_chunks(document: OkfDocument, ceiling: int, text_style: str) -> list[
     return uncut
 
 
-def _style(text_style: str) -> Callable[[str], str]:
-    return plain_text if text_style == "plain" else str
+def _style(text_style: str, elements: list[Element]) -> Callable[[str], str]:
+    if text_style != "plain":
+        return str
+    budget = GridBudget()
+    edged: dict[str, str] = {}
+    for element in elements:
+        if element.kind == ElementKind.TABLE and element.table is not None:
+            edged.update(edged_table_rows(element.table, budget))
+    if not edged:
+        return plain_text
+    # md 정본은 markdown 청크와 같게 두어 docengine이 표를 같은 자리에서 나누고, 칸 앞뒤 빈칸은 plain 글에서 render_text 행으로 되돌린다.
+    # 상한보다 길어 docengine이 조각낸 행은 되돌리지 않는다(알려진 한계).
+    return lambda markdown: "\n".join(edged.get(line, line) for line in plain_text(markdown).split("\n"))
 
 
 def _chunks(document: OkfDocument, members: list[Element], whole: str, ceiling: int) -> list[Chunk]:

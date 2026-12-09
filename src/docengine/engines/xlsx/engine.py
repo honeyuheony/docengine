@@ -9,6 +9,7 @@ from docengine.engines.grid_model import check_sheet_grid, check_sheet_name, gri
 from docengine.engines.limits import LimitGuard
 from docengine.engines.ooxml import corrupt
 from docengine.engines.render import with_rendered_pages
+from docengine.engines.xlsx.korean_print import korean_print_copy
 from docengine.engines.xlsx.package import read_shared_strings, read_styles, read_workbook
 from docengine.engines.xlsx.worksheet import read_worksheet
 from docengine.model import (
@@ -52,9 +53,10 @@ class XlsxEngine(Engine):
             grids=grids,
         )
         # 인쇄 영역이 있는 통합 문서만 조판 백엔드로 인쇄 보기를 만든다(REQ-ENG-044).
-        return (
-            with_rendered_pages(canonical, data, FormatCode.XLSX, ctx, print_view=True) if has_print_area else canonical
-        )
+        if not has_print_area:
+            return canonical
+        printed = korean_print_copy(data, ctx.guard)
+        return with_rendered_pages(canonical, printed, FormatCode.XLSX, ctx, print_view=True)
 
 
 def _read_sheets(data: bytes, guard: LimitGuard) -> tuple[tuple[Sheet, ...], tuple[Element, ...], bool]:

@@ -1204,13 +1204,15 @@ def test_d07_body_groups_after_the_unfolded_table_of_contents_are_headings() -> 
 
 
 @pytest.mark.corpus
-def test_d10_flattened_numbered_list_paragraph_is_content_and_its_group_rises() -> None:
+def test_d10_flattened_numbered_list_box_lines_are_paragraphs_and_their_group_rises() -> None:
+    # 1×1 상자의 「1.」~「8.」 줄은 묶음 승격에서 한 문단(내용)으로 판정한 뒤 표지 줄마다 문단으로 나뉜다(bid13).
     elements = okf_document(company_sample("d10")).elements
-    block = next(e for e in elements if e.text.startswith("1. 이식 사례의 종류\n2. "))
-    after = elements[elements.index(block) + 1 :]
+    first = next(e for e in elements if e.text == "1. 이식 사례의 종류")
+    box = [e for e in elements if e.source_paragraph == first.source_paragraph]
+    after = elements[elements.index(box[-1]) + 1 :]
     report = next(e for e in after if e.text.strip() == "다. 사후 보고")
 
-    assert block.kind == ElementKind.PARAGRAPH
+    assert [(e.kind, e.list_marker) for e in box] == [(ElementKind.PARAGRAPH, f"{n}.") for n in range(1, 9)]
     assert (report.kind, report.level) == (ElementKind.HEADING, 2)
 
 

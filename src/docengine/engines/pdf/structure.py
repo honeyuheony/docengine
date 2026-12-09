@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import statistics
+import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -26,16 +27,25 @@ _HEADING_SIZE_RATIO = 1.08
 _HEADING_MAX_CHARS = 160
 _BOLD_HEADING_MAX_CHARS = 100
 _HEADING_MIN_CHARS = 2
+#: 본문과 같은 크기로 치는 차이(pt). 측정함: ODL 103은 같은 글꼴 크기가 11.288·11.293으로 적혀 있었고, 0.6pt로 넓히면 ODL 200건에서 틀린 제목만 6개 늘었다.
+_BODY_SIZE_ROUNDING_PT = 0.05
 #: 측정함: ODL 200건에서 굵은 글 3줄 이상 묶음과 그림·표 설명이 잘못 잡힌 제목의 큰 몫이었다.
 _MIN_EMPHASIZED_BLOCK = 3
 _CAPTION = re.compile(
     r"\s*(?:figure|fig\.?|table|chart|diagram|그림|표|사진|도표|차트)\s*[\dIVX〈<\[(:]", re.IGNORECASE
 )
+#: 장·부 번호만 있는 줄은 본문 크기·보통 굵기여도 제목이다. 측정함: ODL 200건에서 이 꼴 6줄 중 본문 크기로 놓친 정답이 2줄(151·153)이었다. 영어 단어만 본다.
+_CHAPTER_LABEL = re.compile(r"\s*(?:chapter|part)\s+(?:\d{1,3}|[ivxlc]+)\.?\s*", re.IGNORECASE)
+#: 설명 줄 바로 아래 이어지는 줄로 보는 틈(설명 줄 높이 배수). 측정함: ODL 070·130의 이어진 줄은 0.3~0.5배였고, 이 값에서 ODL 맞은 제목은 줄지 않았다.
+_CAPTION_LINE_GAP_RATIO = 0.6
+#: 제목 앞에 따로 떨어져도 줄 조각으로 보지 않는 절 번호(「2.2.」「Ⅳ.」「3)」).
+_LINE_MARKER = re.compile(r"[0-9IVXivxⅠ-Ⅻ]{1,4}(?:\.[0-9]{1,3}){0,2}[.)]?")
 #: 측정함: ODL 200건에서 소문자로 시작하는 글은 문장 조각이었다. 문장 부호로 끝나는 글까지 빼면 MHS가 0.74에서 0.68로 떨어져 넣지 않았다.
 _LOWERCASE_START = re.compile(r"\s*[a-z]")
 #: 측정함: ODL 200건에서 점선 목차, 문장 부호로 시작하는 조각, 수치 위주 글이 잘못 잡혔다. 재현은 줄지 않았다.
 _DOT_LEADER = re.compile(r"\.{4,}|…{2,}|(?:\. ){3,}")
-_LEADING_PUNCTUATION = re.compile(r"\s*[,.;:)\]}]")
+#: 각주 표지(* † ‡)로 시작하는 글은 각주·메모다. 측정함: ODL 200건에서 이렇게 시작하는 문단 11개 중 정답 제목은 0개였다.
+_LEADING_PUNCTUATION = re.compile(r"\s*[,.;:)\]}*†‡]")
 #: 점 하나나 둘로 이은 목차 줄 끝의 쪽 번호. 측정함: ODL 200건.
 _SHORT_LEADER_PAGE_NUMBER = re.compile(r"(?:\s\.|\.\.)\s*\d{1,4}\s*$")
 #: 같은 높이로 치는 차이(pt). 측정함: 나란한 글을 빼면 ODL 제목 오탐 30건이 줄고 맞은 제목 6건을 잃어 F1이 오른다. 3개 이상일 때만 빼면 F1이 낮았다.
@@ -126,11 +136,26 @@ def _continues_paragraph(previous: LineLayout, line: LineLayout) -> bool:
     return 0 < leading <= line.size * _PARAGRAPH_LEADING_RATIO and overlaps
 
 
+def _is_bold_label(paragraph: list[int], lines: Sequence[LineLayout]) -> bool:
+    """온통 굵은 한 줄이 쌍점으로 끝나면 아래 줄이 굵더라도 머리말 한 줄만으로 문단을 끝낸다(온통 굵은 안내문의 「As a boater:」).
+
+    쌍점으로 시작하는 줄(양식 칸 사이에 따로 그린 「:」)은 머리말이 아니다.
+    """
+    line = lines[paragraph[0]]
+    return (
+        len(paragraph) == 1 and line.bold and line.last_char in _LABEL_ENDINGS and line.first_char not in _LABEL_ENDINGS
+    )
+
+
 def group_paragraphs(lines: Sequence[LineLayout]) -> list[list[int]]:
     """읽는 차례로 이어지는 줄을 문단으로 묶어 줄 번호 목록을 돌려준다."""
     paragraphs: list[list[int]] = []
     for index in reading_order(lines):
-        if paragraphs and _continues_paragraph(lines[paragraphs[-1][-1]], lines[index]):
+        if (
+            paragraphs
+            and not _is_bold_label(paragraphs[-1], lines)
+            and _continues_paragraph(lines[paragraphs[-1][-1]], lines[index])
+        ):
             paragraphs[-1].append(index)
         else:
             paragraphs.append([index])
@@ -219,8 +244,8 @@ def _page_number_boxes(elements: Sequence[Element]) -> dict[int, list[Box]]:
 def _table_of_contents_ids(elements: Sequence[Element], candidates: set[str]) -> set[str]:
     """같은 높이 오른쪽에 쪽 번호만 놓인 줄이 한 쪽에 여럿이면 목차로 보고, 그런 줄을 가진 제목 후보를 돌려준다."""
     numbers = _page_number_boxes(elements)
-    # 쪽 번호 → (요소 id, 줄 위쪽 높이)
-    entry_lines: dict[int, set[tuple[str, float]]] = {}
+    # 쪽 번호 → (요소 id, 줄 위쪽 높이, 줄 왼쪽 끝)
+    entry_lines: dict[int, set[tuple[str, float, float]]] = {}
     for element in elements:
         for anchor in element.anchors:
             for line in anchor.boxes:
@@ -229,14 +254,123 @@ def _table_of_contents_ids(elements: Sequence[Element], candidates: set[str]) ->
                     number[0] > line[2] and abs((number[1] + number[3]) / 2 - middle) <= _SAME_ROW_PT
                     for number in numbers.get(anchor.page, ())
                 ):
-                    entry_lines.setdefault(anchor.page, set()).add((element.id, line[1]))
-    return {
-        element_id
-        for lines in entry_lines.values()
-        if len(lines) >= _MIN_TABLE_OF_CONTENTS_LINES
-        for element_id, _ in lines
-        if element_id in candidates
-    }
+                    entry_lines.setdefault(anchor.page, set()).add((element.id, line[1], line[0]))
+    pages = {page: lines for page, lines in entry_lines.items() if len(lines) >= _MIN_TABLE_OF_CONTENTS_LINES}
+    found = {element_id for lines in pages.values() for element_id, _, _ in lines if element_id in candidates}
+    return found | _unnumbered_entry_ids(elements, candidates - found, pages, numbers)
+
+
+def _unnumbered_entry_ids(
+    elements: Sequence[Element],
+    candidates: set[str],
+    pages: dict[int, set[tuple[str, float, float]]],
+    numbers: dict[int, list[Box]],
+) -> set[str]:
+    """목차 줄과 쪽 번호가 쪽 전체 줄의 절반 이상이고 쪽 번호가 오른쪽 끝을 맞춘 쪽에서, 목차 줄과 왼쪽 끝이 같고 글자 크기가 같은 후보가 둘 이상이면 쪽 번호 없는 목차 항목이다.
+
+    목차 제목은 한 쪽에 하나뿐이므로 같은 크기의 짝이 없어 남는다.
+    """
+    line_counts: Counter[int] = Counter()
+    for element in elements:
+        for anchor in element.anchors:
+            line_counts[anchor.page] += len(anchor.boxes)
+    aligned: dict[tuple[int, float], list[str]] = {}
+    for element in elements:
+        if element.id not in candidates or len(element.anchors) != 1 or not element.anchors[0].boxes:
+            continue
+        page, left = element.anchors[0].page, element.anchors[0].boxes[0][0]
+        lines = pages.get(page)
+        page_numbers = numbers.get(page, [])
+        # 절반: 검증 안 됨. ODL 목차 쪽 171·172는 0.91·0.92였고 다른 값과 비교하지 않았다. 목차 줄이 셋 이상인 ODL 25쪽 중 13쪽이 0.5 아래였다.
+        if not lines or (len(lines) + len(page_numbers)) * 2 < line_counts[page] or not _right_aligned(page_numbers):
+            continue
+        # 왼쪽 끝 맞춤에 세로 문턱 _SAME_ROW_PT를 그대로 쓴다. 검증 안 됨: 가로 거리로 따로 측정하지 않았다.
+        if any(abs(entry_left - left) <= _SAME_ROW_PT for _, _, entry_left in lines):
+            (size, _), _ = min(_style_chars(element).items(), key=lambda item: (-item[1], item[0]))
+            aligned.setdefault((page, size), []).append(element.id)
+    return {element_id for ids in aligned.values() if len(ids) > 1 for element_id in ids}
+
+
+def _right_aligned(boxes: Sequence[Box]) -> bool:
+    """쪽 번호의 절반 이상이 오른쪽 끝을 맞춘 한 열에 있다. 양식 칸의 체크 상자 글리프(c·d·e로 읽힘)는 여러 열에 흩어진다."""
+    rights = [box[2] for box in boxes]
+    # 측정함: 목차 줄이 셋 이상인 ODL 25쪽은 쪽 번호가 한 열에 100% 모이거나(7쪽) 47% 이하였다. 가로 맞춤 폭 _SAME_ROW_PT는 따로 측정하지 않았다.
+    return any(sum(abs(other - right) <= _SAME_ROW_PT for other in rights) * 2 >= len(rights) for right in rights)
+
+
+def _caption_continuation_ids(elements: Sequence[Element], candidates: set[str]) -> set[str]:
+    """그림·표 설명 꼬리표 바로 오른쪽 줄이나 설명 줄 바로 아래 붙은 줄은 설명의 나머지다(「Diagram 2 | 기관별 참여 …」)."""
+    pages: dict[int, list[Box]] = {}
+    for element in elements:
+        if element.kind == Kind.PARAGRAPH and _CAPTION.match(element.text or ""):
+            for anchor in element.anchors:
+                pages.setdefault(anchor.page, []).extend(anchor.boxes)
+    lines = sorted(
+        (element.anchors[0].page, element.anchors[0].boxes[0][1], element.id, element.anchors[0].boxes)
+        for element in elements
+        if element.id in candidates and len(element.anchors) == 1 and element.anchors[0].boxes
+    )
+    found: set[str] = set()
+    for page, _, element_id, boxes in lines:
+        first = boxes[0]
+        if any(_beside_caption(first, caption) or _under_caption(first, caption) for caption in pages.get(page, ())):
+            found.add(element_id)
+            pages[page].extend(boxes)
+    return found
+
+
+def _beside_caption(line: Box, caption: Box) -> bool:
+    height = caption[3] - caption[1]
+    overlaps = line[1] < caption[3] and caption[1] < line[3]
+    # 측정함: ODL 070의 꼬리표 옆 설명 줄은 1.14~1.33배였고 꼬리표 오른쪽 8배 안에 정답 제목은 없었다. 2배는 그 사이에서 고른 값이다.
+    return overlaps and 0 <= line[0] - caption[2] <= 2 * height
+
+
+def _under_caption(line: Box, caption: Box) -> bool:
+    height = caption[3] - caption[1]
+    overlaps = line[0] < caption[2] and caption[0] < line[2]
+    return overlaps and 0 <= line[1] - caption[3] <= _CAPTION_LINE_GAP_RATIO * height
+
+
+def _is_line_marker(text: str) -> bool:
+    """괄호·글머리 기호·절 번호만 있는 글은 제목 앞에 따로 떨어진 표지다(「「」, 「□」, 「2.2.」)."""
+    compact = "".join(text.split())
+    return bool(_LINE_MARKER.fullmatch(compact)) or all(unicodedata.category(char)[0] in "PS" for char in compact)
+
+
+def _line_fragment_ids(elements: Sequence[Element], candidates: set[str]) -> set[str]:
+    """줄 가운데가 따로 떨어진 후보는 문장 줄의 조각이다. 제목은 줄을 스스로 시작하고 끝낸다.
+
+    끝 줄 바로 오른쪽(줄 높이 두 배 안)에 소문자로 시작하는 글이 같은 높이로 붙거나, 첫 줄 바로 왼쪽(줄 높이 안)에 표지가 아닌 글이 같은 높이로 붙으면 조각이다.
+    """
+    starts: dict[int, list[Box]] = {}
+    ends: dict[int, list[tuple[str, Box]]] = {}
+    for element in elements:
+        if _LOWERCASE_START.match(element.text or "") and element.anchors and element.anchors[0].boxes:
+            starts.setdefault(element.anchors[0].page, []).append(element.anchors[0].boxes[0])
+        if _is_line_marker(element.text or ""):
+            continue
+        for anchor in element.anchors:
+            for box in anchor.boxes:
+                ends.setdefault(anchor.page, []).append((element.id, box))
+    found: set[str] = set()
+    # 후보 수 × 쪽의 줄 수만큼 비교한다. 제목 후보가 쪽 줄 수에 가까워지는 문서가 나오면 높이별로 묶어 줄인다.
+    for element in elements:
+        if element.id not in candidates or not element.anchors or not element.anchors[0].boxes:
+            continue
+        first, last = element.anchors[0].boxes[0], element.anchors[-1].boxes[-1]
+        # 측정함(ODL, 줄 높이 배수): 오른쪽 조각 0.56·1.15, 맞은 제목의 가장 가까운 오른쪽 소문자 글 4.88·왼쪽 이웃 1.26(두 단 논문)이라 왼쪽은 1배다.
+        if any(
+            abs(start[1] - last[1]) <= _SAME_ROW_PT and 0 <= start[0] - last[2] <= 2 * (last[3] - last[1])
+            for start in starts.get(element.anchors[-1].page, ())
+        ) or any(
+            other != element.id
+            and abs(end[1] - first[1]) <= _SAME_ROW_PT
+            and 0 <= first[0] - end[2] <= first[3] - first[1]
+            for other, end in ends.get(element.anchors[0].page, ())
+        ):
+            found.add(element.id)
+    return found
 
 
 def _without_emphasized_blocks(elements: Sequence[Element], emphasized: set[str]) -> set[str]:
@@ -269,7 +403,9 @@ def mark_headings(elements: Sequence[Element]) -> list[Element]:
         (size, bold), _ = min(_style_chars(element).items(), key=lambda item: (-item[1], item[0]))
         if size > body * _HEADING_SIZE_RATIO and len(text) < _HEADING_MAX_CHARS:
             enlarged[element.id] = size
-        elif bold and size == body and len(text) < _BOLD_HEADING_MAX_CHARS:
+        elif abs(size - body) <= _BODY_SIZE_ROUNDING_PT and (
+            (bold and len(text) < _BOLD_HEADING_MAX_CHARS) or _CHAPTER_LABEL.fullmatch(text)
+        ):
             emphasized.add(element.id)
     return headings_from_candidates(elements, enlarged, emphasized)
 
@@ -284,6 +420,8 @@ def headings_from_candidates(
         _side_by_side_ids(elements, found)
         | _table_of_contents_ids(elements, found)
         | _top_row_side_by_side_ids(elements, found)
+        | _caption_continuation_ids(elements, found)
+        | _line_fragment_ids(elements, found)
     )
     enlarged = {element_id: size for element_id, size in enlarged.items() if element_id not in excluded}
     emphasized -= excluded

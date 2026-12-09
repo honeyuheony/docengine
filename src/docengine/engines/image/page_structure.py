@@ -9,7 +9,7 @@ import itertools
 import re
 import statistics
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from docengine.engines.image.aligned_tables import figure_ink, find_aligned_grids
@@ -25,7 +25,7 @@ from docengine.engines.image.page_model import (
 )
 from docengine.engines.image.page_tables import read_tables
 from docengine.engines.pdf.structure import can_be_heading, headings_from_candidates
-from docengine.model import Element, GlyphRun
+from docengine.model import Element, GlyphRun, HeadingInfo, HeadingSource, Kind
 from docengine.model.address import page_block
 
 if TYPE_CHECKING:
@@ -65,6 +65,27 @@ _SENTENCE_END = re.compile(r"[^\W\d_]\.\s*$")
 _SENTENCE_STOP = re.compile(r"[.!?。]\W*$")
 #: 측정함: 영어 30건에서 본문보다 큰 수식 줄(「S = kB ln Ω, (2)」)이 제목으로 잡혔다.
 _FORMULA = re.compile(r"[=<>±×÷∑∫√≤≥]")
+#: 공문서 항목 번호 체계(1. → 가. → 1) → 가) → (1) → (가) → ① → ㉮)의 단계 차례. 번호 뒤에 글이 있어야 한다.
+_OUTLINE_NUMBERS = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"\d{1,2}\.(?!\d)",
+        r"[가-하]\.",
+        r"\d{1,2}\)",
+        r"[가-하]\)",
+        r"[(（]\d{1,2}[)）]",
+        r"[(（][가-하][)）]",
+        r"[①-⑳]",
+        r"[㉮-㉻]",
+    )
+)
+#: 한 쪽에 번호 행이 이만큼 있고 단계가 둘 이상이며, 깊은 단계일수록 줄 높이의 _MIN_OUTLINE_INDENT배 넘게 더 들여썼으면 개요 번호다.
+#: 측정함: parse-gold hwp-multi-002 3쪽의 단계 사이 들여쓰기는 17.6~37.6화소(줄 높이 중앙값 43.0의 0.41~0.87배)라 0.5배로는 걸리지 않았다.
+#: 행 수 3은 검증 안 됨: 번호 두 줄짜리 목록을 개요로 보지 않으려고 고른 값이다.
+_MIN_OUTLINE_ROWS = 3
+_MIN_OUTLINE_INDENT = 0.25
+#: PDF 제목 규칙(structure._MAX_HEADING_LEVEL)과 같은 값을 쓴다.
+_MAX_HEADING_LEVEL = 6
 
 
 @dataclass(frozen=True)
@@ -224,6 +245,68 @@ def _heading_candidates(
     return enlarged, emphasized
 
 
+def _outline_depth(text: str) -> int | None:
+    stripped = text.lstrip()
+    for depth, pattern in enumerate(_OUTLINE_NUMBERS):
+        match = pattern.match(stripped)
+        if match and stripped[match.end() :].strip():
+            return depth
+    return None
+
+
+def _outline_rows(groups: Sequence[list[OcrLine]]) -> dict[int, int]:
+    """개요 번호로 시작하는 행의 첫 상자 id → 쪽에 나온 단계 가운데 몇째인지. 쪽이 개요 번호 체계가 아니면 비어 있다."""
+    found: dict[int, tuple[int, float]] = {}
+    heights: list[float] = []
+    for group in groups:
+        for row in rows_of_lines(group):
+            heights.extend(line.box[3] - line.box[1] for line in row)
+            depth = _outline_depth(_row_text(row))
+            if depth is not None:
+                found[id(row[0])] = (depth, min(line.box[0] for line in row))
+    depths = sorted({depth for depth, _ in found.values()})
+    if len(found) < _MIN_OUTLINE_ROWS or len(depths) < 2:
+        return {}
+    lefts = {depth: statistics.median(left for each, left in found.values() if each == depth) for depth in depths}
+    indent = statistics.median(heights) * _MIN_OUTLINE_INDENT
+    if any(lefts[deeper] - lefts[shallower] < indent for shallower, deeper in itertools.pairwise(depths)):
+        return {}
+    rank = {depth: order for order, depth in enumerate(depths)}
+    return {key: rank[depth] for key, (depth, _) in found.items()}
+
+
+def _split_at_outline_rows(group: list[OcrLine], outline_rows: dict[int, int]) -> list[list[OcrLine]]:
+    parts: list[list[OcrLine]] = []
+    for row in rows_of_lines(group):
+        if not parts or id(row[0]) in outline_rows:
+            parts.append([])
+        parts[-1].extend(row)
+    return parts
+
+
+def _with_outline_headings(
+    elements: list[Element], paragraphs: Sequence[tuple[Element, list[OcrLine]]], outline_rows: dict[int, int]
+) -> list[Element]:
+    """개요 번호 문단(3행 이하)을 제목으로 바꾼다. 이미 제목인 번호 문단이 있으면 그 등급에서 단계 차례로 이어 매긴다."""
+    numbered: dict[str, int] = {}
+    for element, members in paragraphs:
+        rows = rows_of_lines(members)
+        if id(rows[0][0]) in outline_rows and len(rows) <= _MAX_HEADING_LINES:
+            numbered[element.id] = outline_rows[id(rows[0][0])]
+    if not numbered:
+        return elements
+    starts = [e.heading.level - numbered[e.id] for e in elements if e.id in numbered and e.heading is not None]
+    first = min(starts) if starts else max((e.heading.level for e in elements if e.heading is not None), default=0) + 1
+
+    def with_heading(element: Element) -> Element:
+        if element.id not in numbered or element.heading is not None:
+            return element
+        level = min(max(first + numbered[element.id], 1), _MAX_HEADING_LEVEL)
+        return replace(element, kind=Kind.HEADING, heading=HeadingInfo(level, HeadingSource.NUMBER_MARKER))
+
+    return [with_heading(element) for element in elements]
+
+
 def page_text_tables_and_headings(
     number: int, picture: PillowImage, scale_x: float, scale_y: float, lines: Sequence[OcrLine]
 ) -> tuple[list[GlyphRun], list[Element]]:
@@ -240,12 +323,16 @@ def page_text_tables_and_headings(
             grid for column in column_blocks(outside, gray) for grid in find_aligned_grids(column, scale, figure)
         ],
         min_ruled_width_lines=_MIN_RULED_TABLE_WIDTH,
+        faint_rules=True,
     )
     columns = column_blocks(found.lines_outside, gray)
     text_lines = [line for column in columns for line in column]
     inks = {id(line): ink for line in text_lines if (ink := line_ink(gray, line)) is not None}
     body = _style(text_lines, inks)
     groups = [paragraph for column in columns for paragraph in paragraphs_by_style(column, inks, body)]
+    outline_rows = _outline_rows(groups)
+    if outline_rows:
+        groups = [part for group in groups for part in _split_at_outline_rows(group, outline_rows)]
     runs: list[GlyphRun] = []
     paragraphs: list[tuple[Element, list[OcrLine]]] = []
     for block, members in enumerate(groups):
@@ -257,4 +344,5 @@ def page_text_tables_and_headings(
     if body is not None:
         enlarged, emphasized = _heading_candidates(paragraphs, inks, body)
         elements = headings_from_candidates(elements, enlarged, emphasized)
+    elements = _with_outline_headings(elements, paragraphs, outline_rows)
     return [*runs, *found.runs], insert_in_reading_place(elements, found.tables)

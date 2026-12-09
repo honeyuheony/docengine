@@ -1,7 +1,8 @@
 """docparse.render. render_text는 요소 목록을 원문 모양의 평문으로 잇는다.
 규칙은 회사 출력 비교의 docparse 본문 글 예(요소마다 한 줄, 표는 「| 칸 | 칸 |」 행과 머리 행 뒤 구분 줄)와 3차 대조 부록 A 2.10에서 가져왔다."""
 
-from collections.abc import Sequence
+import re
+from collections.abc import Callable, Sequence
 
 from docengine.errors import ParseError
 from docengine.model.grid import GridBudget, grid_slots
@@ -12,36 +13,17 @@ __all__ = ["render_text"]
 
 #: 개조식 항목 들여쓰기 한 단계. 깊이마다 빈칸 둘, 이어지는 줄은 둘 더(3차 대조 부록 A 2.10, 회사가 docparse 소스를 읽음).
 INDENT = "  "
-#: 감싼 개조식 제목의 깊이를 더하지 않는 참고 줄 표지(docparse가 따로 다루는 「※」·* 계열). 추론: 회사 일반 보고 양식의 「*」 줄 하나.
-_NOTE_MARKERS = frozenset("※*＊")
+_CELL_SPACE_RUN = re.compile(r"\s+")
 
 
-def list_depths(blocks: Sequence[Element], *, heading_depth: bool = True) -> list[int | None]:
-    """요소마다 개조식 항목의 들여쓰기 깊이. 항목(list_marker와 list_level이 있는 문단)이 아니면 None이다.
-
-    깊이는 list_level - 1에, 참고 줄이 아니면 맨 안쪽부터 이어진 개조식 제목(list_marker가 있는 제목) 수 - 1을 더한다.
-    heading_depth가 거짓이면 제목 수를 더하지 않는다(plain 청크: 회사 양식 docparse 청크 글자 수로 측정함, docs/mission/together12.md).
-    추론: 회사 양식 세 개의 docparse 표시용 본문에서 들여쓴 네 가지 자리(짝이 있는 6줄)와 들여쓰지 않은 줄을 모두 맞추는 가장 좁은 규칙이다(docs/mission/indent12.md).
-    """
-    depths: list[int | None] = []
-    headings: list[tuple[int, bool]] = []
-    for element in blocks:
-        if element.kind == ElementKind.HEADING:
-            level = element.level if element.level is not None else 1
-            while headings and headings[-1][0] >= level:
-                headings.pop()
-            headings.append((level, element.list_marker is not None))
-            depths.append(None)
-            continue
-        if element.kind != ElementKind.PARAGRAPH or element.list_marker is None or element.list_level is None:
-            depths.append(None)
-            continue
-        raised = 0
-        while raised < len(headings) and headings[-1 - raised][1]:
-            raised += 1
-        nested = max(raised - 1, 0) if heading_depth and element.list_marker not in _NOTE_MARKERS else 0
-        depths.append(max(element.list_level - 1, 0) + nested)
-    return depths
+def list_depths(blocks: Sequence[Element]) -> list[int | None]:
+    """개조식 항목(list_marker와 list_level이 있는 문단)의 들여쓰기 깊이 list_level - 1, 항목이 아니면 None(회사 8차 대조: docparse render_text 출력)."""
+    return [
+        max(element.list_level - 1, 0)
+        if element.kind == ElementKind.PARAGRAPH and element.list_marker is not None and element.list_level is not None
+        else None
+        for element in blocks
+    ]
 
 
 def indented_lines(text: str, depth: int, unit: str = INDENT) -> list[str]:
@@ -50,7 +32,27 @@ def indented_lines(text: str, depth: int, unit: str = INDENT) -> list[str]:
     return [unit * depth + first, *(unit * (depth + 1) + line if line else line for line in rest)]
 
 
-def _table_rows(table: Table, budget: GridBudget) -> list[str]:
+def shown_cell_text(text: str) -> str:
+    """표 행의 칸 글: 공백 묶음(줄바꿈 포함)을 빈칸 하나로 접고 칸 앞뒤 공백도 빈칸 하나로 남긴다(2차·8차 대조, mapping.md 「표 행의 칸 글」)."""
+    return _CELL_SPACE_RUN.sub(" ", text)
+
+
+def squeezed_cell_text(text: str) -> str:
+    return " ".join(text.split())
+
+
+def edged_table_rows(table: Table, budget: GridBudget) -> dict[str, str]:
+    """칸 앞뒤 공백까지 걷은 표 행 → render_text 표 행. 두 행이 다른 것만 담는다."""
+    return {
+        squeezed: shown
+        for squeezed, shown in zip(
+            _table_rows(table, budget, squeezed_cell_text), _table_rows(table, budget), strict=True
+        )
+        if squeezed != shown
+    }
+
+
+def _table_rows(table: Table, budget: GridBudget, shown_text: Callable[[str], str] = shown_cell_text) -> list[str]:
     """병합 칸 글은 시작 칸에만 둔다(병합 칸 표기 규칙 미확인)."""
     spans = ((cell.start_row, cell.start_col, cell.row_span, cell.col_span) for cell in table.cells)
     # 요소 목록은 호출자가 직접 만들 수 있어, num_rows·num_cols 크기의 격자를 만들기 전에 docengine과 같은 기준으로 막는다.
@@ -61,7 +63,7 @@ def _table_rows(table: Table, budget: GridBudget) -> list[str]:
     grid = [[""] * table.num_cols for _ in range(table.num_rows)]
     for cell in table.cells:
         if cell.start_row < table.num_rows and cell.start_col < table.num_cols:
-            grid[cell.start_row][cell.start_col] = " ".join(cell.text.split())
+            grid[cell.start_row][cell.start_col] = shown_text(cell.text)
     rows = ["| " + " | ".join(row) + " |" for row in grid]
     # 근거: 2차 대조의 docparse 줄 모양(머리 행 다음 구분 줄, 칸 안 이어진 공백은 하나).
     return rows[:1] + ["|" + " --- |" * table.num_cols] + rows[1:] if rows else rows

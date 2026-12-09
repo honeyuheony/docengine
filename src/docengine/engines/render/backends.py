@@ -26,6 +26,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 from docengine.engines.limits import memory_limit_bytes
+from docengine.engines.render.docx_tables import match_word_table_layout
 from docengine.errors import ErrorCode, ParseError
 from docengine.fonts import layout_font_files, layout_replacements
 from docengine.model import FormatCode
@@ -228,6 +229,8 @@ class LibreOfficeBackend(RenderBackend):
             settings, font_files = "", []
         else:
             settings, font_files = _replacement_settings(layout_replacements(font_aliases or {})), layout_font_files()
+        if extension.lower() == ".docx":
+            source = match_word_table_layout(source)
         pdf, version = self._convert(source, extension, "pdf", font_dir, timeout, settings, font_files)
         return RenderOutput(pdf, self.name, version)
 

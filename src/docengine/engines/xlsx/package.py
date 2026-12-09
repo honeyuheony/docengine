@@ -25,6 +25,7 @@ from docengine.model import CellFormat
 _DEFAULT_WORKBOOK = "xl/workbook.xml"
 _DEFAULT_SHARED_STRINGS = "xl/sharedStrings.xml"
 _DEFAULT_STYLES = "xl/styles.xml"
+_DEFAULT_THEME = "xl/theme/theme1.xml"
 
 
 _PRINT_AREA_NAME = "_xlnm.Print_Area"
@@ -61,6 +62,7 @@ class WorkbookParts:
     shared_strings_part: str | None
     styles_part: str | None
     has_print_area: bool = False
+    theme_part: str | None = None
 
 
 def _workbook_part(archive: zipfile.ZipFile, names: frozenset[str], guard: LimitGuard) -> str:
@@ -116,6 +118,7 @@ def read_workbook(archive: zipfile.ZipFile, guard: LimitGuard) -> WorkbookParts:
         ),
         styles_part=_related_part(relationships, workbook_part, "/styles", _DEFAULT_STYLES, names),
         has_print_area=workbook.has_print_area,
+        theme_part=_related_part(relationships, workbook_part, "/theme", _DEFAULT_THEME, names),
     )
 
 

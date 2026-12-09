@@ -1,6 +1,7 @@
 """docengine 정본 트리 → docparse OKF 요소 목록(heading·paragraph·table·image 네 종류의 평평한 목록).
 규칙의 근거와 docparse와 다른 곳: docs/compat/mapping.md 「정본 → OKF 요소 변환」."""
 
+import dataclasses
 import mimetypes
 import re
 from collections.abc import Iterator, Mapping, Sequence
@@ -13,7 +14,9 @@ from docengine.model.traverse import iter_draw_items
 from docengine.model.types import NOTE_KINDS, Image
 from docparse._headings import (
     ListLine,
+    box_list_line,
     compat_heading_levels,
+    leading_width,
     list_line,
     nest_list_levels,
     raise_engine_headings,
@@ -197,6 +200,12 @@ class _Flattener:
         self.engine_heading_paragraphs: dict[int, tuple[Element, int]] = {}
         #: id(OKF 문단) → 원문 글이 개조식 표지로 시작하는 hwp5 문단의 표지 종류와 줄 앞 공백 폭. 정리 단계 뒤 list_level을 다시 센다.
         self.list_lines: dict[int, ListLine] = {}
+        #: id(hwp5 1×1 표 요소) → (기준 문단 줄 앞 공백 폭, 칸 글 줄마다 그 줄을 낸 문단의 줄 앞 공백 폭). 표를 펼 때 나눌 조각을 정하는 데 쓴다.
+        self.box_line_widths: dict[int, tuple[int, list[int]]] = {}
+        #: id(1×1 표를 편 문단) → 개조식 표지 줄마다 나눌 (줄들, 표지와 개조식 줄). 제목 승격 뒤에 나눈다.
+        self.box_pieces: dict[int, list[tuple[list[str], tuple[str, ListLine] | None]]] = {}
+        #: id(상자를 나눈 문단) → 상자 번호. 상자 줄은 상자 뒤 본문 줄의 list_level을 바꾸지 않는다.
+        self.box_of: dict[int, int] = {}
         self.elements: list[Element] = []
         #: 정본 문단 id → 그 문단에서 만든 OKF 요소. 자리를 모르는 수식을 같은 문단 글에 덧붙일 때 찾는다.
         self.by_source: dict[str, Element] = {}
@@ -226,6 +235,12 @@ class _Flattener:
             self.notes_of.setdefault(self.note_owner[note.id], []).append(note)
         self.emitted_notes: set[str] = set()
         self.heading_levels = compat_heading_levels(canonical, source.styles)
+        #: 정본 문단 id → 원문 글(줄 앞 공백 포함). hwp5 1×1 표의 기준 문단 줄 앞 공백을 찾는다.
+        self.paragraph_texts = (
+            {element.id: element.text or "" for element in _all(document.body) if element.kind in _CELL_TEXT_KINDS}
+            if self.tidy_paragraphs
+            else {}
+        )
 
     def run(self, body: Sequence[CanonicalElement], furniture: Sequence[CanonicalElement] = ()) -> list[Element]:
         """차례는 docparse 0.4.0과 같다(3차 대조 부록 A 1.5·2.12와 4절). 단계 순서를 바꾸면 칸 그림 자리와 제목이 달라진다."""
@@ -239,17 +254,21 @@ class _Flattener:
             # 1) 요소 내기: 머리말·꼬리말 안 표도 머리말 제어 자리에서 본문 표 요소로 낸다(부록 A 1.5).
             self.elements = insert_blocks_in_record_order(self.elements, self.furniture_table_blocks(furniture))
             # 2) 공용 정리 단계: 1열 표·ruled=False 표 펴기. 3) 그 끝에서 표 뒤가 아닌 칸 그림의 칸 자리 비우기(부록 A 2.12).
-            self.elements = release_orphan_cell_pictures(normalize(self.elements))
+            self.elements = release_orphan_cell_pictures(normalize(self.join_text_boxes(self.elements)))
             # 4) 빈 문단 빼기: 글이 빈 문단은 add_text_element와 normalize가 처음부터 내지 않아 따로 걸러 낼 것이 없다.
         if self.heading_levels is not None:
-            # 5) 개조식 묶음 승격은 공용 층이라 풀린 문단과 펴진 문단도 대상이다(4절). 6) 경로는 그 뒤에 센다.
+            # 5) 개조식 묶음 승격은 공용 층이라 풀린 문단과 펴진 문단도 대상이다(4절).
             self.elements = raise_list_headings(self.elements, _is_note_line)
         if self.engine_heading_paragraphs:
             # 묶음 승격 뒤라서 docparse 규칙이 정한 제목과 단계는 그대로 두고, 남은 문단만 바꾼다.
             self.elements = raise_engine_headings(self.elements, self.engine_levels(), _is_note_line)
+        if self.box_pieces:
+            # 6) 묶음 승격 규칙은 상자를 한 문단으로 보던 출력에 맞춘 추론이라(d10 제목 138), 승격을 마친 뒤에 나눈다.
+            self.elements = self.split_text_boxes(self.elements)
         if self.list_lines:
             # 제목이 쌓인 줄을 닫으므로 모든 제목 승격 뒤에 센다.
-            self.elements = nest_list_levels(self.elements, self.list_lines)
+            self.elements = nest_list_levels(self.elements, self.list_lines, self.box_of)
+        # 7) 차례 번호와 절 경로는 요소가 모두 정해진 뒤에 센다.
         for order, (okf, path) in enumerate(zip(self.elements, element_section_paths(self.elements), strict=True), 1):
             okf.reading_order = order
             okf.section_path = path
@@ -455,6 +474,10 @@ class _Flattener:
 
     def cell_lines(self, element: CanonicalElement) -> Iterator[str]:
         """칸 문단마다 한 줄. 빈 문단과 공백뿐인 문단은 빈 줄로 남긴다(2차 대조: docparse는 빈 문단만 있는 칸을 「\\n」으로 남긴다)."""
+        return (line for line, _ in self.indented_cell_lines(element))
+
+    def indented_cell_lines(self, element: CanonicalElement) -> Iterator[tuple[str, int]]:
+        """cell_lines의 줄마다 (줄, 그 줄을 낸 정본 문단 원문의 줄 앞 공백 폭)."""
         if self.visible_tables and element.kind is Kind.TABLE_CELL and (box := _sole_text_box(element)) is not None:
             # 1×1 상자만 담은 칸은 그 상자를 담은 빈 줄 자리를 상자 글로 바꾼다(docparse 0.4.0 규칙).
             yield from self.text_box_lines(box)
@@ -468,20 +491,21 @@ class _Flattener:
                 continue
             if part.kind is Kind.FORMULA:
                 if part.id not in self.placed_formulas and part.text:
-                    yield _formula_text(part)
+                    yield _formula_text(part), 0
             elif part.kind in _CELL_TEXT_KINDS:
                 # 공백뿐인 문단(탭만 있는 문단 포함)은 다듬기 전처럼 빈 줄이다. docparse가 탭을 남기는지는 확인하지 못했다.
                 # hwp5 칸 문단도 정본 글 조각의 낱자 띄운 말을 붙인다(회사 양식 표 격자의 항목 이름 칸, 측정함).
                 text = self.with_notes(
                     part, in_cell=True, tidy=self.tidy_paragraphs and part.kind is not Kind.CODE_BLOCK
                 )
-                yield "\n".join(_clean_cell_line(line) for line in text.split("\n")) if text.strip() else ""
-            yield from self.cell_lines(part)
+                shown = "\n".join(_clean_cell_line(line) for line in text.split("\n")) if text.strip() else ""
+                yield shown, leading_width(part.text or "")
+            yield from self.indented_cell_lines(part)
 
-    def text_box_lines(self, box: CanonicalElement) -> Iterator[str]:
+    def text_box_lines(self, box: CanonicalElement) -> Iterator[tuple[str, int]]:
         """칸 안 상자 같은 깊은 개체의 문단은 글이 있을 때만 줄이 된다(docparse 0.4.0 규칙)."""
         for cell in box.children:
-            yield from (line for line in self.cell_lines(cell) if line.strip())
+            yield from ((line, width) for line, width in self.indented_cell_lines(cell) if line.strip())
 
     def add_table(self, table: CanonicalElement) -> None:
         """표 캡션은 표 caption 칸이 아니라 표 앞 문단이다(2차 대조: docparse는 캡션이 있는 표가 0개)."""
@@ -557,9 +581,11 @@ class _Flattener:
         number: str | None,
     ) -> None:
         """표나 표 조각 하나를 내고, 그 칸들의 그림을 모두 낸 뒤 겹 표를 낸다(docparse 0.4.0의 중첩 차례)."""
+        # 칸 글은 각주를 낸 것으로 표시하므로 칸마다 한 번만 만든다.
+        lines = {cell.id: list(self.indented_cell_lines(cell)) for cell in cells}
         piece.cells = [
             Cell(
-                "\n".join(self.cell_lines(cell)),
+                "\n".join(line for line, _ in lines[cell.id]),
                 cell.cell.row - first_row,
                 cell.cell.col,
                 cell.cell.row_span,
@@ -573,7 +599,60 @@ class _Flattener:
         )
         self.elements.append(element)
         self.by_source.setdefault(table.id, element)
+        # 선 없는 행으로 쪼개진 여러 행 1열 표의 1×1 조각은 상자가 아니다. 나누기 관측은 원본 1×1 상자뿐이다.
+        original = table.table
+        if (
+            self.tidy_paragraphs
+            and len(cells) == 1
+            and original is not None
+            and (original.rows, original.cols) == (1, 1)
+        ):
+            anchor = self.paragraph_texts.get(_owner_of_control(table.id), "")
+            widths = [width for line, width in lines[cells[0].id] for _ in line.split("\n")]
+            self.box_line_widths[id(element)] = (leading_width(anchor), widths)
         self.add_cell_objects(cells, first_row)
+
+    def join_text_boxes(self, elements: Sequence[Element]) -> list[Element]:
+        """hwp5 1×1 표를 normalize처럼 한 문단으로 펴고, 개조식 표지로 시작하는 줄마다 나눌 조각을 적어 둔다(mapping.md 「본문 상자 펴기」)."""
+        joined: list[Element] = []
+        for element in elements:
+            widths = self.box_line_widths.get(id(element))
+            if widths is None or element.table is None or not element.table.cells:
+                joined.append(element)
+                continue
+            pieces = _box_pieces(element.table.cells[0].text, *widths)
+            if not pieces:
+                continue
+            paragraph = dataclasses.replace(
+                element,
+                kind=ElementKind.PARAGRAPH,
+                text="\n".join(line for lines, _ in pieces for line in lines),
+                table=None,
+            )
+            self.box_pieces[id(paragraph)] = pieces
+            joined.append(paragraph)
+        return joined
+
+    def split_text_boxes(self, elements: Sequence[Element]) -> list[Element]:
+        """펴 둔 상자 문단을 조각마다 문단으로 나눈다. 표지 없는 줄은 앞 조각에 잇는다. 제목이 된 상자 문단은 그대로 둔다."""
+        split: list[Element] = []
+        for element in elements:
+            pieces = self.box_pieces.get(id(element))
+            if pieces is None or element.kind != ElementKind.PARAGRAPH:
+                split.append(element)
+                continue
+            for lines, item in pieces:
+                paragraph = dataclasses.replace(
+                    element,
+                    text="\n".join(lines),
+                    list_marker=item[0] if item else None,
+                    list_level=1 if item else None,
+                )
+                if item is not None:
+                    self.list_lines[id(paragraph)] = item[1]
+                self.box_of[id(paragraph)] = id(element)
+                split.append(paragraph)
+        return split
 
     def add_unruled_row(self, table: CanonicalElement, cells: Sequence[CanonicalElement], cols: int) -> None:
         """칸이 하나면 칸 안 차례대로 풀고, 둘 이상이면 1행 배치용 틀(ruled=False)로 낸 뒤 칸의 그림과 겹 표를 낸다."""
@@ -660,6 +739,23 @@ class _Flattener:
             image_error=image_error,
             table_cell=cell,
         )
+
+
+def _box_pieces(
+    text: str, anchor_width: int, widths: Sequence[int]
+) -> list[tuple[list[str], tuple[str, ListLine] | None]]:
+    """상자 줄의 들여쓰기는 상자를 놓은 문단보다 얕지 않다(추론: 회사 8차 대조 입찰 공고 상자 셋의 docparse list_level)."""
+    pieces: list[tuple[list[str], tuple[str, ListLine] | None]] = []
+    for raw, width in zip(text.split("\n"), widths, strict=True):
+        line = raw.strip()
+        if not line:
+            continue
+        item = box_list_line(line, max(anchor_width, width))
+        if item is not None or not pieces:
+            pieces.append(([line], item))
+        else:
+            pieces[-1][0].append(line)
+    return pieces
 
 
 def _first_page_of(elements: Sequence[CanonicalElement]) -> int | None:

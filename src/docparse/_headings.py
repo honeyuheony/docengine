@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 from docengine.engines.hwp.headings import _TOC_TAIL  # 엔진의 목차 줄 끝(탭·채움 점 뒤 쪽 번호)을 같이 쓴다.
-from docengine.engines.hwp.markers import typed_number
+from docengine.engines.hwp.markers import typed_list_marker, typed_number
 from docengine.model import Canonical, FormatCode, Kind
 from docengine.model import Element as CanonicalElement
 from docparse.document import Element, ElementKind
@@ -100,29 +100,59 @@ class ListLine:
     adjustable: bool
 
 
+def leading_width(raw: str) -> int:
+    """원문 글의 줄 앞 공백 폭."""
+    stripped = raw.lstrip("".join(_LEADING_WIDTHS))
+    return sum(_LEADING_WIDTHS[char] for char in raw[: len(raw) - len(stripped)])
+
+
 def list_line(raw: str, marker: str | None) -> ListLine | None:
     """원문 글(줄 앞 공백 포함)과 요소의 list_marker로 본 개조식 줄. 번호 줄(「가.」)은 표지가 없어도 다른 줄의 부모가 된다."""
     stripped = raw.lstrip("".join(_LEADING_WIDTHS))
-    width = sum(_LEADING_WIDTHS[char] for char in raw[: len(raw) - len(stripped)])
+    width = leading_width(raw)
     if marker is not None and stripped.startswith(marker):
         return ListLine(marker, width, True)
     kind = _list_marker(stripped) if typed_number(stripped) is not None else None
     return ListLine(kind, width, False) if kind is not None else None
 
 
-def nest_list_levels(elements: Sequence[Element], lines: Mapping[int, ListLine]) -> list[Element]:
+def box_list_line(text: str, width: int) -> tuple[str, ListLine] | None:
+    """펴진 상자 줄(줄 앞 공백을 걷은 글)의 (list_marker, ListLine). 번호 줄에도 표지를 달고, ListLine.kind는 번호 체계다(mapping.md 「본문 상자 펴기」)."""
+    if (number := typed_number(text)) is not None:
+        return number.marker, ListLine(_list_marker(text) or number.marker, width, True)
+    if (typed := typed_list_marker(text)) is not None:
+        return typed[0], ListLine(typed[0], width, True)
+    return None
+
+
+def nest_list_levels(
+    elements: Sequence[Element], lines: Mapping[int, ListLine], boxes: Mapping[int, int] | None = None
+) -> list[Element]:
     """lines(id(요소) → 개조식 줄)의 문단 list_level을 원문 줄 앞 공백으로 다시 센 새 목록. 받은 요소는 고치지 않는다.
 
     제목은 쌓인 줄을 모두 닫는다. 쌓인 줄에 같은 표지 종류가 있으면 그 형제이고, 없으면 줄 앞 공백이 더 넓은 줄만 자식이 된다.
+    boxes(id(요소) → 상자 번호)의 상자 줄은 상자 앞까지 쌓인 줄 아래에서 세고, 상자가 끝나면 상자 앞의 쌓임으로 돌아간다.
+    상자 안의 「1.」 꼴 번호 줄은 쌓인 줄을 모두 닫는다(추론: 회사 8차 대조 입찰 공고 상자의 「1.」이 더 얕은 「타.」 아래에서도 1단계).
     근거: 회사 입찰 공고 양식의 기호 줄 21개(docparse list_level 2~3)가 이 규칙과 모두 맞았다(2026-12-07 양식 구조 자료, docs/mission/indent12.md).
     """
+    boxes = boxes or {}
     stack: list[ListLine] = []
+    before_box: list[ListLine] | None = None
+    box: int | None = None
     nested: list[Element] = []
     for element in elements:
+        here = boxes.get(id(element))
+        if here != box:
+            if before_box is not None:
+                stack = before_box
+            before_box = list(stack) if here is not None else None
+            box = here
         line = lines.get(id(element))
         if element.kind == ElementKind.HEADING:
             stack = []
         elif line is not None:
+            if box is not None and line.kind == _DECIMAL:
+                stack = []
             same = next((at for at in range(len(stack) - 1, -1, -1) if stack[at].kind == line.kind), None)
             if same is not None:
                 del stack[same:]

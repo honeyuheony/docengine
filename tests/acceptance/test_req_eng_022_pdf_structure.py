@@ -198,6 +198,35 @@ def test_req_eng_022_diagram_caption_is_not_a_heading() -> None:
     ]
 
 
+def _page_headings(*lines: tuple[float, float, str, float, str]) -> list[str]:
+    """본문 크기를 정하는 10pt 본문 줄 12개 위에 (x, y, 글, 크기, 글꼴) 줄을 더한 쪽의 제목을 돌려준다."""
+    body = [
+        (50, 500 + row * 14, "plain body text that sets the body size of this page here", 10, "helv")
+        for row in range(12)
+    ]
+    canonical = convert(pdf_of([*body, *lines])).canonical
+    return [element.text or "" for element in canonical.document.body if element.heading]
+
+
+def test_req_eng_022_bold_title_beside_a_diagram_label_is_part_of_the_caption() -> None:
+    lines = [
+        (60, 105, "Diagram 2", 10, "hebo"),
+        (120, 100, "Participation of Institutions in the Meeting of", 10, "hebo"),
+        (120, 113, "Indonesia 2021.", 10, "hebo"),
+    ]
+    assert _page_headings(*lines) == []
+
+
+def test_req_eng_022_bold_line_right_under_a_table_caption_is_part_of_the_caption() -> None:
+    caption = (50, 100, "Table 15.6. Observations of Returns on the Portfolio", 9, "hebo")
+    assert _page_headings(caption, (120, 112, "New Investment", 10, "hebo")) == []
+
+
+def test_req_eng_022_heading_a_paragraph_gap_below_a_caption_stays_a_heading() -> None:
+    caption = (50, 100, "Table 15.6. Observations of Returns on the Portfolio", 9, "hebo")
+    assert _page_headings(caption, (120, 130, "New Investment", 10, "hebo")) == ["New Investment"]
+
+
 def test_req_eng_022_korean_captions_are_not_headings_but_words_starting_alike_are() -> None:
     lines = [(100, "그림 3 조사 대상", 12, "korea"), (200, "표준 절차", 12, "korea")]
     assert _headings_of(*lines) == ["표준 절차"]
@@ -207,6 +236,48 @@ def test_req_eng_022_lowercase_fragment_is_not_a_heading() -> None:
     assert _headings_of((100, "below the line graph", 12, "helv"), (200, "Real Heading", 12, "helv")) == [
         "Real Heading"
     ]
+
+
+def _line_with_a_footnote_mark(rest_gap: float) -> list[tuple[float, float, str, float, str]]:
+    """「Review Figure 2.10」 끝에 위첨자 각주 번호를 달고 rest_gap만큼 띄워 소문자로 이어지는 글을 둔다."""
+    end = 50 + pymupdf.get_text_length("Review Figure 2.10", fontname="helv", fontsize=12)
+    return [
+        (50, 100, "Review Figure 2.10", 12, "helv"),
+        (end, 95, "23", 8, "helv"),
+        (end + rest_gap, 100, "below, which shows a line graph", 12, "helv"),
+    ]
+
+
+def test_req_eng_022_start_of_a_sentence_line_cut_by_a_footnote_mark_is_not_a_heading() -> None:
+    assert _page_headings(*_line_with_a_footnote_mark(rest_gap=12)) == []
+
+
+def _bold_words_after_a_raised_mark(
+    gap: float, lead: str = "If the value n"
+) -> list[tuple[float, float, str, float, str]]:
+    """보통 글 lead 끝에 위첨자 「2」를 달고 gap만큼 띄워 굵은 글을 둔다."""
+    end = 50 + pymupdf.get_text_length(lead, fontname="helv", fontsize=10)
+    return [
+        (50, 100, lead, 10, "helv"),
+        (end, 95, "2", 6, "helv"),
+        (end + 4 + gap, 100, "Is Odd Then", 10, "hebo"),
+    ]
+
+
+def test_req_eng_022_bold_words_right_after_other_text_on_the_same_line_are_not_a_heading() -> None:
+    assert _page_headings(*_bold_words_after_a_raised_mark(gap=3)) == []
+
+
+def test_req_eng_022_bold_heading_far_right_of_a_short_label_on_the_same_line_stays_a_heading() -> None:
+    assert _page_headings(*_bold_words_after_a_raised_mark(gap=200)) == ["Is Odd Then"]
+
+
+def test_req_eng_022_bold_heading_right_after_a_section_number_and_a_mark_stays_a_heading() -> None:
+    assert _page_headings(*_bold_words_after_a_raised_mark(gap=3, lead="1.2")) == ["Is Odd Then"]
+
+
+def test_req_eng_022_heading_with_lowercase_text_far_to_its_right_stays_a_heading() -> None:
+    assert _page_headings(*_line_with_a_footnote_mark(rest_gap=200)) == ["Review Figure 2.10"]
 
 
 def test_req_eng_022_block_of_bold_lines_is_not_headings() -> None:
@@ -276,11 +347,57 @@ def test_req_eng_022_bold_label_ending_with_a_colon_splits_from_the_lowercase_li
     ]
 
 
+def test_req_eng_022_bold_label_ending_with_a_colon_splits_from_the_bold_lines_below() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((50, 100), "As a boater:", fontsize=10, fontname="hebo")
+    page.insert_text((70, 114), "Check tidal conditions beforehand", fontsize=10, fontname="hebo")
+    page.insert_text((70, 128), "Stay within marked channels", fontsize=10, fontname="hebo")
+    assert body_of(convert(document.tobytes()).canonical) == [
+        "As a boater:",
+        "Check tidal conditions beforehand Stay within marked channels",
+    ]
+
+
+def test_req_eng_022_lone_bold_colon_between_form_cells_does_not_split_the_bold_line_below() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((150, 100), ":", fontsize=10, fontname="hebo")
+    page.insert_text((50, 112), "Evaluation item quantitative", fontsize=10, fontname="hebo")
+    assert body_of(convert(document.tobytes()).canonical) == [": Evaluation item quantitative"]
+
+
+def test_req_eng_022_bold_line_ending_with_a_colon_inside_a_bold_paragraph_does_not_split_it() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((50, 100), "Members who signed before the deadline", fontsize=10, fontname="hebo")
+    page.insert_text((50, 114), "may choose one of these options:", fontsize=10, fontname="hebo")
+    page.insert_text((50, 128), "Keep the current plan for the year", fontsize=10, fontname="hebo")
+    assert body_of(convert(document.tobytes()).canonical) == [
+        "Members who signed before the deadline may choose one of these options: Keep the current plan for the year"
+    ]
+
+
 def test_req_eng_022_two_separate_bold_lines_stay_headings() -> None:
     assert _headings_of((100, "First Part", 10, "hebo"), (200, "Second Part", 10, "hebo")) == [
         "First Part",
         "Second Part",
     ]
+
+
+def test_req_eng_022_bold_line_written_a_rounding_step_larger_than_the_body_is_a_heading() -> None:
+    assert _headings_of((100, "01 - Find Open Resources", 10.005, "hebo")) == ["01 - Find Open Resources"]
+
+
+def test_req_eng_022_chapter_number_line_at_body_size_is_a_heading() -> None:
+    assert _headings_of((100, "CHAPTER 1.", 10, "helv"), (130, "CALIFORNIA", 12, "hebo")) == [
+        "CHAPTER 1.",
+        "CALIFORNIA",
+    ]
+
+
+def test_req_eng_022_chapter_number_inside_a_body_line_is_not_a_heading() -> None:
+    assert _headings_of((100, "Chapter 1 explains the method", 10, "helv")) == []
 
 
 def test_req_eng_022_dotted_table_of_contents_line_is_not_a_heading() -> None:
@@ -317,6 +434,53 @@ def test_req_eng_022_table_of_contents_entry_with_a_page_number_on_its_right_is_
     assert [element.text for element in body if element.heading] == ["Contents Page Title"]
 
 
+def _contents_page_headings(parts: list[str], entries_per_part: int, body_rows: int = 0) -> list[str]:
+    """제목 아래에 굵은 장 줄(쪽 번호 없음)과 쪽 번호를 단 절 줄을 번갈아 두고, 그 아래에 본문 줄을 body_rows만큼 둔다."""
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((50, 60), "Contents", fontsize=16, fontname="hebo")
+    y = 100
+    for part in parts:
+        page.insert_text((50, y), part, fontsize=12, fontname="hebo")
+        for row in range(entries_per_part):
+            y += 15
+            page.insert_text((50, y), f"Section {row + 1} of {part}", fontsize=10, fontname="helv")
+            page.insert_text((400, y), str(y // 10), fontsize=10, fontname="helv")
+        y += 30
+    for row in range(body_rows):
+        page.insert_text((50, y + 14 * row), "plain body text that sets the body size of this page", fontsize=10)
+    body = convert(document.tobytes()).canonical.document.body
+    return [element.text or "" for element in body if element.heading]
+
+
+def test_req_eng_022_chapter_lines_without_page_numbers_on_a_contents_page_are_not_headings() -> None:
+    assert _contents_page_headings(["Part One Overview", "Part Two Methods"], entries_per_part=3) == ["Contents"]
+
+
+def test_req_eng_022_headings_beside_a_few_numbered_lines_on_a_body_page_stay_headings() -> None:
+    parts = ["Part One Overview", "Part Two Methods"]
+    assert _contents_page_headings(parts, entries_per_part=3, body_rows=16) == ["Contents", *parts]
+
+
+def test_req_eng_022_headings_on_a_form_page_with_check_boxes_read_as_letters_stay_headings() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    y = 100
+    for heading in ["Mission Type", "Technology Field"]:
+        page.insert_text((50, y), heading, fontsize=12, fontname="hebo")
+        for row, x in enumerate([150, 260, 370]):
+            y += 15
+            page.insert_text((50, y), f"Option {row + 1}", fontsize=10, fontname="helv")
+            page.insert_text((x, y), "c", fontsize=10, fontname="helv")
+        y += 30
+    body = convert(document.tobytes()).canonical.document.body
+    assert [element.text for element in body if element.heading] == ["Mission Type", "Technology Field"]
+
+
+def test_req_eng_022_single_unnumbered_line_on_a_contents_page_stays_a_heading() -> None:
+    assert _contents_page_headings(["Part One Overview"], entries_per_part=4) == ["Contents", "Part One Overview"]
+
+
 def test_req_eng_022_heading_with_one_number_on_its_right_stays_a_heading() -> None:
     document = pymupdf.open()
     page = document.new_page(width=600, height=800)
@@ -335,6 +499,10 @@ def test_req_eng_022_heading_with_one_number_on_its_right_stays_a_heading() -> N
 
 def test_req_eng_022_fragment_starting_with_punctuation_is_not_a_heading() -> None:
     assert _headings_of((100, ", Chanjun Park", 12, "helv")) == []
+
+
+def test_req_eng_022_bold_note_starting_with_a_footnote_mark_is_not_a_heading() -> None:
+    assert _headings_of((100, "*Double these amounts for long tubes", 10, "hebo")) == []
 
 
 def test_req_eng_022_mostly_numeric_text_is_not_a_heading() -> None:
