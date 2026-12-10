@@ -1197,6 +1197,97 @@ def test_weak_headings_off_keeps_strong_headings_and_repeated_symbol_lines_with_
     assert [text for text, _, _ in found] == ["문서 제목", "□ 첫 주제", "1. 첫 절", "□ 둘째 주제"]
 
 
+def test_repeated_symbol_lines_naming_months_with_tables_are_headings_with_weak_headings_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(look_headings_module, "WEAK_HEADINGS", False)
+    found = headings(
+        para(BODY, size=11),
+        para("■ 3월", size=14),
+        big_table(),
+        para("■ 4월", size=14),
+        big_table(),
+        para(BODY, size=11),
+    )
+
+    assert [text for text, _, _ in found] == ["■ 3월", "■ 4월"]
+
+
+def test_symbol_line_with_digits_only_is_not_heading_with_weak_headings_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(look_headings_module, "WEAK_HEADINGS", False)
+    found = headings(
+        para(BODY, size=11), para("■ 3", size=14), big_table(), para("■ 4", size=14), big_table(), para(BODY, size=11)
+    )
+
+    assert found == []
+
+
+def test_symbol_lines_whose_body_is_masked_with_asterisks_are_headings_with_weak_headings_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(look_headings_module, "WEAK_HEADINGS", False)
+    found = headings(
+        para(BODY, size=15),
+        para("□ 추진배경", size=17),
+        para("○ ****************", size=15),
+        para("□ 추진계획", size=17),
+        para("○ ****************", size=15),
+        para(BODY, size=15),
+    )
+
+    assert [text for text, _, _ in found] == ["□ 추진배경", "□ 추진계획"]
+
+
+def test_numbered_lines_parted_only_by_a_year_line_are_empty_sections() -> None:
+    found = headings(
+        para(BODY),
+        para("1. 사업 개요", size=14, bold=True),
+        para("2026", size=10),
+        para("2. 추진 내용", size=14, bold=True),
+        para(BODY),
+    )
+
+    assert found == []
+
+
+def test_bold_body_size_supplementary_provisions_line_is_heading_with_weak_headings_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(look_headings_module, "WEAK_HEADINGS", False)
+    found = headings(
+        para("구세 조례 일부개정조례안", size=16, bold=True),
+        para(BODY, size=14),
+        para("제8조 중 「재산분」을 「사업소분」으로 한다.", size=14),
+        para("부      칙", size=14, bold=True),
+        para("이 조례는 공포한 날부터 시행한다.", size=14),
+    )
+
+    assert [(text, level) for text, level, _ in found] == [("구세 조례 일부개정조례안", 1), ("부      칙", 2)]
+
+
+def test_plain_body_size_supplementary_provisions_line_is_not_heading() -> None:
+    found = headings(para(BODY, size=14), para("부      칙", size=14), para(BODY, size=14))
+
+    assert found == []
+
+
+def test_repeated_bold_lines_numbered_after_a_label_are_headings_with_weak_headings_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(look_headings_module, "WEAK_HEADINGS", False)
+    found = headings(para(BODY), para("유형 1.", bold=True), para(BODY), para("유형 2.", bold=True), para(BODY))
+
+    assert [(text, level) for text, level, _ in found] == [("유형 1.", 1), ("유형 2.", 1)]
+
+
+def test_repeated_bold_table_captions_numbered_after_a_label_are_not_headings() -> None:
+    found = headings(
+        para(BODY), para("표 1. 연도별 현황", bold=True), big_table(), para("표 2. 지역별 현황", bold=True)
+    )
+
+    assert found == []
+
+
 def test_single_symbol_line_with_body_is_dropped_with_weak_headings_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(look_headings_module, "WEAK_HEADINGS", False)
     found = headings(para(BODY), para("□ 추진 배경", size=14, bold=True), para(BODY), para(BODY))

@@ -318,6 +318,13 @@ def test_integrity_tiling_pattern_bitmap_is_counted_as_pattern_fill_not_missing(
     assert verdict.details["pattern_images"] == 1
 
 
+def test_integrity_shading_fill_is_not_a_missing_picture() -> None:
+    reference = [ReferencePage(200.0, 300.0, (), ((0, 0, 200, 300),), shading_images=frozenset({0}))]
+    verdict = metrics.integrity(rendered([engine_page([])]), reference)
+    assert verdict.conditions["image_missing"] is True
+    assert verdict.details["shading_images"] == 1
+
+
 def test_integrity_bitmap_holding_output_text_missing_from_reference_text_is_text_bitmap() -> None:
     reference = [reference_page([ref_char("화", 60, 60)], images=((40, 40, 100, 30),))]
     output = [engine_page([glyph("2", 45, 60), glyph("화", 60, 60)])]
@@ -371,3 +378,14 @@ def test_integrity_overlap_counts_equation_glyph_over_text_glyph() -> None:
     output = [engine_page([glyph("수", 10, 20, line=0), glyph("", 12, 22, line=None, font="HYhwpEQ")])]
     reference = [reference_page([ref_char("수", 10, 20), ref_char("", 10, 40)])]
     assert metrics.integrity(rendered(output), reference).conditions["overlap"] is False
+
+
+def test_integrity_overlap_pairs_symbol_glyph_with_office_reference_private_use_char(tmp_path: Path) -> None:
+    from test_reference import symbol_pdf
+
+    # tdf169088.pptx 수식처럼 정답에서도 「=」와 「1」의 상자가 맞닿는다. 출력은 그 쌍을 다른 줄로 같은 자리에 그렸다.
+    reference = read_reference(symbol_pdf(tmp_path / "symbol.pdf"))
+    output = [engine_page([glyph("=", 50, 100, line=0), glyph("1", 57, 100, line=1)])]
+    verdict = metrics.integrity(rendered(output), reference)
+    assert verdict.details["overlap"] == 0
+    assert verdict.conditions["overlap"] is True

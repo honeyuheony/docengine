@@ -8,6 +8,7 @@ from __future__ import annotations
 import itertools
 import math
 import re
+import statistics
 from bisect import bisect_right
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -38,8 +39,12 @@ _MIN_LENGTH_PT = 4.0
 _MIN_BORDER_COVERAGE = 0.6
 #: 표의 최소 칸 수, 글 있는 칸의 최소 수와 비율. 측정함.
 _MIN_CELLS = 4
+#: 칠한 머리 행처럼 칸이 _MIN_CELLS보다 적은(3칸) 한 행 격자는 아래로 _MIN_TEXT_TABLE_ROWS행 이상 늘어날 때만 표다. 측정함: ODL 130, ODL 밖 940건.
+_MIN_HEADER_STRIP_CELLS = 3
 _MIN_FILLED_CELLS = 2
 _MIN_FILLED_RATIO = 0.3
+#: 글이 하나도 없는 열이 이보다 좁으면 왼쪽 열에 합친다. ODL 150의 빈 열은 11.5pt, ODL 밖 940건에서 이 규칙으로 바뀐 표 246개는 모두 칸 글이 같고 빈 열만 줄었다. 검증 안 됨: 15는 다른 값과 비교하지 않았다.
+_MAX_EMPTY_COLUMN_PT = 15.0
 #: 선이나 격자 자리가 이보다 많은 쪽은 표가 아닌 도면으로 본다. 연산량 상한이다. 검증 안 됨: 임의로 정한 값.
 _MAX_SEGMENTS = 2000
 _MAX_GRID_POSITIONS = 40_000
@@ -62,6 +67,8 @@ _MAX_RULED_COLUMNS = 20
 _MIN_RULED_ROWS = 2
 _MIN_MULTI_COLUMN_ROW_RATIO = 0.7
 _MIN_TWO_RULE_BAND_PT = 40.0
+#: 가로선 표에서 글줄 간격이 중앙값의 이 배보다 좁으면 칸 안 줄바꿈이다. 측정함: ODL 170 머리 칸 4.5pt, 본문 행 16.2pt.
+_WRAPPED_LINE_PITCH_RATIO = 0.5
 #: 행마다 선을 그은 표: 간격이 이 안인 같은 폭 선이 이만큼 이어지면 표 하나다. 측정함: H1 hwpctl_Action_Table을 작은 표로 쪼개지 않고, ODL 189처럼 표 둘이 놓인 쪽은 합치지 않는다.
 _MAX_RULED_ROW_STEP_PT = 50.0
 _MIN_RULED_ROW_CHAIN = 5
@@ -291,8 +298,22 @@ def _grid_of(horizontal: list[_Segment], vertical: list[_Segment]) -> Grid | Non
         if len(positions) != (last_row - first_row + 1) * (last_col - first_col + 1):
             return None
         bounds.append((first_row, first_col, last_row - first_row + 1, last_col - first_col + 1))
-    if len(bounds) < _MIN_CELLS:
+    if len(bounds) < (_MIN_HEADER_STRIP_CELLS if rows == 1 else _MIN_CELLS):
         return None
+    # 모든 칸이 걸쳐 지나는 격자선(칸 안의 짧은 선, 겹쳐 칠한 면의 변)은 빈 행·열만 만들므로 지운다.
+    kept_rows = sorted({0, rows, *(bound[0] for bound in bounds)})
+    kept_cols = sorted({0, cols, *(bound[1] for bound in bounds)})
+    ys, h_rails = [ys[index] for index in kept_rows], [h_rails[index] for index in kept_rows]
+    xs, v_rails = [xs[index] for index in kept_cols], [v_rails[index] for index in kept_cols]
+    bounds = [
+        (
+            kept_rows.index(row),
+            kept_cols.index(col),
+            kept_rows.index(row + row_span) - kept_rows.index(row),
+            kept_cols.index(col + col_span) - kept_cols.index(col),
+        )
+        for row, col, row_span, col_span in bounds
+    ]
     cells = []
     cell_at_position = {}
     for index, (row, col, row_span, col_span) in enumerate(sorted(bounds)):
@@ -345,7 +366,8 @@ def _grids_from_segments(horizontal: list[_Segment], vertical: list[_Segment]) -
     for group in _crossing_groups(joined_h, joined_v):
         # 닫기는 이미 격자인 무리만 늘린다. 칸 하나짜리 그림표 틀 아래 눈금이 표가 되지 않게 한다.
         if (grid := _grid_of(*group)) is not None:
-            grids.append(_grid_of(*_with_open_edges_closed(*group)) or grid)
+            closed = _grid_of(*_with_open_edges_closed(*group)) if len(grid.cells) >= _MIN_CELLS else None
+            grids.append(closed or grid)
     return sorted(grids, key=lambda grid: (grid.ys[0], grid.xs[0]))
 
 
@@ -503,6 +525,7 @@ def _ruled_grid(band: RuleBand, points: Sequence[tuple[float, float]]) -> Grid |
             return None
         if band.strict and (len(rows) < _MIN_TWO_RULE_ROWS or multi_column_ratio < _MIN_TWO_RULE_COLUMN_RATIO):
             return None
+    rows = _wrapped_lines_joined(rows)
     boundaries = [(above.bottom + below.top) / 2 for above, below in itertools.pairwise(rows)]
     ys = (band.top, *boundaries, band.bottom)
     if title_xs:
@@ -511,6 +534,22 @@ def _ruled_grid(band: RuleBand, points: Sequence[tuple[float, float]]) -> Grid |
         cells = _borderless_rows(xs, ys, 0, len(ys) - 1)
     grid = _grid_of_cells(xs, ys, cells)
     return grid if _has_enough_text(grid, points) else None
+
+
+def _wrapped_lines_joined(rows: Sequence[_TextRow]) -> list[_TextRow]:
+    """앞 글줄과의 간격이 띠 안 글줄 간격 중앙값의 _WRAPPED_LINE_PITCH_RATIO배보다 좁으면 같은 행의 줄바꿈이라 앞 행에 붙인다."""
+    pitches = [below.top - above.bottom for above, below in itertools.pairwise(rows)]
+    if not pitches:
+        return list(rows)
+    limit = statistics.median(pitches) * _WRAPPED_LINE_PITCH_RATIO
+    joined = [replace(rows[0], columns=set(rows[0].columns))]
+    for row, pitch in zip(rows[1:], pitches, strict=True):
+        if pitch < limit:
+            joined[-1].bottom = row.bottom
+            joined[-1].columns |= row.columns
+        else:
+            joined.append(replace(row, columns=set(row.columns)))
+    return joined
 
 
 def _is_blank_form(band: RuleBand, rows: Sequence[_TextRow], points: Sequence[tuple[float, float]]) -> bool:
@@ -676,12 +715,22 @@ def _stitched_runs(grids: Sequence[Grid], points: Sequence[tuple[float, float]])
     return merged
 
 
+def _crosses_column_edge(xs: Sequence[float], row_xs: Sequence[float]) -> bool:
+    """글줄의 이웃한 두 글자가 _MIN_COLUMN_GAP_PT보다 가까이 열 경계 양쪽에 있으면 경계를 건너는 문단 줄이다."""
+    ordered = sorted(row_xs)
+    return any(a < edge < b and b - a < _MIN_COLUMN_GAP_PT for edge in xs[1:-1] for a, b in itertools.pairwise(ordered))
+
+
 def _grown_down(grid: Grid, points: Sequence[tuple[float, float]], limit: float) -> Grid:
     """머리글 칸에만 선을 그린 표: limit 위의 글줄을 선 없는 행으로 늘린다."""
     previous = grid.ys[-1]
     rows: list[_TextRow] = []
     for row in _text_rows(grid.xs, points, grid.ys[-1], limit):
         if row.top - previous > _MAX_ROW_STEP_PT or len(row.columns) < _MIN_GROWN_ROW_COLUMNS:
+            break
+        # 칸이 적은 띠만 본다. 측정함: 모든 격자에 걸면 칸 글이 경계에 붙은 한국어 표가 늘지 못했다(ODL 밖 940건 중 15건).
+        strip = len(grid.cells) < _MIN_CELLS
+        if strip and _crosses_column_edge(grid.xs, [x for x, y in points if row.top <= y <= row.bottom]):
             break
         rows.append(row)
         previous = row.bottom
@@ -693,16 +742,28 @@ def _grown_down(grid: Grid, points: Sequence[tuple[float, float]], limit: float)
     return _grid_of_cells(grid.xs, ys, [*grid.cells, *_borderless_rows(grid.xs, ys, first_new_row, len(rows))])
 
 
-def _one_row_grids_settled(grids: Sequence[Grid], points: Sequence[tuple[float, float]]) -> list[Grid]:
-    """한 행 격자는 칸이 다 찼으면 아래로 늘리고, 일부만 찼으면 캡션 상자 같은 띠로 보아 버린다."""
+def _one_row_grids_settled(
+    grids: Sequence[Grid], points: Sequence[tuple[float, float]]
+) -> tuple[list[Grid], list[Grid]]:
+    """한 행 격자는 칸이 다 찼으면 아래로 늘리고, 일부만 찼거나 칸이 적은데 늘지 않으면 캡션 상자 같은 띠로 보아 버린다.
+
+    (남긴 격자, 칸이 적어 버린 띠)를 돌려준다.
+    """
     settled: list[Grid] = []
+    dropped_strips: list[Grid] = []
     for index, grid in enumerate(grids):
         if len(grid.ys) > 2:
             settled.append(grid)
         elif len(_filled_cells(grid, points)) == len(grid.cells):
             limit = grids[index + 1].ys[0] if index + 1 < len(grids) else float("inf")
-            settled.append(_grown_down(grid, points, limit))
-    return settled
+            grown = _grown_down(grid, points, limit)
+            if len(grid.cells) >= _MIN_CELLS or len(grown.ys) - len(grid.ys) >= _MIN_TEXT_TABLE_ROWS:
+                settled.append(grown)
+            else:
+                dropped_strips.append(grid)
+        elif len(grid.cells) < _MIN_CELLS:
+            dropped_strips.append(grid)
+    return settled, dropped_strips
 
 
 @dataclass(frozen=True)
@@ -830,22 +891,84 @@ def with_blank_columns_split(grid: Grid, glyphs: Sequence[PlacedGlyph]) -> Grid:
     return _grid_of_cells(tuple(round(x, 3) for x in xs), grid.ys, cells)
 
 
+def _empty_narrow_columns_merged(grid: Grid, points: Sequence[tuple[float, float]]) -> Grid:
+    """글이 없는 좁은 열을 왼쪽 열에 합친다. 그 열만 차지한 칸이 모두 비었고 왼쪽 칸과 행 나눔이 같을 때만 합친다."""
+    xs, cells = list(grid.xs), list(grid.cells)
+    for col in range(len(xs) - 2, 0, -1):
+        if xs[col + 1] - xs[col] >= _MAX_EMPTY_COLUMN_PT:
+            continue
+        cell_at = {(row, c): index for index, cell in enumerate(cells) for row, c in _positions(cell)}
+        own = [index for index, cell in enumerate(cells) if cell.col == col]
+        lefts = {index: cell_at[(cells[index].row, col - 1)] for index in own}
+        if any(
+            cells[index].col_span > 1
+            or _has_point(cells[index].box, points)
+            or (cells[lefts[index]].row, cells[lefts[index]].row_span) != (cells[index].row, cells[index].row_span)
+            for index in own
+        ):
+            continue
+        merged = {
+            lefts[index]: replace(
+                cells[lefts[index]],
+                col_span=cells[lefts[index]].col_span + 1,
+                box=(*cells[lefts[index]].box[:2], *cells[index].box[2:]),
+                borders=replace(cells[lefts[index]].borders, right=cells[index].borders.right),
+            )
+            for index in own
+        }
+        kept = [merged.get(index, cell) for index, cell in enumerate(cells) if index not in own]
+        cells = [
+            replace(
+                cell,
+                col=cell.col - (cell.col > col),
+                col_span=cell.col_span - (cell.col < col < cell.col + cell.col_span),
+            )
+            for cell in kept
+        ]
+        del xs[col]
+    if len(xs) == len(grid.xs):
+        return grid
+    return _grid_of_cells(tuple(xs), grid.ys, cells)
+
+
+def _has_point(box: Box, points: Sequence[tuple[float, float]]) -> bool:
+    return any(box[0] <= x <= box[2] and box[1] <= y <= box[3] for x, y in points)
+
+
+def _positions(cell: GridCell) -> list[tuple[int, int]]:
+    return [
+        (row, col)
+        for row in range(cell.row, cell.row + cell.row_span)
+        for col in range(cell.col, cell.col + cell.col_span)
+    ]
+
+
 def grids_with_text(
     grids: Sequence[Grid], points: Sequence[tuple[float, float]], rule_bands: Sequence[RuleBand] = ()
 ) -> list[Grid]:
     """글자 위치(points)를 보고 표가 될 격자를 위에서 아래 차례로 고른다. 후보가 겹치면 find_grids의 앞 순위가 이긴다."""
     ruled_grids = [ruled for band in rule_bands if (ruled := _ruled_grid(band, points)) is not None]
-    accepted: list[Grid] = []
-    for grid in grids:
-        # 가로선 표 안에 통째로 든 여러 열 격자는 줄무늬 행의 칸 면이다. 가로선 표가 행과 열을 정한다.
-        # 1열 격자(줄마다 칠한 코드 상자)는 그대로 둔다. 가로선 표가 글 사이 빈칸으로 열을 잘못 나누기 때문이다.
-        inside_ruled = any(_box_within(grid.box, ruled.box) for ruled in ruled_grids)
-        if inside_ruled and len(grid.xs) - 1 >= _MIN_RULED_COLUMNS:
-            continue
-        if _has_enough_text(grid, points) and not any(_boxes_overlap(grid.box, kept.box) for kept in accepted):
-            accepted.append(grid)
-    accepted.sort(key=lambda grid: (grid.ys[0], grid.xs[0]))
-    settled = _one_row_grids_settled(_stitched_runs(accepted, points), points)
+    # 버린 세 칸 띠가 같은 자리의 다른 후보(머리 행까지 그은 선 격자)를 가리지 않게, 띠를 버리면 그 띠를 빼고 다시 고른다.
+    dropped: list[Grid] = []
+    while True:
+        accepted: list[Grid] = []
+        for grid in grids:
+            if any(grid is strip for strip in dropped):
+                continue
+            # 가로선 표 안에 통째로 든 여러 열 격자는 줄무늬 행의 칸 면이다. 가로선 표가 행과 열을 정한다.
+            # 1열 격자(줄마다 칠한 코드 상자)는 그대로 둔다. 가로선 표가 글 사이 빈칸으로 열을 잘못 나누기 때문이다.
+            inside_ruled = any(_box_within(grid.box, ruled.box) for ruled in ruled_grids)
+            if inside_ruled and len(grid.xs) - 1 >= _MIN_RULED_COLUMNS:
+                continue
+            if _has_enough_text(grid, points) and not any(_boxes_overlap(grid.box, kept.box) for kept in accepted):
+                accepted.append(grid)
+        accepted.sort(key=lambda grid: (grid.ys[0], grid.xs[0]))
+        kept_grids, strips = _one_row_grids_settled(_stitched_runs(accepted, points), points)
+        if not strips:
+            break
+        dropped.extend(strips)
+    # 빈 열 합치기는 한 행 띠 고르기 뒤에 한다. 먼저 하면 칸 사이 빈 틈이 있는 제목 상자가 다 찬 띠가 되어 표로 늘어난다.
+    settled = [_empty_narrow_columns_merged(grid, points) for grid in kept_grids]
     for ruled in ruled_grids:
         if not any(_boxes_overlap(ruled.box, kept.box) for kept in settled):
             settled.append(ruled)

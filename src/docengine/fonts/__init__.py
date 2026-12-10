@@ -20,6 +20,8 @@ _SERIF_NAME = re.compile(
 #: PDF에 들어간 글꼴 이름의 앞머리(ABCDEF+)와 굵기 꼬리표.
 _SUBSET_PREFIX = re.compile(r"^[A-Z]{6}\+")
 _STYLE_SUFFIX = re.compile(r"[-, ]*(regular|bold|italic|oblique|medium|light)", re.IGNORECASE)
+#: 바꾸기 표에 넣는 reference_pc 값. near_width는 same_width와 똑같이 바꾸고, 다른 점은 폭이 같다고 보장하지 않는다는 뜻뿐이다.
+_REPLACED_ON_REFERENCE_PC = frozenset({"same_width", "near_width"})
 _DEFAULT_GENERAL = {
     "serif": "Noto Serif CJK KR",
     "sans-serif": "Noto Sans CJK KR",
@@ -33,7 +35,7 @@ class FontEntry:
     metric_compatible: str | None
     general: str
     in_table: bool
-    #: 정답 PC(한국어판 Windows·Office 16)에서의 모습. same_width: 이 이름을 metric_compatible과 폭이 같은 글꼴로 그린다, missing: 없다.
+    #: 정답 PC(한국어판 Windows·Office 16)에서의 모습. same_width: metric_compatible과 폭이 같다, near_width: 폭이 같지 않으나 가장 가까운 공개 글꼴이다, missing: 없다.
     reference_pc: str | None = None
 
 
@@ -59,7 +61,7 @@ def layout_replacements(aliases: Mapping[str, str]) -> dict[str, str]:
     pairs = {
         name: str(value["metric_compatible"])
         for name, value in _raw_table().items()
-        if value.get("reference_pc") == "same_width" and value["metric_compatible"]
+        if value.get("reference_pc") in _REPLACED_ON_REFERENCE_PC and value["metric_compatible"]
     }
     # reference_layout은 정답 PC가 그 글꼴 자리에 그린 글자 폭·줄 높이를 재현하는 LAYOUT_FONT_DIR의 글꼴이다(정답 PDF의 내장 글꼴로 측정함).
     pairs.update(

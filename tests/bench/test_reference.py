@@ -175,3 +175,48 @@ def test_edge_chars_reads_glyph_crossing_page_edge_again(tmp_path: Path) -> None
     [page] = read_reference(_pdf_with_glyph_crossing_left_edge(tmp_path))
     [char] = edge_chars(page)
     assert char.char == "o" and char.box[0] < 0 < char.box[2]
+
+
+def _shading_pdf(path: Path) -> Path:
+    """PowerPoint 슬라이드 배경처럼 축 방향 shading 패턴으로 쪽 전체를 칠한 PDF."""
+    document = pymupdf.open()
+    function = document.get_new_xref()
+    document.update_object(function, "<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0.69 0.31]/N 1>>")
+    pattern = document.get_new_xref()
+    document.update_object(
+        pattern,
+        f"<</PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 200 300]/Function {function} 0 R>>>>",
+    )
+    _write_page(document, f"<</Pattern<</P1 {pattern} 0 R>>>>", b"q /Pattern cs /P1 scn 0 0 200 300 re f Q")
+    document.save(path)
+    return path
+
+
+def test_read_reference_marks_shading_fill_as_shading_not_picture(tmp_path: Path) -> None:
+    [page] = read_reference(_shading_pdf(tmp_path / "shading.pdf"))
+    assert page.images == ((0.0, 0.0, 200.0, 300.0),)
+    assert page.shading_images == frozenset({0})
+    assert page.blank_images == frozenset()
+
+
+def symbol_pdf(path: Path) -> Path:
+    """Office 정답처럼 Symbol 글꼴 글자 「=」를 사설 영역 U+F03D로 적은(ToUnicode) 「=1」 한 줄."""
+    document = pymupdf.open()
+    page = document.new_page(width=200, height=300)
+    page.insert_text((50, 100), "=1", fontname="helv", fontsize=12)
+    font = document.get_page_fonts(0)[0][0]
+    cmap = document.get_new_xref()
+    document.update_object(cmap, "<<>>")
+    document.update_stream(
+        cmap,
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /S def 1 begincodespacerange <00> <FF>"
+        b" endcodespacerange 1 beginbfchar <3D> <F03D> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end",
+    )
+    document.xref_set_key(font, "ToUnicode", f"{cmap} 0 R")
+    document.save(path)
+    return path
+
+
+def test_read_reference_reads_symbol_private_use_char_like_engine_output(tmp_path: Path) -> None:
+    [page] = read_reference(symbol_pdf(tmp_path / "symbol.pdf"))
+    assert [char.char for char in page.chars] == ["=", "1"]

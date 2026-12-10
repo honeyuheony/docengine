@@ -54,6 +54,8 @@ JUDGMENT_CHANGES = (
     "잉크 F1: MuPDF SVG 래스터화는 clip-path를 무시하므로, 사각형 clipPath 안의 그림은 잘린 범위만 남긴 그림으로 바꿔 브라우저처럼 잘린 모양으로 센다. 사각형이 아닌 clipPath는 그대로 둔다.",
     "그림 누락(2026-12-09, xlsxview13): 폭이나 높이가 1pt 미만인 정답 비트맵은 보이지 않으므로 그림으로 세지 않는다. 이전에는 폭이나 높이가 0 이하일 때만 뺐다(56644.xlsx의 폭 0 그림이 0.000061pt 비트맵으로 찍힘).",
     "넘침(2026-12-09, xlsxview13): 쪽 밖으로 나간 출력 글자라도, 정답 같은 쪽의 같은 글자가 같은 가장자리 밖으로 나가 있고 가장자리를 따라 잰 위치가 쪽 변 길이의 2% 안이면 정답에도 있는 넘침이므로 세지 않는다. 정답 글자는 쪽 상자 자르기를 끄고 그 쪽만 다시 읽어 찾는다(MuPDF 기본 읽기는 자르기 경로에 가린 글자를 뺀다). 정답 PDF는 인쇄 배율을 쪽 크기로 나타내므로 위치는 쪽 크기 비율로 비교한다(Tables.xlsx 7쪽: 앞 가로 쪽 칸에서 넘친 글이 Excel과 LibreOffice 모두 쪽 왼쪽 가장자리에 걸림).",
+    "그림 누락(2026-12-09, pptxview14): 정답 쪽의 shading(그라데이션) 채우기는 비트맵이 아니므로 그림으로 세지 않는다(shading_images). MuPDF get_image_info가 화소 자료 없이(size 0) 채운 범위를 그림처럼 알려, 출력이 같은 그라데이션을 벡터로 그려도 누락으로 셌다(tdf105739.pptx 슬라이드 배경). 채우기 차이는 잉크 F1이 본다.",
+    "정답 글자 읽기(2026-12-09, pptxview14): 정답 PDF의 사설 영역 글자를 출력 글자와 같은 규칙(canonical_result.symbol_text: 기호 글꼴 U+F020~F0FF는 cp1252 글자, 평면 15는 U+F000)으로 읽는다. 이전에는 출력만 바꿔 Office 정답의 Symbol 글자(예: U+F03D)와 짝짓지 못했고, 짝 없는 글자의 겹침을 정답 쌍과 비교하지 못해 겹침으로 셌다(tdf169088.pptx 수식 q=1). 한글 정답 PDF는 이미 cp1252 글자를 낸다.",
 )
 
 
@@ -466,6 +468,8 @@ def _missing_images(
                 counts["blank_images"] += 1
             elif number in reference_page.pattern_images:
                 counts["pattern_images"] += 1
+            elif number in reference_page.shading_images:
+                counts["shading_images"] += 1
             elif page is not None and _covered_share(image, page.images, page.width, page.height) > IMAGE_COVER_RATIO:
                 present.append(image)
             else:
@@ -488,6 +492,7 @@ def _missing_images(
             "glyph_images",
             "blank_images",
             "pattern_images",
+            "shading_images",
             "text_bitmaps",
             "glyph_sized_images",
             "effect_copies",
@@ -497,7 +502,7 @@ def _missing_images(
 
 def integrity(result: EngineResult, reference: Sequence[ReferencePage]) -> IntegrityVerdict:
     """16.3 무결 문서: 그리기 성공, 쪽 수가 정답과 같음, 글자 재현율(차례 무관) 0.95 이상, 쪽 밖 넘침 0, 그림 누락 0, 겹침 0. 겹침은 서로 다른 줄의 글자 상자가 글자 높이의 30% 넘게 겹치는데 정답 PDF의 같은 글자 쌍은 겹치지 않는 경우다."""
-    # 16.3 문장보다 정밀하게 판정한 곳은 JUDGMENT_CHANGES에 있다(그림 누락 일곱, 겹침 하나, 넘침 하나, docs/m0/h1-integrity.md의 오검출 대응).
+    # 16.3 문장보다 정밀하게 판정한 곳은 JUDGMENT_CHANGES에 있다(그림 누락 여덟, 겹침 하나, 넘침 하나, 정답 글자 읽기 하나, docs/m0/h1-integrity.md의 오검출 대응).
     if not result.rendered:
         return IntegrityVerdict(dict.fromkeys(CONDITIONS, None) | {"render": False}, {"error": result.error})
     kept_pages = [

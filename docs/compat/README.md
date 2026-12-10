@@ -99,7 +99,7 @@ cd /path/to/agent-w/backend
 python -m pytest -q -rf 2>&1 | tee /tmp/agent-w-compat.txt
 ```
 
-- docengine은 문서를 spawn 방식의 작업 프로세스에서 읽는다. 그래서 `build_document`를 모듈 최상위에서 부르는 스크립트는 `BrokenPipeError`로 실패한다. 직접 쓰는 스크립트는 호출을 `if __name__ == "__main__":` 아래에 둔다. agent-w 시험이 이 오류로 실패하면 원인을 「spawn」으로 분류한다.
+- docengine은 문서를 별도 작업 프로세스에서 읽는다. 리눅스·macOS에서는 그 프로세스가 호출한 스크립트를 다시 읽지 않으므로 `build_document`를 모듈 최상위에서 불러도 된다. Windows에서 돌리거나 스크립트에 정의한 함수·클래스를 엔진에 넘기면 호출을 `if __name__ == "__main__":` 아래에 둔다(저장소 README 「읽는 형식」 절의 엔진 프로세스 문단). agent-w 시험이 「엔진 프로세스가 시작하지 못하고」로 시작하는 `ENGINE_CRASH`로 실패하면 원인을 「spawn」으로 분류한다.
 - 동작을 확인하지 못한 이름은 부르면 로거 `docparse.extractors.hwp.extract`에 WARNING을 남긴 뒤 `docparse._gap.CompatGapError`(「docparse 호환 계층은 …의 동작을 아직 정하지 않았습니다」)를 낸다. 이 오류로 실패한 시험은 따로 센다.
 - 비교를 위해 같은 시험을 docparse 0.4.0 환경에서도 한 번 돌려, 원래부터 실패하던 시험을 뺀다.
 

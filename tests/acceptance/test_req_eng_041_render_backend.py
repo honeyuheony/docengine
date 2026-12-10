@@ -22,6 +22,7 @@ from pathlib import Path
 import jsonschema
 import pytest
 from docx_table_fixture import FLOATING, document_part, table, table_docx, table_row
+from pptx_text_fixture import paragraph, part, pptx, run, text_box
 
 from docengine import api
 from docengine.engines.base import Engine, EngineContext, EngineOptions
@@ -922,6 +923,39 @@ def test_req_eng_041_libreoffice_places_outset_rows_like_single_rows() -> None:
             bottoms.append(next(line["bbox"][3] for line in lines if line["spans"][0]["text"].strip() == "row 29"))
     # 고치기 전에는 outset 표의 마지막 행이 24.0pt 아래에 있었다(행마다 테두리 하나만큼). Word는 테두리를 한 번만 센다.
     assert bottoms[0] == pytest.approx(bottoms[1], abs=0.1)
+
+
+def test_req_eng_041_libreoffice_receives_pptx_with_powerpoint_first_line(tmp_path: Path) -> None:
+    proof = tmp_path / "input.pptx"
+    script = tmp_path / "fake_soffice"
+    script.write_text(
+        f"#!{sys.executable}\nimport shutil, sys\nshutil.copy(sys.argv[-1], {str(proof)!r})\nsys.exit(3)\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    with pytest.raises(RenderFailed):
+        LibreOfficeBackend(str(script)).render(pptx(text_box(paragraph(run("Hello")))), ".pptx", None, 30.0)
+    # Calibri 18pt: 기본 위 여백 45720 EMU에서 1.152pt(14630 EMU)를 뺀다.
+    assert re.search(r'<a:bodyPr tIns="31090" bIns="60350"/>', part(proof.read_bytes()))
+
+
+@needs_real_libreoffice
+def test_req_eng_041_libreoffice_places_first_line_like_powerpoint() -> None:
+    import pymupdf
+
+    assert REAL_COMMAND is not None
+    source = pptx(text_box(paragraph(run("Baseline", font="Calibri")), '<a:bodyPr anchor="t"/>'))
+    pdf = LibreOfficeBackend(REAL_COMMAND).render(source, ".pptx", None, 120.0).pdf
+    with pymupdf.open(stream=pdf, filetype="pdf") as document:
+        spans = [
+            span
+            for block in document[0].get_text("rawdict")["blocks"]
+            for line in block.get("lines", [])
+            for span in line["spans"]
+        ]
+    baseline = spans[0]["chars"][0]["origin"][1]
+    # PowerPoint 첫 기준선 = 상자 위 100pt + 위 여백 3.6pt + 1.2×18×1950/2500(Calibri usWin 비율) = 120.448pt(tdf104786·tdf113198 정답과 같은 규칙).
+    # 고치기 전 LibreOffice 26.2.6은 121.52pt(상자 위 + 여백 + 글자 크기 근처)에 그렸다.
+    assert baseline == pytest.approx(120.448, abs=0.1)
 
 
 def _macro_odt(proof: str) -> bytes:

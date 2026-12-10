@@ -12,6 +12,7 @@ from typing import Any, Protocol
 
 import pymupdf as _pymupdf
 
+from docengine.bench.canonical_result import symbol_text
 from docengine.bench.result import Box, Rect
 
 #: 한글 PDF는 글자를 600dpi 장치 점(0.12pt) 단위로 찍는다(rea-hwp bench/accuracy.py).
@@ -52,6 +53,8 @@ class ReferencePage:
     blank_images: frozenset[int] = frozenset()
     #: images 가운데 tiling pattern 칸으로 무늬를 칠한 비트맵의 번호. get_image_info는 이 비트맵을 패턴 원점(쪽 왼쪽 아래)에 둔다.
     pattern_images: frozenset[int] = frozenset()
+    #: images 가운데 shading(그라데이션) 채우기의 번호. get_image_info가 화소 자료 없이(size 0) 채운 범위를 그림처럼 알린다.
+    shading_images: frozenset[int] = frozenset()
     #: 이 쪽을 읽은 PDF와 쪽 번호(0부터). 쪽 상자에 걸친 글자는 edge_chars가 필요할 때만 다시 읽는다.
     source: tuple[Path, int] | None = None
 
@@ -109,7 +112,7 @@ def _page_chars(page: Any) -> list[ReferenceChar]:
                         continue
                     x, y = char["origin"][0] * scale[0], char["origin"][1] * scale[1]
                     x0, y0, x1, y1 = char["bbox"]
-                    placed.append(ReferenceChar(char["c"], x, y, span["font"], (x0, y0, x1, y1)))
+                    placed.append(ReferenceChar(symbol_text(char["c"]), x, y, span["font"], (x0, y0, x1, y1)))
     return merge_effect_strikes(placed)
 
 
@@ -180,7 +183,7 @@ def _edge_chars(path: Path, number: int) -> tuple[ReferenceChar, ...]:
                         x0, y0, x1, y1 = char["bbox"]
                         if char["c"].strip() and (x0 < rect.x0 or y0 < rect.y0 or x1 > rect.x1 or y1 > rect.y1):
                             x, y = char["origin"]
-                            found.append(ReferenceChar(char["c"], x, y, span["font"], (x0, y0, x1, y1)))
+                            found.append(ReferenceChar(symbol_text(char["c"]), x, y, span["font"], (x0, y0, x1, y1)))
     return tuple(found)
 
 
@@ -196,7 +199,9 @@ def read_reference(path: Path) -> list[ReferencePage]:
             listed_sizes = {(item[2], item[3]) for item in listed}
             pattern_sizes = _tiling_pattern_sizes(document, page) - listed_sizes
             pattern = {number for number, info in enumerate(infos) if (info["width"], info["height"]) in pattern_sizes}
-            pictures = [number for number in range(len(infos)) if number not in pattern]
+            # 측정함: 오피스 정답 112건의 size 0 항목 38개는 모두 shading 자원이 있는 쪽에 있었고, H1 정답 548건에는 없었다.
+            shading = {number for number, info in enumerate(infos) if info["size"] == 0} - pattern
+            pictures = [number for number in range(len(infos)) if number not in pattern | shading]
             drawn = _drawn_xrefs(page, listed, [infos[number] for number in pictures])
             blank = set()
             for order, number in enumerate(pictures):
@@ -220,6 +225,7 @@ def read_reference(path: Path) -> list[ReferencePage]:
                     images,
                     frozenset(blank),
                     frozenset(pattern),
+                    frozenset(shading),
                     (path, number),
                 )
             )

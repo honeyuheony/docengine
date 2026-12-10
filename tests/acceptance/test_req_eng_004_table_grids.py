@@ -186,7 +186,7 @@ def corner_xlsx(out: Path, rows: int, last_col: str, sheet_name: str = "S") -> P
 
 
 def ticked_pdf(pages: int) -> bytes:
-    """쪽마다 칸 4개(글 있는 칸 3개)인 표가 쪽 끝까지 차고, 칸을 나누지 않는 짧은 눈금이 격자 자리만 196×194로 늘린다."""
+    """쪽마다 칸 4개(글 있는 칸 3개)인 표가 쪽 끝까지 차고, 칸을 나누지 않는 짧은 눈금이 격자선 후보를 196×194개로 늘린다."""
     step, margin, row_ticks, col_ticks = 7.0, 20.0, 196, 194
     width, height = step * (col_ticks + 2), step * (row_ticks + 2)
     document = pymupdf.open()
@@ -209,6 +209,39 @@ def ticked_pdf(pages: int) -> bytes:
         shape.commit()
         for x, y, text in ((x0 + 20, y0 + 30, "alpha"), (xm + 20, ym + 30, "beta"), (x0 + 20, ym + 30, "gamma")):
             page.insert_text((x, y), text, fontsize=9)
+    return document.tobytes()
+
+
+L_GRID_ROWS, L_GRID_COLS = 196, 194
+
+
+def l_grid_pdf(pages: int) -> bytes:
+    """첫 행만 열마다, 첫 열만 행마다 나누고 나머지는 큰 칸 하나인 L자 격자를 쪽마다 그린다.
+
+    모든 격자선이 어떤 칸의 시작이라 빈 격자선 지우기에 걸리지 않는다. 쪽마다 칸 수는 행 + 열이고 자리는 행 × 열이다.
+    첫 행 글을 쪽마다 달리해 이은 쪽의 첫 행이 되풀이 머리글로 빠지지 않게 한다.
+    """
+    step, margin = 7.0, 20.0
+    width, height = step * L_GRID_COLS, step * L_GRID_ROWS
+    document = pymupdf.open()
+    for number in range(pages):
+        page = document.new_page(width=width + 2 * margin, height=height + 2 * margin)
+        x0, y0, x1, y1 = margin, margin, margin + width, margin + height
+        shape = page.new_shape()
+        for start, end in (((x0, y0), (x1, y0)), ((x0, y1), (x1, y1)), ((x0, y0), (x0, y1)), ((x1, y0), (x1, y1))):
+            shape.draw_line(start, end)
+        shape.draw_line((x0, y0 + step), (x1, y0 + step))
+        shape.draw_line((x0 + step, y0), (x0 + step, y1))
+        for i in range(1, L_GRID_COLS):
+            shape.draw_line((x0 + step * i, y0), (x0 + step * i, y0 + step))
+        for j in range(1, L_GRID_ROWS):
+            shape.draw_line((x0, y0 + step * j), (x0 + step, y0 + step * j))
+        shape.finish(color=(0, 0, 0), width=0.5)
+        shape.commit()
+        for i in range(L_GRID_COLS):
+            page.insert_text((x0 + step * i + 1, y0 + 6), "abc"[number], fontsize=5)
+        for j in range(1, L_GRID_ROWS):
+            page.insert_text((x0 + 1, y0 + step * j + 6), "1", fontsize=5)
     return document.tobytes()
 
 
@@ -373,11 +406,15 @@ def test_xlsx_sheet_range_with_two_values_is_limit_exceeded_at_parse(tmp_path: P
 
 
 def test_pdf_table_stitched_over_pages_is_limit_exceeded_at_parse() -> None:
-    data = ticked_pdf(3)
+    [one_page] = _tables(api.parse(l_grid_pdf(1), "l-grid.pdf"))
+    assert one_page.table is not None
+    assert (one_page.table.rows, one_page.table.cols) == (L_GRID_ROWS, L_GRID_COLS)
+    pages = 3
+    cells = pages * (L_GRID_ROWS + L_GRID_COLS)
 
-    message = limit_exceeded(lambda: api.parse(data, "ticked.pdf"))
+    message = limit_exceeded(lambda: api.parse(l_grid_pdf(pages), "l-grid.pdf"))
 
-    assert "실제 칸 12개" in message
+    assert f"실제 칸 {cells}개" in message
 
 
 def test_pdf_ticked_table_on_one_page_is_read_as_four_cells() -> None:
@@ -385,7 +422,7 @@ def test_pdf_ticked_table_on_one_page_is_read_as_four_cells() -> None:
 
     [found] = _tables(canonical)
 
-    assert found.table is not None and (found.table.rows, found.table.cols) == (198, 196)
+    assert found.table is not None and (found.table.rows, found.table.cols) == (2, 2)
     assert len(found.children) == 4
 
 

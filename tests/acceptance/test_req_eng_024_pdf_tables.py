@@ -9,7 +9,7 @@ pymupdf = pytest.importorskip("pymupdf")
 
 from docengine import api
 from docengine.engines.pdf import convert
-from docengine.engines.pdf.tables import TextLine, find_text_grids
+from docengine.engines.pdf.tables import TextLine, find_text_grids, grids_from_rules, grids_with_text
 from docengine.model import (
     Canonical,
     Element,
@@ -343,6 +343,105 @@ def test_req_eng_024_partly_filled_one_row_band_is_not_a_table() -> None:
     assert invariant_problems(canonical) == []
 
 
+def shaded_header_pdf(rows_below: tuple[tuple[float, tuple[str, ...]], ...], paragraph_y: float | None = None) -> bytes:
+    """세 칸만 칠한 머리 행(선 없음) 아래 y마다 칸 글을 찍고, paragraph_y에 열을 건너는 문단 줄을 둔다."""
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    for left, right in itertools.pairwise(WIDE_COLUMNS[:4]):
+        page.draw_rect((left, 100.0, right, 130.0), color=None, fill=(0.9, 0.9, 0.9))
+    for col in range(3):
+        page.insert_text((WIDE_COLUMNS[col] + 5, 120.0), f"head{col}", fontsize=10)
+    for y, words in rows_below:
+        for col, word in enumerate(words):
+            page.insert_text((WIDE_COLUMNS[col] + 5, y), word, fontsize=10)
+    if paragraph_y is not None:
+        page.insert_text((WIDE_COLUMNS[0] + 5, paragraph_y), "a paragraph line running over every column", fontsize=10)
+    return document.tobytes()
+
+
+def test_req_eng_024_three_shaded_header_cells_grow_over_the_rows_below() -> None:
+    rows = ((150.0, ("a0", "a1", "a2")), (170.0, ("b0", "b1", "b2")))
+    canonical = convert(shaded_header_pdf(rows)).canonical
+    assert invariant_problems(canonical) == []
+    tables = tables_of(canonical)
+    assert [(table.table.rows, table.table.cols) for table in tables if table.table] == [(3, 3)]
+    assert text_of(cell_at(tables[0], 2, 2)) == "b2"
+
+
+def test_req_eng_024_three_shaded_cells_over_one_row_are_not_a_table() -> None:
+    canonical = convert(shaded_header_pdf(((150.0, ("a0", "a1", "a2")),))).canonical
+    assert tables_of(canonical) == []
+
+
+def test_req_eng_024_three_cell_header_stops_growing_at_a_line_running_over_the_columns() -> None:
+    rows = ((150.0, ("a0", "a1", "a2")), (170.0, ("b0", "b1", "b2")))
+    canonical = convert(shaded_header_pdf(rows, paragraph_y=190.0)).canonical
+    assert [(table.table.rows, table.table.cols) for table in tables_of(canonical) if table.table] == [(3, 3)]
+    assert "a paragraph line running over every column" in [element.text for element in canonical.document.body]
+
+
+def test_req_eng_024_dropped_three_cell_strip_does_not_hide_the_table_drawn_at_the_same_place() -> None:
+    xs = WIDE_COLUMNS[:4]
+    # 앞 순위 후보는 본문 행 하나만 덮는 세 칸 띠, 다음 후보는 머리 행까지 덮는 2행 3열 격자다.
+    [strip] = grids_from_rules([(xs[0], y, xs[-1], y) for y in (130.0, 190.0)], [(x, 130.0, x, 190.0) for x in xs])
+    [table] = grids_from_rules(
+        [(xs[0], y, xs[-1], y) for y in (100.0, 130.0, 190.0)], [(x, 100.0, x, 190.0) for x in xs]
+    )
+    points = [(left + 10.0, y) for left in xs[:3] for y in (115.0, 160.0)]
+    chosen = grids_with_text([strip, table], points)
+    assert [(len(grid.ys) - 1, len(grid.xs) - 1) for grid in chosen] == [(2, 3)]
+
+
+def test_req_eng_024_short_line_inside_a_cell_adds_no_empty_column() -> None:
+    document = pymupdf.open(stream=table_pdf())
+    page = document[0]
+    # 첫 행 오른쪽 칸 안에 위 선에서 5pt만 내려온 선: 칸 경계는 아니고 격자선 하나만 더한다.
+    page.draw_line((390.0, ROWS[0]), (390.0, ROWS[0] + 5.0))
+    canonical = convert(document.tobytes()).canonical
+    [table] = tables_of(canonical)
+    assert table.table is not None
+    assert (table.table.rows, table.table.cols) == (3, 3)
+    assert all(cell.cell is not None and cell.cell.col_span == 1 for cell in table.children)
+
+
+def table_with_an_empty_column_pdf(width: float) -> bytes:
+    """세 열 표의 오른쪽 끝에 글 없는 width 폭 열을 하나 더 긋는다."""
+    document = pymupdf.open(stream=table_pdf())
+    page = document[0]
+    page.draw_line((COLUMNS[-1] + width, ROWS[0]), (COLUMNS[-1] + width, ROWS[-1]))
+    for y in ROWS:
+        page.draw_line((COLUMNS[-1], y), (COLUMNS[-1] + width, y))
+    return document.tobytes()
+
+
+def test_req_eng_024_narrow_empty_column_joins_the_column_on_its_left() -> None:
+    tables = tables_of(convert(table_with_an_empty_column_pdf(10.0)).canonical)
+    assert [(table.table.rows, table.table.cols) for table in tables if table.table] == [(3, 3)]
+    assert text_of(cell_at(tables[0], 1, 2)) == "cell12"
+
+
+def test_req_eng_024_wide_empty_column_stays_a_column() -> None:
+    tables = tables_of(convert(table_with_an_empty_column_pdf(40.0)).canonical)
+    assert [(table.table.rows, table.table.cols) for table in tables if table.table] == [(3, 4)]
+
+
+def test_req_eng_024_title_box_with_a_narrow_empty_gap_cell_does_not_grow_into_a_table() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    # 번호 칸, 폭 10pt 빈 칸, 제목 칸으로 그린 장 제목 상자와 그 아래 두 줄
+    edges = (100.0, 140.0, 150.0, 500.0)
+    for y in (100.0, 130.0):
+        page.draw_line((edges[0], y), (edges[-1], y))
+    for x in edges:
+        page.draw_line((x, 100.0), (x, 130.0))
+    page.insert_text((110, 120), "IV", fontsize=10)
+    page.insert_text((160, 120), "Proposal", fontsize=10)
+    for y in (150.0, 170.0):
+        page.insert_text((110, y), "1.", fontsize=10)
+        page.insert_text((160, y), "a numbered line under the title box", fontsize=10)
+    assert tables_of(convert(document.tobytes()).canonical) == []
+
+
 @pytest.mark.parametrize(
     "data",
     [
@@ -409,6 +508,25 @@ def test_req_eng_024_two_rows_between_two_rules_are_not_a_table() -> None:
 def test_req_eng_024_mostly_one_column_text_between_two_rules_is_not_a_table() -> None:
     rows = [["Note"], ["A line of prose"], ["Another line of prose"], ["Name", "Value"]]
     assert _ruled_page((100, 70, 520), (180, 70, 520), rows=rows, first_y=115) == []
+
+
+def test_req_eng_024_header_cell_wrapped_onto_two_lines_stays_one_row_of_a_ruled_table() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    for y in (100.0, 128.0, 230.0):
+        page.draw_line((70, y), (520, y), width=0.5)
+    # 첫 열 머리글만 두 줄이고 나머지 머리글은 그 가운데 높이에 한 줄로 놓인다.
+    page.insert_text((80, 112), "Slope", fontsize=10, fontname="helv")
+    page.insert_text((80, 121), "Gradient", fontsize=10, fontname="helv")
+    for col, word in ((1, "Score"), (2, "Rank")):
+        page.insert_text((80 + col * 120, 116.5), word, fontsize=10, fontname="helv")
+    body = (("alpha", "0.91", "1"), ("beta", "0.85", "2"), ("gamma", "0.70", "3"), ("delta", "0.64", "4"))
+    for row, words in enumerate(body):
+        for col, word in enumerate(words):
+            page.insert_text((80 + col * 120, 145 + row * 20), word, fontsize=10, fontname="helv")
+    tables = [e for e in convert(document.tobytes()).canonical.document.body if e.kind is Kind.TABLE]
+    assert [(table.table.rows, table.table.cols) for table in tables if table.table] == [(5, 3)]
+    assert text_of(cell_at(tables[0], 0, 0)) == "Slope Gradient"
 
 
 def test_req_eng_024_close_rules_are_not_a_two_rule_table() -> None:

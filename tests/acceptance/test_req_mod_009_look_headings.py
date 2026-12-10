@@ -125,6 +125,18 @@ def test_repeated_symbol_lines_with_body_are_headings_with_weak_headings_off() -
     assert found == [*trends * 3, ("□ (정의) 거주자*가 하는 ① 또는 ②의 거래·행위 또는 지급", 3)]
 
 
+@pytest.mark.corpus
+def test_form_section_heads_over_empty_bullet_slots_are_headings() -> None:
+    # 사업계획서 서식(rhwp aift.hwp): 굵은 「(1) (수행기관) …」 절 머리 아래에는 내용을 채울 빈 글머리 줄 「o」「-」만 있다.
+    data = (CORPUS / "oss/rhwp/aift.hwp").read_bytes()
+    document = convert(data, ocr_images=False).canonical.document
+
+    found = [(e.text or "").strip() for e in iter_all_elements(document) if e.heading is not None]
+
+    heads = [text.split(" 본 기술")[0] for text in found if "기관) 본 기술/제품" in text]
+    assert heads == ["(1) (수행기관)", "(2) (국내 경쟁 기관)", "(3) (국외 경쟁 기관)"]
+
+
 def test_hwpx_without_outline_promotes_large_text() -> None:
     found = hwpx_headings([("0", "1", "추진 배경")] + [("0", "0", BODY_TEXT)] * 3)
 
@@ -146,6 +158,15 @@ def test_hwpx_heading_chosen_by_large_text_records_font_emphasis_source() -> Non
     found = hwpx_heading_sources([("0", "1", "추진 배경")] + [("0", "0", BODY_TEXT)] * 3)
 
     assert found == [("추진 배경", HeadingSource.FONT_EMPHASIS)]
+
+
+def test_hwpx_repeated_symbol_lines_with_one_letter_and_a_number_are_headings() -> None:
+    # 월마다 계획 표를 단 「■ 3월」 머리(parse-gold hwpxlib 20251107). 한글이 한 글자라도 숫자와 합쳐 절 이름이 된다.
+    paragraphs = [("0", "0", BODY_TEXT), ("0", "1", "■ 3월"), ("0", "0", BODY_TEXT), ("0", "1", "■ 4월")]
+
+    found = hwpx_headings([*paragraphs, ("0", "0", BODY_TEXT)])
+
+    assert [text for text, _ in found] == ["■ 3월", "■ 4월"]
 
 
 def test_hwpx_outline_heading_records_outline_level_source() -> None:

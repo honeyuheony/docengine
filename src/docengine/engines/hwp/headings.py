@@ -86,8 +86,8 @@ _EXAM_COVER = re.compile(r"[홀짝]수형|제\s*\d+\s*교시")
 _FRONT_MATTER = re.compile(
     r"제출문|머리말|서문|발간사|인사말|일러두기|(?:국문|영문)?요약|요약문|초록|Abstract|ABSTRACT|감사의글"
 )
-#: 뒷붙이 제목. 붙임처럼 본문 장·절 번호 체계 아래로 들어가지 않는다. 공백을 뗀 글 전체에 맞춘다.
-_BACK_MATTER = re.compile(r"참고문헌|참고자료|찾아보기|색인|References|REFERENCES|Bibliography")
+#: 뒷붙이 제목. 붙임처럼 본문 장·절 번호 체계 아래로 들어가지 않는다. 공백을 뗀 글 전체에 맞춘다. 「부칙」은 법령·조례안 끝의 부칙 제목이다.
+_BACK_MATTER = re.compile(r"참고문헌|참고자료|찾아보기|색인|부칙|References|REFERENCES|Bibliography")
 #: 붙임·별첨 앞머리(「붙임1」「<별첨 2>」「[참고]」). 이 체계의 제목은 본문 번호 체계 아래로 들어가지 않는다.
 _ATTACHMENT = re.compile(
     r"[<\[【〈《(]?\s*(?:붙\s*임|별\s*첨|첨\s*부|참\s*고|부\s*록)(?:\s*\d+)?\s*[>\]】〉》):.]?(?=\s|$|[^가-힣])"
@@ -100,6 +100,8 @@ _FORM = re.compile(
 _LEADING_TAG = re.compile(r"^[<\[【〈《][^>\]】〉》]{0,12}[>\]】〉》]\s*")
 #: 띄어쓰기 없이 글이 붙은 번호(「1.담배판매 촉진행위 금지」). typed_number는 표지 뒤에 공백을 요구한다. 점 뒤가 한글이라 소수·날짜와 겹치지 않는다.
 _TIGHT_DECIMAL = re.compile(r"\d{1,2}\.(?=[가-힣])")
+#: 한글 이름을 앞에 단 번호(「유형 1.」「강의 01.」). 이름이 같은 줄끼리 한 체계다. 「표 1.」 같은 표·그림 제목은 _excluded가 뺀다.
+_LABELED_NUMBER = re.compile(r"([가-힣]{1,4})\s*\d{1,2}\.(?=\s|$)")
 #: 점이 붙은 장·절 표지(「제1장. 행정업무 운영 개요」). typed_number는 표지 뒤에 공백이나 괄호만 받는다.
 _DOTTED_CHAPTER = re.compile(r"제\s*\d+\s*([장편절관])\s*\.(?=\s|$)")
 #: 「제N장」「제N편」「제N절」「제N관」. 굵기만으로도 장·절 제목으로 받는다. 「제N조」는 조문 줄이라 넣지 않는다.
@@ -174,6 +176,8 @@ class _Seen[N]:
     ordinal: int | None = None
     #: 문단이 든 구역의 차례. 목차 구역은 구역을 넘지 않는다.
     section: int = 0
+    #: 앞 판정 문단과 이 문단 사이에 판정에서 뺀 숫자 없는 글 문단(가린 본문 「○ ****」, 빈 서식 글머리 「o」)이 있었다.
+    after_text: bool = False
 
     @property
     def candidate_place(self) -> bool:
@@ -210,12 +214,15 @@ def look_headings[N: TreeNode](
     seen: list[_Seen[N]] = []
     # 판정에서 뺀 빈 문단이 표 뒤 빈틈 표시를 가져가지 않도록 다음 판정 문단까지 넘긴다.
     pending_gap = False
+    pending_text = False
     for section, node, top_level, in_title_box, after_gap, box_marker, box in _body_flow(sections, cached_look):
         pending_gap |= after_gap
         if node is None:
             continue
         look = cached_look(node)
-        if look is None or len(_LETTER.findall(look.text)) < 2:
+        if look is None or not _enough_letters(look.text):
+            # 숫자가 든 짧은 줄(연도·쪽 번호)은 날짜뿐인 줄처럼 본문으로 세지 않는다(예: H1 표지 「Annual Report / 2012 / concept.」).
+            pending_text |= look is not None and bool(look.text.strip()) and not any(c.isdigit() for c in look.text)
             continue
         text = look.text.strip()
         own = _system_of(text)
@@ -227,9 +234,23 @@ def look_headings[N: TreeNode](
         bare = in_title_box and _bare_marker(text) is not None
         ordinal = _ordinal(box_marker if inherited and box_marker else text)
         seen.append(
-            _Seen(node, look, top_level, in_title_box, pending_gap, system, box, bare, inherited, ordinal, section)
+            _Seen(
+                node,
+                look,
+                top_level,
+                in_title_box,
+                pending_gap,
+                system,
+                box,
+                bare,
+                inherited,
+                ordinal,
+                section,
+                pending_text,
+            )
         )
         pending_gap = False
+        pending_text = False
     # 마지막 판정 문단 뒤의 표·그림은 마지막 제목 아래 본문이다.
     trailing_gap = pending_gap
     if seen and _is_headline(seen):
@@ -274,6 +295,17 @@ def look_headings[N: TreeNode](
         [b for b in boxes if b is not None],
         [seen[i].node for i in sorted(toc)],
     )
+
+
+def _enough_letters(text: str) -> bool:
+    """한글·영문이 둘 이상이거나, 기호 표지 뒤에 한글·영문과 숫자가 합쳐 둘 이상이다(「■ 3월」). 숫자뿐인 기호 줄(「■ 3」)은 뺀다."""
+    if len(_LETTER.findall(text)) >= 2:
+        return True
+    stripped = text.strip()
+    if not stripped or stripped[0] not in _SYMBOL_SYSTEMS:
+        return False
+    rest = stripped[1:]
+    return _LETTER.search(rest) is not None and len(re.findall(r"[가-힣A-Za-z0-9]", rest)) >= 2
 
 
 def _body_flow[N: TreeNode](
@@ -418,6 +450,9 @@ def _system_of(text: str) -> str | None:
         return "article:" + dotted.group(1)
     if _TIGHT_DECIMAL.match(text.lstrip()):
         return "decimal"
+    labeled = _LABELED_NUMBER.match(text.lstrip())
+    if labeled is not None:
+        return "labeled:" + labeled.group(1)
     symbol = _HEADING_SYMBOL.match(text)
     if symbol is None:
         return None
@@ -540,6 +575,9 @@ def _source(
         return HeadingSource.NUMBER_MARKER
     if item.top_level and item.system == "attachment" and look.size >= body_size and _names_attachment(text):
         return HeadingSource.NUMBER_MARKER
+    if item.top_level and look.bold and look.size >= body_size and _BACK_MATTER.fullmatch(re.sub(r"\s+", "", text)):
+        # 본문 크기 이상으로 굵게 쓴 「부      칙」「참고문헌」. 이름이 정해진 뒷붙이 제목이라 본문보다 클 필요는 없다.
+        return HeadingSource.FONT_EMPHASIS
     if item.in_title_box and (look.size >= body_size or item.box_marked):
         # 제목 상자: 굵은 줄은 다음 줄이 굵지 않을 때, 표지가 있는 줄은 그대로 제목이다. 표지 칸이 따로 있으면 크기를 보지 않는다.
         if look.bold and not (following and following.in_title_box and following.look.bold):
@@ -762,7 +800,7 @@ def _numbered_successors(
 
 
 def _is_strong(item: _Seen[TreeNode], source: HeadingSource) -> bool:
-    """강한 제목: 문단 스타일 이름, 차례 수가 있는 번호 체계, 뒷붙이 이름(참고문헌)으로 고른 줄. 기호 줄·겉모양만 큰 줄·번호 없는 상자 줄은 약한 제목이다."""
+    """강한 제목: 문단 스타일 이름, 차례 수가 있는 번호 체계, 뒷붙이 제목(참고문헌)으로 고른 줄. 기호 줄·겉모양만 큰 줄·번호 없는 상자 줄은 약한 제목이다."""
     return (
         source is HeadingSource.PARAGRAPH_STYLE
         or _numbered(item.system)
@@ -1027,10 +1065,12 @@ def _unconfirmed_weak(
 
 def _holds_body(seen: Sequence[_Seen[TreeNode]], start: int, stop: int, levels: Collection[int]) -> bool:
     """start 제목 뒤 stop 앞까지 제목도 날짜뿐인 줄도 아닌 본문 문단이나 표·그림이 있다."""
-    if stop < len(seen) and seen[stop].after_gap:
+    if stop < len(seen) and (seen[stop].after_gap or seen[stop].after_text):
         return True
     return any(
-        seen[index].after_gap or (index not in levels and not _DATE_ONLY.fullmatch(seen[index].look.text.strip()))
+        seen[index].after_gap
+        or seen[index].after_text
+        or (index not in levels and not _DATE_ONLY.fullmatch(seen[index].look.text.strip()))
         for index in range(start + 1, stop)
     )
 
@@ -1046,6 +1086,8 @@ def _is_subtitle(seen: Sequence[_Seen[TreeNode]], title: int, following: int, le
 
 
 def _has_body(seen: Sequence[_Seen[TreeNode]], start: int, stop: int, levels: Collection[int]) -> bool:
-    if seen[stop].after_gap:
+    if seen[stop].after_gap or seen[stop].after_text:
         return True
-    return any(index not in levels or seen[index].after_gap for index in range(start + 1, stop))
+    return any(
+        index not in levels or seen[index].after_gap or seen[index].after_text for index in range(start + 1, stop)
+    )

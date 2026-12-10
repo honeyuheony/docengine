@@ -15,7 +15,7 @@ from xml.etree import ElementTree
 
 import pytest
 
-from docengine import api
+from docengine import api, fonts
 from docengine.engines.render import LibreOfficeBackend, RenderFailed, render_first_working
 from docengine.fonts import layout_replacements
 
@@ -108,9 +108,23 @@ def test_req_font_001_font_folder_keeps_original_fonts_unreplaced(tmp_path: Path
 def test_req_font_001_fonts_office_does_not_draw_at_same_width_are_left_to_libreoffice() -> None:
     # 한국어판 Windows에 없는 Arial Unicode MS를 Office는 함초롬바탕으로 그렸다(oasis stix 정답). 나머지는 폭이 같은 쌍이 아니다.
     pairs = layout_replacements({})
-    assert [
-        name for name in ("Arial Unicode MS", "Calibri Light", "Cambria Math", "Helv", "Helvetica") if name in pairs
-    ] == []
+    assert [name for name in ("Arial Unicode MS", "Cambria Math", "Helv", "Helvetica") if name in pairs] == []
+
+
+def test_req_font_001_calibri_light_gets_nearest_width_carlito() -> None:
+    # 정답 PDF 세 문서의 Calibri Light 179자 너비 비율 중앙값: Carlito 1.011, LibreOffice가 대신 쓰던 DejaVu Sans 1.222(pptxview14 측정).
+    assert layout_replacements({}).get("Calibri Light") == "Carlito"
+
+
+def test_req_font_001_near_width_and_same_width_fonts_are_replaced_but_missing_fonts_are_not() -> None:
+    # near_width는 폭이 같다고 보장하지 않을 뿐 same_width와 똑같이 바꾸기 표에 넣는다. missing은 docx altName이 있을 때만 바꾼다.
+    table = json.loads(Path(fonts.__file__).with_name("substitution.json").read_text("utf-8"))["fonts"]
+    pairs = layout_replacements({})
+    by_kind: dict[str, set[bool]] = {}
+    for name, entry in table.items():
+        if entry.get("reference_pc") and entry["metric_compatible"] and not entry.get("reference_layout"):
+            by_kind.setdefault(entry["reference_pc"], set()).add(pairs.get(name) == entry["metric_compatible"])
+    assert by_kind == {"same_width": {True}, "near_width": {True}, "missing": {False}}
 
 
 def test_req_font_001_document_alias_replaces_fonts_missing_on_reference_pc() -> None:
@@ -172,6 +186,12 @@ def _pdf_fonts(source: bytes, aliases: dict[str, str] | None = None) -> set[str]
 def test_req_font_001_libreoffice_draws_times_with_its_metric_substitute() -> None:
     # 바꾸기 표 없이는 LibreOffice 26.2.6 이미지가 Times를 Noto Serif로 그렸다(이 시험 문서로 측정함).
     assert "LiberationSerif" in _pdf_fonts(_docx("Times", "Times words"))
+
+
+@needs_real_libreoffice
+def test_req_font_001_libreoffice_draws_calibri_light_with_carlito() -> None:
+    # 바꾸기 표 없이는 LibreOffice 26.2.6 이미지가 이 시험 문서의 Calibri Light를 Noto Serif로 그렸다(측정함).
+    assert "Carlito" in _pdf_fonts(_docx("Calibri Light", "Light words"))
 
 
 @needs_real_libreoffice

@@ -51,7 +51,8 @@
   "Calibri Light": {
    "class": "sans-serif",
    "general": "Noto Sans CJK KR",
-   "metric_compatible": "Carlito"
+   "metric_compatible": "Carlito",
+   "reference_pc": "near_width"
   },
   "Cambria": {
    "class": "serif",
