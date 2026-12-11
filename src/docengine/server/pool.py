@@ -647,6 +647,10 @@ class PooledEngineRun:
 
     def close(self) -> None:
         self._release_worker(tainted=self._tainted or not self._ended)
+        self._pages.clear()
+        self._result = None
+        self.images = {}
+        self._finished = _NOT_FINISHED
 
     def _release_worker(self, tainted: bool) -> None:
         with self._lock:

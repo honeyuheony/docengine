@@ -87,6 +87,30 @@ def _glibc_malloc_trim() -> Any | None:
         return None
 
 
+#: glibc mallopt 상수(<malloc.h>). 스레드풀 아레나 증식과 동적 mmap 문턱 상승에 따른 서버 RSS 고착(B-08)을 막는다.
+_M_MMAP_THRESHOLD = -3
+_M_ARENA_MAX = -8
+_SERVER_MMAP_THRESHOLD_BYTES = 128 * 1024
+_SERVER_ARENA_MAX = 2
+
+
+def configure_server_allocator() -> None:
+    """리눅스 glibc 서버 프로세스에서 아레나 수와 mmap 문턱을 고정해 대용량 버퍼가 힙에 고착되지 않게 한다."""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        mallopt = libc.mallopt
+        mallopt.argtypes = [ctypes.c_int, ctypes.c_int]
+        mallopt.restype = ctypes.c_int
+    except (OSError, AttributeError):
+        return
+    if "MALLOC_ARENA_MAX" not in os.environ:
+        mallopt(_M_ARENA_MAX, _SERVER_ARENA_MAX)
+    if "MALLOC_MMAP_THRESHOLD_" not in os.environ:
+        mallopt(_M_MMAP_THRESHOLD, _SERVER_MMAP_THRESHOLD_BYTES)
+
+
 def release_unused_heap() -> None:
     """glibc 할당자가 쥔 유휴 힙 페이지를 운영체제에 돌려준다. 비 glibc 환경에서는 아무것도 하지 않는다."""
     trim = _glibc_malloc_trim()

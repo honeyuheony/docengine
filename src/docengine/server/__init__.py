@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import gc
 import hashlib
 import hmac
 import json
@@ -40,7 +41,7 @@ from starlette.types import Receive, Scope, Send
 
 from docengine.engines import REGISTRY, CappedCall, EngineOptions, Finish, detect
 from docengine.engines import run as _DEFAULT_RUN
-from docengine.engines.worker import release_unused_heap
+from docengine.engines.worker import configure_server_allocator, release_unused_heap
 from docengine.errors import ERROR_CODES, ErrorCode, ParseError
 from docengine.link import find_text, hit_test, locate, locate_cell
 from docengine.model import (
@@ -695,6 +696,8 @@ class _RequestWork:
         if self._engine is not None:
             self._engine.kill()
             self._engine.close()
+            self._engine = None
+        self._pages = iter(())
         if self._active:
             self._active = False
             self._gate.leave()
@@ -928,6 +931,7 @@ class _DrainState:
 
 def create_app(config: ServerConfig | None = None) -> Starlette:
     config = config or ServerConfig()
+    configure_server_allocator()
     gate = Gate(config.max_active, config.max_waiting)
     shared = InFlight()
     retained = Retained(config.retention_seconds)
@@ -943,6 +947,41 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
     result_key_secret = os.urandom(32)
     request_limit = config.max_request_bytes
     trim_lock = threading.Lock()
+    trim_timer: asyncio.TimerHandle | None = None
+    last_trim_at = 0.0
+
+    def trim_server_heap() -> None:
+        nonlocal last_trim_at
+        if not trim_lock.acquire(blocking=False):
+            return
+        try:
+            gc.collect()
+            release_unused_heap()
+            last_trim_at = time.monotonic()
+        finally:
+            trim_lock.release()
+
+    def schedule_heap_trim() -> None:
+        """요청 프레임과 응답 버퍼가 풀린 뒤 gc+malloc_trim을 수행한다(보관 꺼짐일 때만)."""
+        nonlocal trim_timer
+        if config.retention_seconds != 0:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            trim_server_heap()
+            return
+        if trim_timer is not None and not trim_timer.cancelled():
+            return
+        # 부하 중에는 최소 2초 간격으로 묶고, 유휴 직후에는 0.2초 뒤 바로 회수한다.
+        delay = 0.2 if time.monotonic() - last_trim_at >= 2.0 else 2.0
+
+        def _fire() -> None:
+            nonlocal trim_timer
+            trim_timer = None
+            loop.run_in_executor(None, trim_server_heap)
+
+        trim_timer = loop.call_later(delay, _fire)
 
     def close_runtime() -> None:
         readiness.stop()
@@ -1012,6 +1051,8 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                     await drain_task
             if installed_sigterm:
                 signal.signal(signal.SIGTERM, prev_sigterm)
+            if trim_timer is not None:
+                trim_timer.cancel()
             drain.stop_active(ParseError(ErrorCode.BUSY, "변환 서버가 종료 중이다"))
             await run_in_threadpool(close_runtime)
 
@@ -1087,7 +1128,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         ended = False
 
         def end_request() -> None:
-            nonlocal ended
+            nonlocal ended, flight, ready
             if ended:
                 return
             ended = True
@@ -1097,14 +1138,12 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 watcher.cancel()
             if flight is not None:
                 shared.settle(cache_key, flight, error=_ConversionAbandoned())
+                flight = None
+            ready = None
             work.release()
             metrics.duration_sum += time.monotonic() - started
             metrics.duration_count += 1
-            if config.retention_seconds == 0 and trim_lock.acquire(blocking=False):
-                try:
-                    release_unused_heap()
-                finally:
-                    trim_lock.release()
+            schedule_heap_trim()
 
         def count_failure() -> None:
             metrics.failures += 1
