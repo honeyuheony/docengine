@@ -9,7 +9,9 @@ import zipfile
 from dataclasses import dataclass, field
 from xml.parsers import expat
 
+from docengine.engines.limits import DEFAULT_LIMITS, LimitGuard, open_zip_archive
 from docengine.engines.ooxml import ZIP_READ_ERRORS
+from docengine.model import FormatCode
 
 _WORD_NAMESPACES = frozenset(
     {"http://schemas.openxmlformats.org/wordprocessingml/2006/main", "http://purl.oclc.org/ooxml/wordprocessingml/main"}
@@ -49,10 +51,11 @@ class _TableStyles:
         return False
 
 
-def match_word_table_layout(data: bytes) -> bytes:
+def match_word_table_layout(data: bytes, guard: LimitGuard | None = None) -> bytes:
     """Word와 배치가 다른 표 설정이 없으면 data를 그대로 돌려준다."""
+    active_guard = guard or LimitGuard(DEFAULT_LIMITS[FormatCode.DOCX])
     try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        with open_zip_archive(data, active_guard.limits) as archive:
             changed: dict[str, bytes] = {}
             styles: _TableStyles | None = None
             for info in archive.infolist():

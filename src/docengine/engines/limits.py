@@ -1,5 +1,6 @@
 """형식별 풀린 크기·기록 수·쪽 수·처리 시간·변환 프로세스 메모리 상한과, 넘으면 LIMIT_EXCEEDED를 올리는 감시기(REQ-ENG-004)."""
 
+import io
 import os
 import time
 import zipfile
@@ -164,7 +165,7 @@ class LimitGuard:
     def remaining_seconds(self) -> float:
         return self.limits.max_seconds - (self._clock() - self._started)
 
-    def read_zip_member(self, archive: zipfile.ZipFile, name: str) -> bytes:
+    def read_zip_member(self, archive: zipfile.ZipFile, name: str | zipfile.ZipInfo) -> bytes:
         """ZIP 머리의 크기 선언을 믿지 않고, 실제로 풀리는 바이트를 세며 읽는다."""
         chunks: list[bytes] = []
         with archive.open(name) as member:
@@ -172,6 +173,12 @@ class LimitGuard:
                 self.add_expanded(len(chunk))
                 chunks.append(chunk)
         return b"".join(chunks)
+
+
+def open_zip_archive(data: bytes, limits: Limits | None = None) -> zipfile.ZipFile:
+    """ZIP 바이트를 여는 공통 진입점."""
+    _ = limits
+    return zipfile.ZipFile(io.BytesIO(data))
 
 
 def limit_exceeded_by_time(limits: Limits) -> ParseError:

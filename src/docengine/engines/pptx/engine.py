@@ -1,12 +1,11 @@
 """pptx를 원본 XML에서 읽어 문서 모델로 옮긴다(REQ-ENG-040). 쪽 모델은 조판 백엔드(engines/render)가 만든다."""
 
-import io
 import zipfile
 from dataclasses import dataclass, replace
 
 from docengine.engines.base import Engine, EngineContext, EngineOptions
 from docengine.engines.flow_document import flow_canonical, flow_element
-from docengine.engines.limits import LimitGuard
+from docengine.engines.limits import LimitGuard, open_zip_archive
 from docengine.engines.ooxml import (
     ROOT_RELATIONSHIPS,
     Relationship,
@@ -41,7 +40,7 @@ class PptxEngine(Engine):
 
     def parse(self, data: bytes, options: EngineOptions, ctx: EngineContext) -> Canonical:
         try:
-            archive = zipfile.ZipFile(io.BytesIO(data))
+            archive = open_zip_archive(data, ctx.guard.limits)
         except zipfile.BadZipFile as error:
             raise corrupt(f"ZIP을 열 수 없다: {error}") from error
         with archive:

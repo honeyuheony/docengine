@@ -6,7 +6,7 @@ import re
 import zipfile
 from xml.sax.saxutils import quoteattr
 
-from docengine.engines.limits import LimitGuard
+from docengine.engines.limits import LimitGuard, open_zip_archive
 from docengine.engines.ooxml import IgnoreText, parse_part
 from docengine.engines.xlsx.package import read_workbook
 
@@ -71,7 +71,7 @@ class _ThemeFonts(IgnoreText):
 
 def korean_print_copy(data: bytes, guard: LimitGuard) -> bytes:
     """바꿀 것이 없으면 data를 그대로 돌려준다."""
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+    with open_zip_archive(data, guard.limits) as archive:
         workbook = read_workbook(archive, guard)
         hang: dict[str, str] = {}
         if workbook.theme_part is not None:

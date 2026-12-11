@@ -10,7 +10,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, fields, replace
 from xml.parsers import expat
 
-from docengine.engines.limits import DEFAULT_LIMITS, LimitGuard
+from docengine.engines.limits import DEFAULT_LIMITS, LimitGuard, open_zip_archive
 from docengine.engines.ooxml import (
     ROOT_RELATIONSHIPS,
     ZIP_READ_ERRORS,
@@ -107,11 +107,12 @@ class _Master:
     placeholders: list[_Placeholder]
 
 
-def match_powerpoint_text_position(data: bytes) -> bytes:
+def match_powerpoint_text_position(data: bytes, guard: LimitGuard | None = None) -> bytes:
     """고칠 글 상자가 없으면 data를 그대로 돌려준다."""
+    active_guard = guard or LimitGuard(DEFAULT_LIMITS[FormatCode.PPTX])
     try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            changed = _Package(archive).rewritten_parts()
+        with open_zip_archive(data, active_guard.limits) as archive:
+            changed = _Package(archive, active_guard).rewritten_parts()
             if not changed:
                 return data
             output = io.BytesIO()
@@ -217,9 +218,9 @@ def _merged(chain: list[Levels], level: int) -> _Props:
 
 
 class _Package:
-    def __init__(self, archive: zipfile.ZipFile) -> None:
+    def __init__(self, archive: zipfile.ZipFile, guard: LimitGuard | None = None) -> None:
         self.archive = archive
-        self.guard = LimitGuard(DEFAULT_LIMITS[FormatCode.PPTX])
+        self.guard = guard or LimitGuard(DEFAULT_LIMITS[FormatCode.PPTX])
         self.names = frozenset(archive.namelist())
         self._masters: dict[str, _Master] = {}
         self._layouts: dict[str, tuple[list[_Placeholder], _Master]] = {}

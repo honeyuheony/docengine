@@ -4,7 +4,6 @@
 """
 
 import codecs
-import io
 import re
 import struct
 import zipfile
@@ -16,6 +15,7 @@ from pathlib import PurePath
 from types import MappingProxyType
 
 from docengine.engines.csv_records import CsvRecord, iter_csv_records
+from docengine.engines.limits import open_zip_archive
 from docengine.errors import ErrorCode, ParseError
 from docengine.model import FormatCode
 
@@ -211,7 +211,7 @@ def _quotes_are_clean(records: list[CsvRecord]) -> bool:
 
 def _detect_zip(data: bytes) -> Detection:
     try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        with open_zip_archive(data) as archive:
             names = set(archive.namelist())
             if "mimetype" in names:
                 fmt = _ZIP_MIMETYPES.get(_read_member(archive, "mimetype").strip())
