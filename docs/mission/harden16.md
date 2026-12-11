@@ -7,7 +7,7 @@
 핵심 결과는 다음과 같다.
 
 - **ZIP 사전 상한과 경계 정합 검사(B-01·B-02·B-03)**: `src/docengine/engines/limits.py`에 `open_zip_archive`·`check_zip_archive`·`check_zip_bounds`를 두고 형식 판별(`detect.py`), ZIP 기반 엔진 5종(docx·xlsx·pptx·odf·hwpx), 쪽 보기 전처리 경로(`render/docx_tables.py`·`render/pptx_text.py`·`xlsx/korean_print.py`)가 모두 이를 거치게 했다. 멤버를 하나라도 풀기 전에 첫 로컬 헤더 0바이트·끝 디렉터리(EOCD) 파일 끝 일치, 멤버 수(`max_zip_members=20,000`), 중복 멤버 이름(`CORRUPT`), 선언 풀린 크기 합(`max_expanded_bytes`), 1MiB 이상 단일 멤버 압축비(`max_zip_ratio=300`)를 차례로 검사한다. 쪽 보기 경로의 모든 `archive.read`도 `LimitGuard.read_zip_member`로 전환해 실제 풀린 바이트를 센다.
-- **모든 XML 읽기 깊이 상한(B-04)**: `ooxml.parse_part`와 `xml_tree.py`, 그리고 `expat`을 직접 여는 `render/docx_tables.py`·`render/pptx_text.py` 모두에 요소 중첩 깊이 상한(`max_xml_depth=600`)을 걸었다. hwpx가 모르는 태그를 건너뛸 때와 docx가 버리는 하위 트리(`<w:del>` 등)를 지날 때도 깊이를 센다.
+- **모든 XML 읽기 깊이 상한(B-04)**: `ooxml.parse_part`와 `xml_tree.py`, 그리고 `expat`을 직접 여는 `render/docx_tables.py`·`render/pptx_text.py` 모두에 요소 중첩 깊이 상한(`max_xml_depth=384`)을 걸었다. hwpx가 모르는 태그를 건너뛸 때와 docx가 버리는 하위 트리(`<w:del>` 등)를 지날 때도 깊이를 센다.
 - **PDF 쪽 수 선검사와 쪽 트리 순환 검사(B-05·B-06)**: `engines/pdf/engine.py`에서 PDF를 연 직후 첫 쪽을 내보내기 전에 `LimitGuard.check_pages(len(document))`와 `engines/pdf/page_tree.py`의 `/Kids` 순환 검사를 실행한다. 12만 쪽 PDF는 0.25초 만에 HTTP 422 `LIMIT_EXCEEDED`(기존 HTTP 200 스트림 중 7.89초 실패)로, 순환 `/Kids` PDF는 0.25초 만에 HTTP 422 `CORRUPT`(기존 HTTP 200 통과)로 끝난다.
 - **악성 입력 54건(`hostile`) 재측정**: B-01~B-06에 해당하는 실패 10건이 모두 HTTP 422와 정해진 오류 코드로 바뀌었고, 나머지 44건 중 `zipbomb_hwpx`도 겹침 폭탄 중복 이름 선차단으로 0.001초 `422 CORRUPT`가 되었으며 그 외 43건은 baseline16과 같은 상태·오류 코드를 유지했다. 서버 사망 0회, 카나리 54/54 성공, 30초 뒤 잔류 자손·좀비·Docker LibreOffice(이하 LO) 증분 모두 0이다.
 - **기본 동작 불변 확인(표본 80건)**: 출발 커밋 `1cc7838`과 구현 커밋 `77a187b`의 `git archive` 사본으로 공개 말뭉치 80건(hwp 15·hwpx 15·docx 10·pptx 5·xlsx 10·odt/ods/odp 5·pdf 20)을 변환한 결과, markdown은 80/80 바이트 완전 일치, 정본 JSON은 ZIP 기반 45건 전체 바이트 완전 일치(hwp 15·pdf 19건은 실행마다 달라지는 `engine_log.timings` 제외 시 80/80 완전 일치, 차이 0건)를 확인했다.
@@ -22,7 +22,7 @@
 |---|---:|---:|---:|---:|---|
 | `max_zip_members` | 1,714 (`lo-core__fdo76316.docx`) | 1,714 (동일) | **20,000** | 11.7배 / 11.7배 | 최댓값의 약 10배 기준 적용. 20만 멤버 DOCX(B-01)를 0.58초에 차단 |
 | `max_zip_ratio` (1MiB 이상) | 37.615 (`poi__bug65649.docx`, `word/document.xml`, 12,583,832/334,547B) | 41.392 (`test_emf_docx.docx`, `word/media/image2.emf`, 3,064,092/74,027B) | **300.0** | 8.0배 / 7.2배 | 지휘자 결정 반영: 기존 hwpx 두 상한 채움 인수 시험(`test_d16_input_filling_both_limits_is_read_within_th61_memory`) 입력 압축비가 276.30이고, 실제 풀린 바이트는 `read_zip_member`가 따로 세므로 300배로 상한 안 증폭(128MiB 단일 멤버 폭탄 약 1,027배)을 막고 정상 공문서 반복 XML 오탐을 피함 |
-| `max_xml_depth` | 57 (`govuk__Annex_Examples_-_Resolving_validation_errors_v1_2025-26.docx`, `word/webSettings.xml`) | 57 (동일) | **600** | 10.5배 / 10.5배 | 최댓값의 약 10배 기준 적용. 기존 hwpx 깊이 40 중첩 표 시험(XML 깊이 244)을 수용하고 파이썬 재귀 한도(1,000)보다 낮음 |
+| `max_xml_depth` | 57 (`govuk__Annex_Examples_-_Resolving_validation_errors_v1_2025-26.docx`, `word/webSettings.xml`) | 57 (동일) | **384** | 6.7배 / 6.7배 | 기존 hwpx 깊이 40 중첩 표 시험(XML 깊이 244)을 수용하면서 기존 odf·pptx 깊이 400 중첩 상한 시험과 파이썬 재귀 한도(1,000) 아래에서 막기 위해 384로 결정(지휘자 동의 `letter-875`) |
 
 정상 문서 오탐 확인:
 - 핵심 공개 말뭉치 ZIP 134건 전체에서 중복 멤버 이름 0건, 경계 정합 위반 0건, `detect()` 134/134 통과.
@@ -66,7 +66,7 @@
 ### B-04 — XML 깊이 상한
 
 - **원인**: `xml_tree.py`에만 `MAX_XML_DEPTH = 256`이 있었고, `ooxml.parse_part`·`docx/tree.py`·`hwpx/document.py`·`render/docx_tables.py`·`render/pptx_text.py`에는 요소 중첩 깊이 상한이 없었다. 특히 hwpx는 알 수 없는 태그를 건너뛰며 20만 단계 중첩 XML(`xml_deep_nested_hwpx`)을 `200 OK`로 통과시켰다.
-- **고친 방법**: 커밋 `77a187b`에서 `ooxml.parse_part`의 `StartElementHandler`·`EndElementHandler` 래퍼에서 요소 깊이를 세어 `guard.limits.max_xml_depth`(600)를 넘으면 즉시 `LIMIT_EXCEEDED`를 올리게 했다. `parse_part`는 hwpx·docx(`docx/tree.py`)·xlsx·odf·pptx(`xml_tree.py`) 모두가 거치므로 모르는 태그와 docx 버림 하위 트리(`<w:del>` 등)까지 빠짐없이 막는다. `xml_tree.py`도 `guard.limits.max_xml_depth`를 따르게 맞췄고, `expat`을 직접 쓰는 `render/docx_tables.py`(`_table_styles`·`_rewrite_part`)와 `render/pptx_text.py`(`_set_insets`)에도 같은 깊이 검사를 걸었다.
+- **고친 방법**: 커밋 `77a187b`·`1cada53`에서 `ooxml.parse_part`의 `StartElementHandler`·`EndElementHandler` 래퍼에서 요소 깊이를 세어 `guard.limits.max_xml_depth`(384)를 넘으면 즉시 `LIMIT_EXCEEDED`를 올리게 했다. `parse_part`는 hwpx·docx(`docx/tree.py`)·xlsx·odf·pptx(`xml_tree.py`) 모두가 거치므로 모르는 태그와 docx 버림 하위 트리(`<w:del>` 등)까지 빠짐없이 막는다. `xml_tree.py`도 `guard.limits.max_xml_depth`를 따르게 맞췄고, `expat`을 직접 쓰는 `render/docx_tables.py`(`_table_styles`·`_rewrite_part`)와 `render/pptx_text.py`(`_set_insets`)에도 같은 깊이 검사를 걸었다.
 - **시험 이름**: `test_b04_hwpx_rejects_deep_nested_unknown_xml_tags`, `test_b04_docx_rejects_deep_nested_xml[body|dropped-subtree]`, `test_b04_ooxml_sax_xlsx_rejects_deep_nested_xml`, `test_b04_xml_tree_pptx_and_odt_reject_deep_nested_xml`, `test_b04_render_docx_tables_rejects_deep_nested_xml`, `test_b04_xml_depth_boundary_passes_at_limit_and_fails_above_limit`.
 - **고치기 전 실패 출력(`0f82951`)**: hwpx·docx(body/dropped-subtree)·xlsx(SAX)·docx_tables 5건 모두 `Failed: DID NOT RAISE ParseError`.
 - **고친 뒤 결과**: 7건 모두 통과(경계값 깊이 8 통과·9 차단 포함). `hostile` 서버에서 `xml_deep_nested_hwpx`가 `200 OK`(0.457s, 57.0MiB) → `422 LIMIT_EXCEEDED`(0.001s, 0.0MiB)로 개선됐다(20만 단계 입력은 1.4MB/2.5KB 압축비 ~600배로 `detect()`에서 먼저 막히고, 1MiB 미만인 깊이 1,000 입력은 단위 시험이 XML 깊이 검사를 직접 검증한다).
@@ -90,13 +90,15 @@
 - **고치기 전 실패 출력(`0f82951`)**: 순환 3종 모두 `Failed: DID NOT RAISE ParseError`.
 - **고친 뒤 결과**: 4건 모두 통과. `hostile` 서버에서 `pdf_cyclic_refs`가 `200 OK`(0.248s) → `422 CORRUPT`(0.248s, 51.8MiB)로 개선됐다.
 
-## 4. 기존 메모리 상한 시험 픽스처 조정(지휘자 승인)
+## 4. 기존 시험 픽스처·단언 조정(지휘자 승인)
 
-공통 확인 명령(`tests/acceptance/test_req_eng_004_memory_limit.py`) 실행 시 두 시험이 새 압축비 상한(300배)에 먼저 걸려 실패했다.
-- `test_docx_whose_xml_parser_runs_out_of_memory_ends_with_limit_exceeded`: `memory_bombs.docx_long_element_name(64)`가 64MiB XML을 `ZIP_DEFLATED`(압축비 1,026.9배)로 만들어 expat OOM(`RLIMIT_AS` 256MiB) 도달 전에 `detect()`가 압축비 상한으로 차단했다.
-- `test_cli_bomb_ends_with_limit_exceeded_within_the_memory_limit[hwpx_long_section_number]`: CLI 자체는 종료 코드 3과 `LIMIT_EXCEEDED`로 통과했으나, 시험 도우미 `bomb_format(path)`가 형식을 얻으려 호출한 `detect()`에서 `hwpx_long_section_number`(압축비 665.9배)가 차단됐다.
+1. **메모리 상한 픽스처 2종(`tests/acceptance/memory_bombs.py`, 지휘자 승인 `letter-873`)**: 공통 확인 명령(`tests/acceptance/test_req_eng_004_memory_limit.py`) 실행 시 두 시험이 새 압축비 상한(300배)에 먼저 걸려 실패했다.
+   - `test_docx_whose_xml_parser_runs_out_of_memory_ends_with_limit_exceeded`: `memory_bombs.docx_long_element_name(64)`가 64MiB XML을 `ZIP_DEFLATED`(압축비 1,026.9배)로 만들어 expat OOM(`RLIMIT_AS` 256MiB) 도달 전에 `detect()`가 압축비 상한으로 차단했다.
+   - `test_cli_bomb_ends_with_limit_exceeded_within_the_memory_limit[hwpx_long_section_number]`: CLI 자체는 종료 코드 3과 `LIMIT_EXCEEDED`로 통과했으나, 시험 도우미 `bomb_format(path)`가 형식을 얻으려 호출한 `detect()`에서 `hwpx_long_section_number`(압축비 665.9배)가 차단됐다.
+   - 별도 커밋(`41e8c14`)으로 `tests/acceptance/memory_bombs.py`의 위 두 픽스처 XML 항목만 `ZIP_STORED`로 바꾸고 `test_req_eng_004_memory_limit.py`의 단언은 그대로 두었다. 원래의 고압축 `ZIP_DEFLATED` 입력(docx·hwpx 압축비 ~1,000배)이 압축비 상한으로 `LIMIT_EXCEEDED`가 됨은 `tests/unit/engines/test_hostile_hardening.py`의 `test_b02_single_member_high_ratio_bomb_without_duplicates_rejected[docx]`·`[hwpx]`와 `test_b02_single_128mib_member_without_duplicates_rejected_in_xlsx`가 별도로 검증한다.
 
-지휘자 승인(`letter-873`)을 받아 별도 커밋으로 `tests/acceptance/memory_bombs.py`의 위 두 픽스처 XML 항목만 `ZIP_STORED`로 바꾸고 `test_req_eng_004_memory_limit.py`의 단언은 그대로 두었다. 이로써 두 시험이 원래 목적인 `RLIMIT_AS` 메모리 상한 경로를 계속 검증하며, 원래의 고압축 `ZIP_DEFLATED` 입력(docx·hwpx 압축비 ~1,000배)이 압축비 상한으로 `LIMIT_EXCEEDED`가 됨은 `tests/unit/engines/test_hostile_hardening.py`의 `test_b02_single_member_high_ratio_bomb_without_duplicates_rejected[docx]`·`[hwpx]`와 `test_b02_single_128mib_member_without_duplicates_rejected_in_xlsx`가 별도로 검증한다.
+2. **악성 입력 생성기 단위 시험(`tests/unit/stress/test_hostile.py`, 지휘자 승인 `letter-875`)**:
+   - `baseline16`에서 작성된 `test_overlapping_zip_bomb_is_under_1mib_and_declares_multi_gib`가 20회 중복 이름·2.5GiB 겹침 ZIP 폭탄에 대해 `detect(payload, "bomb.docx").format is FormatCode.DOCX`를 단언했다. B-02 도입 뒤 `detect()`가 중복 이름을 `CORRUPT`로 선차단하므로 별도 커밋에서 이 시험이 생성된 ZIP 자체의 성질(같은 이름 20개, 선언 풀린 크기 2GiB 이상, `[Content_Types].xml`의 docx 표시)만 확인하게 조정했다. `detect()`의 `CORRUPT` 차단은 `test_b02_detect_and_engines_reject_duplicate_zip_member_names`가 검증한다.
 
 ## 5. 깨진·악성 입력 54건 비교 (`hostile`)
 
@@ -210,10 +212,9 @@ uv run --python 3.12 python tools/stress/run.py hostile \
 ## 7. 검증 요약
 
 - 린트·서식·타입 검사: `uv run --python 3.12 ruff check src tests tools`, `uv run --python 3.12 ruff format --check src tests tools`(401개 파일), `uv run --python 3.12 mypy src`(157개 소스 파일) 모두 통과했다.
-- 단위·인수 시험(커밋 `41e8c14` 기준):
-  - `tests/unit/engines/test_hostile_hardening.py`: 40 passed(1.83초).
-  - `tests/unit/engines/test_pdf_engine.py`: 27 passed(1.55초).
-  - `tests/unit/engines/{test_docx_tables,test_pptx_text,test_xlsx_korean_print}.py`, `tests/acceptance/{test_req_eng_002_signature,test_req_eng_004_limits}.py`: 145 passed(5.78초).
-  - `tests/acceptance/test_req_eng_013_hwpx_engine.py`: 전부 통과.
-  - `tests/acceptance/test_req_eng_004_memory_limit.py` (`-k "xml_parser or hwpx_long_section_number"`): 4 passed(99.56초).
-- 공통 확인 명령(`test_req_srv_020_server.py`, `test_req_srv_023_streaming.py`, `test_req_srv_025_result_keys.py`, `test_req_eng_004_memory_limit.py`)과 바뀐 단위 시험(`tests/unit/engines/test_hostile_hardening.py`), 전체 `pytest` 결과는 마지막 커밋에서 실행해 `check` 줄과 완료 보고에 남긴다.
+- 전체 `pytest`(커밋 `1670766` 기준 `test_req_eng_004_memory_limit.py` 분리 실행, 합계 `3,368 + 124`건 통과):
+  - `viewer` 프런트엔드 미빌드(`viewer/dist/app` 없음)로 인한 20건(`test_review_browser.py` 16 errors, `test_review_server.py` 3 failed, `tests/bench/test_perf.py::test_perf_command_writes_all_eight_thresholds`의 TH-51 unmeasured 1 failed)을 제외한 모든 엔진·서버·호환·스트레스 시험에서 실패한 3건(`test_req_eng_040_odf_xml_nesting_limit`, `test_req_eng_040_pptx_xml_nesting_limit`, `tests/unit/stress/test_hostile.py::test_overlapping_zip_bomb_is_under_1mib_and_declares_multi_gib`)은 `DEFAULT_MAX_XML_DEPTH=384` 조정(`1cada53`)과 `test_hostile.py` 조정으로 모두 해소해 통과를 확인했다.
+  - `tests/unit/engines/test_hostile_hardening.py`: 40 passed(1.93초).
+  - `tests/unit/stress/test_hostile.py`: 전부 통과.
+  - `tests/acceptance/test_req_eng_040_odf.py -k xml_nesting_limit`, `tests/acceptance/test_req_eng_040_pptx.py -k xml_nesting_limit`: 2 passed.
+- 마지막 커밋에서 공통 확인 명령(`test_req_srv_020_server.py`, `test_req_srv_023_streaming.py`, `test_req_srv_025_result_keys.py`, `test_req_eng_004_memory_limit.py`)과 `tests/unit/engines/test_hostile_hardening.py`를 다시 돌려 `check` 줄과 완료 보고에 남긴다.
