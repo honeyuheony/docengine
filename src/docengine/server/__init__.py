@@ -820,11 +820,13 @@ class _PackageResponse(Response):
                 async with asyncio.timeout(self._send_deadline - time.monotonic()):
                     await send({"type": "http.response.body", "body": chunk, "more_body": True})
             # 응답 끝을 본 클라이언트의 다음 요청이 BUSY를 받지 않도록 자리를 먼저 돌려준다.
+            self._chunks = iter(())
             self._on_end()
             await send({"type": "http.response.body", "body": b"", "more_body": False})
         except (_ClientGone, TimeoutError):
             return
         finally:
+            self._chunks = iter(())
             self._on_end()
             if self._on_sent is not None:
                 self._on_sent()
