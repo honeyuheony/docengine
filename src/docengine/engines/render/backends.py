@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from docengine.engines.limits import memory_limit_bytes
+from docengine.engines.limits import LimitGuard, memory_limit_bytes
 from docengine.engines.render.docx_tables import match_word_table_layout
 from docengine.engines.render.pptx_text import match_powerpoint_text_position
 from docengine.errors import ErrorCode, ParseError
@@ -109,6 +109,7 @@ class RenderBackend(ABC):
         font_dir: Path | None,
         timeout: float,
         font_aliases: Mapping[str, str] | None = None,
+        guard: LimitGuard | None = None,
     ) -> RenderOutput:
         """고정 배치 PDF를 돌려준다. 실패하면 RenderFailed를 올린다. font_aliases는 문서가 적은 (글꼴 → 대체 이름)이다."""
 
@@ -224,6 +225,7 @@ class LibreOfficeBackend(RenderBackend):
         font_dir: Path | None,
         timeout: float,
         font_aliases: Mapping[str, str] | None = None,
+        guard: LimitGuard | None = None,
     ) -> RenderOutput:
         # 원본 글꼴 폴더가 있으면 그 글꼴을 써야 하므로 바꾸기 표를 넣지 않는다. 표는 Always로만 동작해 원본도 가린다.
         if font_dir is not None:
@@ -261,6 +263,7 @@ class OfficeNodeBackend(RenderBackend):
         font_dir: Path | None,
         timeout: float,
         font_aliases: Mapping[str, str] | None = None,
+        guard: LimitGuard | None = None,
     ) -> RenderOutput:
         if not self._url:
             raise RenderFailed("DOCENGINE_OFFICE_NODE_URL이 없다")
@@ -298,6 +301,7 @@ class CommercialBackend(RenderBackend):
         font_dir: Path | None,
         timeout: float,
         font_aliases: Mapping[str, str] | None = None,
+        guard: LimitGuard | None = None,
     ) -> RenderOutput:
         if not self.available():
             raise RenderFailed("DOCENGINE_COMMERCIAL_RENDER_COMMAND가 없다")
@@ -339,6 +343,7 @@ def render_first_working(
     extension: str,
     timeout: float | None = None,
     font_aliases: Mapping[str, str] | None = None,
+    guard: LimitGuard | None = None,
 ) -> tuple[RenderOutput | None, list[str]]:
     """(결과, 실패 사유 목록)을 돌려준다. 모두 실패하면 결과가 None이다."""
     limit = (
