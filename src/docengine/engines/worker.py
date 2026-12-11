@@ -105,9 +105,12 @@ def _limit_blas_threads() -> None:
         os.environ["OPENBLAS_NUM_THREADS"] = "1"
 
 
-def _effective_address_space_limit(limit_bytes: int, hard_limit: int, rlim_infinity: int) -> int:
+def _effective_address_space_limit(
+    limit_bytes: int, hard_limit: int, rlim_infinity: int, base_vm_bytes: int | None = None
+) -> int:
     # 감시 스레드, 다시 읽은 주 모듈, sitecustomize, 사전 적재 모델이 미리 잡은 주소 공간은 변환이 쓰는 몫이 아니므로 상한에 더한다.
-    limit_bytes += _watcher_bytes + max(_address_space_bytes() - _watcher_bytes - _USUAL_START_BYTES, 0)
+    measured_vm = _address_space_bytes() if base_vm_bytes is None else base_vm_bytes
+    limit_bytes += _watcher_bytes + max(measured_vm - _watcher_bytes - _USUAL_START_BYTES, 0)
     if hard_limit != rlim_infinity:
         # 바깥에서 더 낮게 건 상한(ulimit -v)은 올릴 수 없으므로 그 값을 따른다.
         limit_bytes = min(limit_bytes, hard_limit)
@@ -126,14 +129,17 @@ def _cap_address_space(limit_bytes: int) -> None:
     resource.setrlimit(resource.RLIMIT_AS, (effective, effective))
 
 
-def apply_job_address_space_limit(limit_bytes: int) -> tuple[int, int] | None:
-    """재사용 작업자에서 작업 하나의 주소 공간 소프트 상한을 걸고 원래 (soft, hard)를 돌려준다. 리눅스 밖에서는 None."""
+def apply_job_address_space_limit(limit_bytes: int, base_vm_bytes: int | None = None) -> tuple[int, int] | None:
+    """재사용 작업자에서 작업 하나의 주소 공간 소프트 상한을 걸고 원래 (soft, hard)를 돌려준다.
+
+    base_vm_bytes는 작업자 시작·모델 적재 직후 한 번 잰 주소 공간으로 고정해 앞 작업의 힙 증가로 상한이 오르지 않게 한다.
+    """
     if not sys.platform.startswith("linux"):
         return None
     import resource
 
     previous = resource.getrlimit(resource.RLIMIT_AS)
-    effective = _effective_address_space_limit(limit_bytes, previous[1], resource.RLIM_INFINITY)
+    effective = _effective_address_space_limit(limit_bytes, previous[1], resource.RLIM_INFINITY, base_vm_bytes)
     resource.setrlimit(resource.RLIMIT_AS, (effective, previous[1]))
     return previous
 

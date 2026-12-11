@@ -1,6 +1,6 @@
-"""저장하지 않는 변환 서버(REQ-SRV-020~030, REQ-API-040). Starlette 앱이고 uvicorn으로 띄운다.
+"""저장하지 않는 변환 서버(REQ-SRV-020~033, REQ-API-040). Starlette 앱이고 uvicorn으로 띄운다.
 
-원본·중간 결과는 요청 처리 중 메모리에만 두고 응답이 끝나면 버린다. 엔진은 요청마다 별도 프로세스에서 돈다.
+원본·중간 결과는 요청 처리 중 메모리에만 두고 응답이 끝나면 버린다. 엔진과 출력 생성은 미리 띄운 작업자 풀에서 돈다.
 OpenAPI 문서: docs/spec/openapi.yaml
 """
 
@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import hashlib
 import hmac
 import json
+import math
 import os
 import tarfile
 import threading
 import time
+import weakref
 from collections import Counter
-from collections.abc import AsyncGenerator, Callable, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
 from concurrent.futures import Future
 from dataclasses import dataclass
 from functools import partial
@@ -34,17 +37,40 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
-from docengine.engines import REGISTRY, CappedCall, EngineOptions, Finish, detect, run
+from docengine.engines import REGISTRY, CappedCall, EngineOptions, Finish, detect
+from docengine.engines import run as _DEFAULT_RUN
+from docengine.engines.worker import release_unused_heap
 from docengine.errors import ERROR_CODES, ErrorCode, ParseError
 from docengine.link import find_text, hit_test, locate, locate_cell
-from docengine.model import SCHEMA_VERSION, Canonical, FormatCode, Page, from_json, page_from_json, to_json
+from docengine.model import (
+    SCHEMA_VERSION,
+    Canonical,
+    FormatCode,
+    Image,
+    Page,
+    from_json,
+    iter_draw_items,
+    page_from_json,
+    to_json,
+)
 from docengine.package import file_sealer, read_package, stream_files, stream_head, tail_files
+from docengine.server.pool import (
+    DEFAULT_MAX_JOBS_PER_WORKER,
+    DEFAULT_MAX_WORKER_RSS_MIB,
+    CanonicalNeeded,
+    PooledEngineRun,
+    WorkerPool,
+)
 from docengine.understand.chunks import chunk
 from docengine.understand.markdown import to_markdown
 from docengine.view.flow import flow_html, grid_html
 from docengine.view.html import page_html
 from docengine.view.svg import page_svg
 from docengine.view.text_layer import page_view_from_json
+from docengine.view.toc import table_of_contents
+
+# 기존 시험이 docengine.server.run을 monkeypatch해 대역 엔진을 주입하므로 모듈 이름을 유지한다.
+run = _DEFAULT_RUN
 
 T = TypeVar("T")
 UNDERSTANDING_OUTPUTS = frozenset({"markdown", "chunks"})
@@ -57,13 +83,58 @@ WAIT_POLL_SECONDS = 0.05
 _TAR_END = b"\0" * 1024
 Converted = tuple[Canonical, dict[str, tuple[bytes, str]]]
 _MEDIA_TYPES = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "bmp": "image/bmp", "svg": "image/svg+xml"}
+_IMAGE_EXTENSIONS = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/gif": "gif",
+    "image/bmp": "bmp",
+    "image/svg+xml": "svg",
+}
+
+ENV_MAX_ACTIVE = "DOCENGINE_SERVER_MAX_ACTIVE"
+ENV_MAX_WAITING = "DOCENGINE_SERVER_MAX_WAITING"
+ENV_TIMEOUT_SECONDS = "DOCENGINE_SERVER_TIMEOUT_SECONDS"
+ENV_MAX_JOBS_PER_WORKER = "DOCENGINE_SERVER_MAX_JOBS_PER_WORKER"
+ENV_MAX_WORKER_RSS_MIB = "DOCENGINE_SERVER_MAX_WORKER_RSS_MIB"
+ENV_READY_INTERVAL_SECONDS = "DOCENGINE_SERVER_READY_INTERVAL_SECONDS"
+ENV_DRAIN_SECONDS = "DOCENGINE_SERVER_DRAIN_SECONDS"
+
+
+def _parse_env_int(env: Mapping[str, str], name: str, default: int) -> int:
+    raw = env.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError as exc:
+        raise ValueError(f"{name}는 정수여야 한다: {raw!r}") from exc
+
+
+def _parse_env_float(env: Mapping[str, str], name: str, default: float) -> float:
+    raw = env.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return float(raw.strip())
+    except ValueError as exc:
+        raise ValueError(f"{name}는 숫자여야 한다: {raw!r}") from exc
+
+
+def _parse_env_optional_float(env: Mapping[str, str], name: str) -> float | None:
+    raw = env.get(name)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        return float(raw.strip())
+    except ValueError as exc:
+        raise ValueError(f"{name}는 숫자여야 한다: {raw!r}") from exc
 
 
 @dataclass(frozen=True)
 class ServerConfig:
-    #: 동시에 변환하는 문서 수. 검증 안 됨: 기준 장비 4 vCPU에서 측정하지 않은 값.
+    #: 동시에 변환하는 문서 수(작업자 풀 크기). 기본값 2는 유지한다.
     max_active: int = 2
-    #: 기다릴 수 있는 요청 수. 넘으면 503(BUSY).
+    #: 기다릴 수 있는 요청 수. 넘으면 503(BUSY). 기본값 8은 유지한다.
     max_waiting: int = 8
     retry_after_seconds: int = 5
     #: 요청 본문 상한. 넘으면 413(TOO_LARGE). 검증 안 됨: 말뭉치 최대 문서(약 60MB)를 넘게 잡은 값.
@@ -74,6 +145,93 @@ class ServerConfig:
     hmac_secret: bytes | None = None
     #: 보관 정책 B: 결과를 메모리에만 이 시간 동안 둔다. 0이면 끈다(기본, REQ-SRV-026).
     retention_seconds: float = 0.0
+    #: 작업자 하나가 이 건수를 처리하면 새 작업자로 교체한다.
+    max_jobs_per_worker: int = DEFAULT_MAX_JOBS_PER_WORKER
+    #: 작업 사이 작업자 RSS가 이 MiB를 넘으면 새 작업자로 교체한다.
+    max_worker_rss_mib: int = DEFAULT_MAX_WORKER_RSS_MIB
+    #: 배경 준비 상태 점검 주기(초). 0이면 시작 시 1회만 확인한다.
+    ready_interval_seconds: float = 60.0
+    #: 정상 종료 시 진행 중 요청을 기다리는 시간(초). None이면 timeout_seconds를 쓴다.
+    drain_seconds: float | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.max_active, bool) or self.max_active < 1:
+            raise ValueError(f"max_active는 1 이상 정수여야 한다: {self.max_active!r}")
+        if isinstance(self.max_waiting, bool) or self.max_waiting < 0:
+            raise ValueError(f"max_waiting은 0 이상 정수여야 한다: {self.max_waiting!r}")
+        if isinstance(self.retry_after_seconds, bool) or self.retry_after_seconds < 1:
+            raise ValueError(f"retry_after_seconds는 1 이상 정수여야 한다: {self.retry_after_seconds!r}")
+        if isinstance(self.max_request_bytes, bool) or self.max_request_bytes < 1:
+            raise ValueError(f"max_request_bytes는 1 이상 정수여야 한다: {self.max_request_bytes!r}")
+        if (
+            isinstance(self.timeout_seconds, bool)
+            or not math.isfinite(self.timeout_seconds)
+            or self.timeout_seconds <= 0
+        ):
+            raise ValueError(f"timeout_seconds는 0보다 큰 유한한 수여야 한다: {self.timeout_seconds!r}")
+        if (
+            isinstance(self.retention_seconds, bool)
+            or not math.isfinite(self.retention_seconds)
+            or self.retention_seconds < 0
+        ):
+            raise ValueError(f"retention_seconds는 0 이상 유한한 수여야 한다: {self.retention_seconds!r}")
+        if isinstance(self.max_jobs_per_worker, bool) or self.max_jobs_per_worker < 1:
+            raise ValueError(f"max_jobs_per_worker는 1 이상 정수여야 한다: {self.max_jobs_per_worker!r}")
+        if isinstance(self.max_worker_rss_mib, bool) or self.max_worker_rss_mib < 1:
+            raise ValueError(f"max_worker_rss_mib는 1 이상 정수여야 한다: {self.max_worker_rss_mib!r}")
+        if (
+            isinstance(self.ready_interval_seconds, bool)
+            or not math.isfinite(self.ready_interval_seconds)
+            or self.ready_interval_seconds < 0
+        ):
+            raise ValueError(f"ready_interval_seconds는 0 이상 유한한 수여야 한다: {self.ready_interval_seconds!r}")
+        if self.drain_seconds is not None and (
+            isinstance(self.drain_seconds, bool) or not math.isfinite(self.drain_seconds) or self.drain_seconds < 0
+        ):
+            raise ValueError(f"drain_seconds는 0 이상 유한한 수여야 한다: {self.drain_seconds!r}")
+
+    @property
+    def effective_drain_seconds(self) -> float:
+        return self.timeout_seconds if self.drain_seconds is None else self.drain_seconds
+
+    @classmethod
+    def from_cli_and_env(
+        cls,
+        *,
+        max_active: int | None = None,
+        max_waiting: int | None = None,
+        timeout_seconds: float | None = None,
+        max_jobs_per_worker: int | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> ServerConfig:
+        """명령줄 인자 > 환경 변수(DOCENGINE_SERVER_*) > 기본값 순서로 설정을 만들고 검증한다."""
+        source = os.environ if env is None else env
+        defaults = cls()
+        return cls(
+            max_active=(
+                max_active if max_active is not None else _parse_env_int(source, ENV_MAX_ACTIVE, defaults.max_active)
+            ),
+            max_waiting=(
+                max_waiting
+                if max_waiting is not None
+                else _parse_env_int(source, ENV_MAX_WAITING, defaults.max_waiting)
+            ),
+            timeout_seconds=(
+                timeout_seconds
+                if timeout_seconds is not None
+                else _parse_env_float(source, ENV_TIMEOUT_SECONDS, defaults.timeout_seconds)
+            ),
+            max_jobs_per_worker=(
+                max_jobs_per_worker
+                if max_jobs_per_worker is not None
+                else _parse_env_int(source, ENV_MAX_JOBS_PER_WORKER, defaults.max_jobs_per_worker)
+            ),
+            max_worker_rss_mib=_parse_env_int(source, ENV_MAX_WORKER_RSS_MIB, defaults.max_worker_rss_mib),
+            ready_interval_seconds=_parse_env_float(
+                source, ENV_READY_INTERVAL_SECONDS, defaults.ready_interval_seconds
+            ),
+            drain_seconds=_parse_env_optional_float(source, ENV_DRAIN_SECONDS),
+        )
 
 
 class Gate:
@@ -124,6 +282,7 @@ class InFlight:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._running: dict[str, Future[Any]] = {}
+        self._waiters: dict[Future[Any], int] = {}
 
     def pending(self) -> int:
         return len(self._running)
@@ -133,16 +292,41 @@ class InFlight:
         with self._lock:
             future = self._running.get(key)
             if future is not None:
+                self._waiters[future] = self._waiters.get(future, 0) + 1
                 return future, False
             future = self._running[key] = Future()
+            self._waiters[future] = 0
             return future, True
+
+    def leave_waiter(self, future: Future[Any]) -> None:
+        with self._lock:
+            remaining = self._waiters.get(future, 0) - 1
+            if remaining > 0:
+                self._waiters[future] = remaining
+            else:
+                self._waiters.pop(future, None)
+
+    def needs_result_or_release(self, key: str, future: Future[Any]) -> bool:
+        """대기자가 있으면 True(정본 전달 필요), 없으면 키를 원자적으로 닫고 False를 돌려준다."""
+        with self._lock:
+            if self._running.get(key) is not future:
+                return False
+            if self._waiters.get(future, 0) > 0:
+                return True
+            self._running.pop(key, None)
+            self._waiters.pop(future, None)
+            if not future.done():
+                future.set_exception(_ConversionAbandoned())
+            return False
 
     def settle(self, key: str, future: Future[Any], value: Any = None, error: BaseException | None = None) -> None:
         """이미 끝낸 Future면 아무것도 하지 않는다."""
         with self._lock:
             if future.done():
                 return
-            self._running.pop(key, None)
+            if self._running.get(key) is future:
+                self._running.pop(key, None)
+            self._waiters.pop(future, None)
             if error is not None:
                 future.set_exception(error)
             else:
@@ -151,8 +335,11 @@ class InFlight:
     def run(self, key: str, work: Callable[[], T]) -> T:
         future, owner = self.claim(key)
         if not owner:
-            result: T = future.result()
-            return result
+            try:
+                result: T = future.result()
+                return result
+            finally:
+                self.leave_waiter(future)
         try:
             value = work()
         except BaseException as error:
@@ -278,6 +465,10 @@ class _ServerRunner(Protocol):
         options: EngineOptions,
         finish: Finish,
         stop_event: threading.Event,
+        *,
+        stream_pages: bool = True,
+        conditional_canonical: bool = False,
+        on_need_canonical: CanonicalNeeded | None = None,
     ) -> _EngineHandle: ...
 
     def start_call(
@@ -289,8 +480,11 @@ class _ServerRunner(Protocol):
     ) -> _CallHandle: ...
 
 
-class _DirectRunner:
-    """요청마다 엔진·출력 프로세스를 직접 띄우는 기본 실행기."""
+class _PoolRunner:
+    """엔진 실행과 공유·보관 출력 생성을 WorkerPool 작업자로 돌린다. run이 대역이면 그 대역을 부른다."""
+
+    def __init__(self, pool: WorkerPool) -> None:
+        self._pool = pool
 
     def start_engine(
         self,
@@ -299,8 +493,23 @@ class _DirectRunner:
         options: EngineOptions,
         finish: Finish,
         stop_event: threading.Event,
+        *,
+        stream_pages: bool = True,
+        conditional_canonical: bool = False,
+        on_need_canonical: CanonicalNeeded | None = None,
     ) -> _EngineHandle:
-        return run(data, filename, options, finish=finish)
+        if run is not _DEFAULT_RUN:
+            return run(data, filename, options, finish=finish)
+        return self._pool.run(
+            data,
+            filename,
+            options,
+            finish=finish,
+            stream_pages=stream_pages,
+            conditional_canonical=conditional_canonical,
+            on_need_canonical=on_need_canonical,
+            stop_event=stop_event,
+        )
 
     def start_call(
         self,
@@ -309,7 +518,9 @@ class _DirectRunner:
         fmt: FormatCode | None,
         stop_event: threading.Event,
     ) -> _CallHandle:
-        return CappedCall(task, arguments, fmt)
+        if run is not _DEFAULT_RUN:
+            return CappedCall(task, arguments, fmt)
+        return self._pool.call(task, arguments, fmt, stop_event=stop_event)
 
 
 class _RequestWork:
@@ -331,6 +542,16 @@ class _RequestWork:
     def images(self) -> dict[str, tuple[bytes, str]]:
         assert self._engine is not None
         return self._engine.images
+
+    @property
+    def is_pooled_engine(self) -> bool:
+        return isinstance(self._engine, PooledEngineRun)
+
+    @property
+    def format_label(self) -> str:
+        if isinstance(self._engine, PooledEngineRun):
+            return self._engine.format_label
+        return "unknown"
 
     def stop(self, reason: Exception) -> None:
         """이벤트 루프에서만 부른다. start는 엔진을 띄운 뒤 멈춤을 다시 보므로 어느 순서든 프로세스가 끝난다."""
@@ -361,14 +582,38 @@ class _RequestWork:
         """정본에서 응답 출력을 만들 task(정본, *arguments)를 정한다. start 전에 부른다."""
         self._output = (task, arguments)
 
-    def start(self, data: bytes, filename: str, password: str | None) -> Page | None:
-        """자리를 기다려 엔진을 띄우고 첫 쪽을 돌려준다. 쪽이 없는 정본이면 끝까지 기다린 뒤 None을 돌려준다."""
+    def start(
+        self,
+        data: bytes,
+        filename: str,
+        password: str | None,
+        *,
+        stream_pages: bool = True,
+        conditional_canonical: bool = False,
+        on_need_canonical: CanonicalNeeded | None = None,
+    ) -> Page | None:
+        """자리를 기다려 엔진을 띄우고 첫 쪽을 돌려준다. 쪽이 없거나 스트리밍하지 않으면 None을 돌려준다."""
         self._active = self._gate.enter(self._stopping)
         self.raise_if_stopped()
         finish = partial(_output_of, *self._output)
-        self._engine = self._runner.start_engine(
-            data, filename, EngineOptions(password=password), finish, self._stopping
-        )
+        try:
+            self._engine = self._runner.start_engine(
+                data,
+                filename,
+                EngineOptions(password=password),
+                finish,
+                self._stopping,
+                stream_pages=stream_pages,
+                conditional_canonical=conditional_canonical,
+                on_need_canonical=on_need_canonical,
+            )
+        except ParseError:
+            self.raise_if_stopped()
+            raise
+        if not stream_pages:
+            self._pages = iter(())
+            self.raise_if_stopped()
+            return None
         self._pages = iter(self._engine)
         self.raise_if_stopped()
         return next(self.guarded(self._pages), None)
@@ -388,13 +633,36 @@ class _RequestWork:
             self.raise_if_stopped()
             raise
 
-    def produce(self, canonical: Canonical) -> Any:
-        """이 요청이 실행한 엔진이 만든 출력을 받는다. 보관·공유 결과면 실행기를 통해 상한 아래에서 만든다."""
+    def optional_result(self) -> Converted | None:
+        """조건부 정본 전달에서 정본을 받았으면 (정본, 그림 표), 생략했으면 None을 돌려준다."""
+        assert isinstance(self._engine, PooledEngineRun)
+        try:
+            canonical, images = self._engine.optional_result()
+        except ParseError:
+            self.raise_if_stopped()
+            raise
+        if canonical is None:
+            return None
+        return canonical, images
+
+    def produce(self, canonical: Canonical | None) -> Any:
+        """이 요청이 실행한 엔진이 만든 출력을 받는다. 보관·공유 결과면 풀 작업자에서 상한 아래로 만든다."""
         finished = getattr(self._engine, "finished", None)
         if callable(finished):
-            return finished()
+            try:
+                return finished()
+            except ParseError:
+                self.raise_if_stopped()
+                raise
+        assert canonical is not None
         task, arguments = self._output
-        self._call = self._runner.start_call(task, (canonical, *arguments), canonical.metadata.format, self._stopping)
+        try:
+            self._call = self._runner.start_call(
+                task, (canonical, *arguments), canonical.metadata.format, self._stopping
+            )
+        except ParseError:
+            self.raise_if_stopped()
+            raise
         try:
             self.raise_if_stopped()
             return self._call.result()
@@ -444,6 +712,53 @@ def _no_output(canonical: Canonical) -> None:
 
 def _output_of(task: Callable[..., Any], arguments: tuple[Any, ...], canonical: Canonical, images: Any) -> Any:
     return task(canonical, *arguments)
+
+
+def _package_tail_and_meta(canonical: Canonical) -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
+    """패키지 끝 파일과 complete.json 조립용 메타를 작업자 안에서 함께 만든다."""
+    meta = {
+        "page_count": len(canonical.pages or ()),
+        "toc": table_of_contents(canonical),
+        "page_sizes": [[page.width, page.height] for page in canonical.pages or ()],
+        "metadata": {k: v for k, v in dataclasses.asdict(canonical.metadata).items() if v is not None},
+    }
+    return tail_files(canonical), meta
+
+
+def _stream_pooled_package_files(
+    head: bytes,
+    pages: Iterator[Page],
+    images: Mapping[str, tuple[bytes, str]],
+    finish_tail: Callable[[], tuple[list[tuple[str, bytes]], dict[str, Any]]],
+) -> Iterator[tuple[str, bytes]]:
+    """정본 객체를 서버 힙에 올리지 않고 stream_files와 바이트까지 같은 패키지 흐름을 만든다."""
+    digests: dict[str, str] = {}
+
+    def recorded(name: str, content: bytes) -> tuple[str, bytes]:
+        digests[name] = hashlib.sha256(content).hexdigest()
+        return name, content
+
+    yield recorded("head.json", head)
+    stored: set[str] = set()
+    for page in pages:
+        yield recorded(
+            f"pages/{page.page:04d}.svg",
+            page_svg(page, images, lambda ref, media: f"../images/{ref}.{_IMAGE_EXTENSIONS.get(media, 'bin')}").encode(
+                "utf-8"
+            ),
+        )
+        for item in iter_draw_items(page.items):
+            if isinstance(item, Image) and item.ref in images and item.ref not in stored:
+                stored.add(item.ref)
+                data, media_type = images[item.ref]
+                yield recorded(f"images/{item.ref}.{_IMAGE_EXTENSIONS.get(media_type, 'bin')}", data)
+    tail, complete_meta = finish_tail()
+    for name, content in tail:
+        yield recorded(name, content)
+    complete_payload = json.dumps(
+        {**complete_meta, "files": digests}, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    yield "complete.json", complete_payload
 
 
 def _outputs_body(canonical: Canonical, outputs: set[str], filename: str) -> tuple[bytes, str]:
@@ -551,10 +866,24 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
     gate = Gate(config.max_active, config.max_waiting)
     shared = InFlight()
     retained = Retained(config.retention_seconds)
-    runner: _ServerRunner = _DirectRunner()
+    pool = WorkerPool(
+        config.max_active,
+        max_jobs_per_worker=config.max_jobs_per_worker,
+        max_worker_rss_mib=config.max_worker_rss_mib,
+    )
+    runner: _ServerRunner = _PoolRunner(pool)
     metrics = _Metrics(Counter())
     result_key_secret = os.urandom(32)
     request_limit = config.max_request_bytes
+    trim_lock = threading.Lock()
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: Starlette) -> AsyncGenerator[None, None]:
+        pool.start()
+        try:
+            yield
+        finally:
+            await run_in_threadpool(pool.close)
 
     class InMemoryMultiPartParser(MultiPartParser):
         #: 업로드 파일이 임시 디스크 파일로 넘어가지 않도록 요청 상한까지 메모리에 둔다(REQ-SRV-020).
@@ -608,6 +937,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             except _ConversionAbandoned:
                 continue
             finally:
+                shared.leave_waiter(flight)
                 work.dismiss()
 
     async def convert_endpoint(request: Request) -> Response:
@@ -635,6 +965,11 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             work.release()
             metrics.duration_sum += time.monotonic() - started
             metrics.duration_count += 1
+            if config.retention_seconds == 0 and trim_lock.acquire(blocking=False):
+                try:
+                    release_unused_heap()
+                finally:
+                    trim_lock.release()
 
         def count_failure() -> None:
             metrics.failures += 1
@@ -649,6 +984,17 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             canonical = converted[0]
             metrics.requests[canonical.metadata.format.value if canonical.metadata.format else "unknown"] += 1
             return canonical
+
+        def conclude_pooled_unretained() -> None:
+            assert flight is not None
+            converted = work.optional_result()
+            if converted is not None:
+                shared.settle(cache_key, flight, value=converted)
+                canonical = converted[0]
+                fmt_name = canonical.metadata.format.value if canonical.metadata.format else "unknown"
+            else:
+                fmt_name = work.format_label
+            metrics.requests[fmt_name] += 1
 
         try:
             form = await read_form(request, await read_checked(request))
@@ -675,16 +1021,33 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             send_deadline = time.monotonic() + config.timeout_seconds + SEND_GRACE_SECONDS
 
             ready, flight = await retained_or_shared(cache_key, work)
+            use_conditional = ready is None and config.retention_seconds == 0 and run is _DEFAULT_RUN
             first_page = None
             if "package" in outputs:
-                work.plan_output(tail_files)
+                work.plan_output(_package_tail_and_meta if use_conditional else tail_files)
             else:
                 work.plan_output(_outputs_body, outputs, filename)
             if ready is None:
-                first_page = await run_in_threadpool(work.start, data, filename, password)
+                assert flight is not None
+                want_cb: CanonicalNeeded | None = (
+                    (lambda _fmt: shared.needs_result_or_release(cache_key, flight)) if use_conditional else None
+                )
+                first_page = await run_in_threadpool(
+                    work.start,
+                    data,
+                    filename,
+                    password,
+                    stream_pages="package" in outputs or not use_conditional,
+                    conditional_canonical=use_conditional,
+                    on_need_canonical=want_cb,
+                )
             if "package" not in outputs:
-                canonical = await run_in_threadpool(conclude_conversion)
-                body, media_type = await run_in_threadpool(work.produce, canonical)
+                if use_conditional and work.is_pooled_engine:
+                    await run_in_threadpool(conclude_pooled_unretained)
+                    body, media_type = await run_in_threadpool(work.produce, None)
+                else:
+                    canonical = await run_in_threadpool(conclude_conversion)
+                    body, media_type = await run_in_threadpool(work.produce, canonical)
                 return Response(body, media_type=media_type)
             if ready is None:
                 pages: Iterator[Page] = chain(() if first_page is None else (first_page,), work.remaining_pages())
@@ -694,7 +1057,16 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 first_page = next(iter(ready[0].pages or ()), None)
                 images = ready[1]
             head = stream_head(detect(data, filename).format, hashlib.sha256(data).hexdigest(), first_page)
-            files = work.guarded(stream_files(head, pages, images, conclude_conversion, work.produce))
+            if use_conditional and work.is_pooled_engine:
+
+                def finish_pooled_package() -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
+                    conclude_pooled_unretained()
+                    produced: tuple[list[tuple[str, bytes]], dict[str, Any]] = work.produce(None)
+                    return produced
+
+                files = work.guarded(_stream_pooled_package_files(head, pages, images, finish_pooled_package))
+            else:
+                files = work.guarded(stream_files(head, pages, images, conclude_conversion, work.produce))
             handed_off = True
             return _PackageResponse(_tar_chunks(files, seal, count_failure), send_deadline, end_request)
         except _ClientGone:
@@ -808,8 +1180,12 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             Route("/v1/locate", locate_endpoint, methods=["POST"]),
             Route("/v1/health", health_endpoint, methods=["GET"]),
             Route("/metrics", metrics_endpoint, methods=["GET"]),
-        ]
+        ],
+        lifespan=lifespan,
     )
+    app.state.config = config
     app.state.gate = gate
     app.state.retained = retained
+    app.state.pool = pool
+    weakref.finalize(app, pool.close)
     return app
