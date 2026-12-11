@@ -1,0 +1,364 @@
+"""동시 부하(load)와 장시간 연속 처리(soak) 실행기."""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import time
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from docengine.bench import perf
+from stress.client import OUTPUT_KINDS, post_convert
+from stress.inputs import InputSample, write_inputs_csv
+from stress.monitor import DEFAULT_LO_IMAGE, RunMonitor, count_docker_containers, sample_process_tree
+from stress.server import ManagedServer, ManagedServerConfig
+from stress.stats import (
+    render_load_summary_md,
+    render_run_summary_md,
+    summarize_procs,
+    summarize_requests,
+    summarize_soak_buckets,
+)
+
+
+@dataclass(frozen=True)
+class ProfileSpec:
+    name: str
+    max_active: int | None
+    max_waiting: int | None
+
+
+def parse_profile(token: str) -> ProfileSpec:
+    lowered = token.strip().lower()
+    if lowered == "default":
+        return ProfileSpec("default(2x8)", None, None)
+    if lowered == "expanded":
+        return ProfileSpec("expanded(4x32)", 4, 32)
+    if "x" in lowered:
+        left, _, right = lowered.partition("x")
+        if left.isdecimal() and right.isdecimal():
+            ma, mw = int(left), int(right)
+            if ma > 0 and mw >= 0:
+                return ProfileSpec(f"custom({ma}x{mw})", ma, mw)
+    raise ValueError(f"알 수 없는 서버 설정 프로필: {token!r} (default, expanded, 또는 <active>x<waiting>)")
+
+
+def _log(msg: str) -> None:
+    print(f"[stress] {msg}", file=sys.stderr, flush=True)
+
+
+def run_steady_workload(
+    *,
+    title: str,
+    profile_name: str,
+    base_url: str,
+    server_pid: int | None,
+    server_config_desc: str,
+    samples: Sequence[InputSample],
+    concurrency: int,
+    duration_seconds: float,
+    out_dir: Path,
+    http_timeout: float = perf.HTTP_TIMEOUT_SECONDS,
+    settle_seconds: float = 30.0,
+    docker_image: str = DEFAULT_LO_IMAGE,
+    docker_baseline: int | None = None,
+    bucket_minutes: float | None = None,
+    unique_filenames: bool = False,
+) -> dict[str, Any]:
+    """지정된 시간 동안 동시 요청을 보내고 requests/procs/metrics/summary를 기록한다."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    write_inputs_csv(samples, out_dir / "inputs.csv")
+    payloads = [sample.path.read_bytes() for sample in samples]
+    baseline = docker_baseline if docker_baseline is not None else count_docker_containers(docker_image)
+
+    requests_path = out_dir / "requests.jsonl"
+    procs_path = out_dir / "procs.jsonl"
+    metrics_path = out_dir / "metrics.jsonl"
+
+    monitor = RunMonitor(
+        base_url=base_url,
+        root_pid=server_pid,
+        procs_path=procs_path,
+        metrics_path=metrics_path,
+        docker_image=docker_image,
+        docker_baseline=baseline,
+    )
+    records: list[dict[str, Any]] = []
+    lock = threading.Lock()
+    seq_counter = [0]
+
+    _log(f"{title}: 시작(동시 {concurrency}, {duration_seconds:.0f}초, 표본 {len(samples)}건, docker 기준 {baseline})")
+    monitor.start()
+    started = time.monotonic()
+    deadline = started + duration_seconds
+    last_done = [started]
+
+    with requests_path.open("w", encoding="utf-8") as req_stream:
+
+        def worker(worker_id: int) -> None:
+            pos = (worker_id * len(samples)) // max(1, concurrency) if len(samples) >= concurrency else worker_id
+            step = 0
+            while time.monotonic() < deadline:
+                idx = (pos + step) % len(samples)
+                sample = samples[idx]
+                payload = payloads[idx]
+                output_kind = OUTPUT_KINDS[(worker_id + step) % len(OUTPUT_KINDS)]
+                filename = (
+                    f"doc-{idx}-w{worker_id}-s{step}{sample.path.suffix}"
+                    if unique_filenames
+                    else f"doc-{idx}{sample.path.suffix}"
+                )
+                step += 1
+                attempt = 1
+                logical_started = time.monotonic()
+                while time.monotonic() < deadline:
+                    exchange = post_convert(
+                        base_url=base_url,
+                        payload=payload,
+                        filename=filename,
+                        output_kind=output_kind,
+                        password=sample.password,
+                        timeout=http_timeout,
+                    )
+                    now_mono = time.monotonic()
+                    is_busy = exchange.status_code == 503 or exchange.error_code == "BUSY"
+                    with lock:
+                        seq_counter[0] += 1
+                        seq = seq_counter[0]
+                        last_done[0] = max(last_done[0], now_mono)
+                        rec: dict[str, Any] = {
+                            "ts": round(time.time(), 3),
+                            "elapsed_s": round(now_mono - started, 3),
+                            "seq": seq,
+                            "worker": worker_id,
+                            "doc_id": sample.doc_id,
+                            "filename": filename,
+                            "format": sample.format,
+                            "bytes": sample.size_bytes,
+                            "output_kind": output_kind,
+                            "status_code": exchange.status_code,
+                            "error_code": exchange.error_code,
+                            "ttfb_seconds": round(exchange.ttfb_seconds, 4)
+                            if exchange.ttfb_seconds is not None
+                            else None,
+                            "first_page_seconds": (
+                                round(exchange.first_page_seconds, 4)
+                                if exchange.first_page_seconds is not None
+                                else None
+                            ),
+                            "total_seconds": round(exchange.total_seconds, 4),
+                            "end_to_end_seconds": None if is_busy else round(now_mono - logical_started, 4),
+                            "response_bytes": exchange.response_bytes,
+                            "retry_after": exchange.retry_after,
+                            "attempt": attempt,
+                            "is_retry_after_503": attempt > 1,
+                        }
+                        records.append(rec)
+                        req_stream.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                        req_stream.flush()
+                    if is_busy:
+                        wait_s = exchange.retry_after if exchange.retry_after is not None else 5.0
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        time.sleep(min(wait_s, remaining))
+                        attempt += 1
+                        continue
+                    break
+
+        with ThreadPoolExecutor(max_workers=concurrency) as pool:
+            futures = [pool.submit(worker, wid) for wid in range(concurrency)]
+            for future in futures:
+                future.result()
+
+    actual_elapsed = max(last_done[0] - started, time.monotonic() - started)
+    monitor.set_phase("settle")
+    if settle_seconds > 0:
+        _log(f"{title}: 요청 종료, {settle_seconds:.0f}초 안정화 대기")
+        time.sleep(settle_seconds)
+    settled_snapshot = sample_process_tree(server_pid, docker_image, baseline)
+    monitor.stop()
+
+    summary: dict[str, Any] = {
+        "title": title,
+        "profile": profile_name,
+        "server_config": server_config_desc,
+        "concurrency": concurrency,
+        "unique_filenames": unique_filenames,
+        "target_seconds": duration_seconds,
+        "settle_seconds": settle_seconds,
+        "machine": perf.machine_info(),
+        "requests": summarize_requests(records, actual_elapsed),
+        "procs": summarize_procs(monitor.proc_samples, baseline, settled_snapshot),
+    }
+    if bucket_minutes is not None:
+        summary["buckets"] = summarize_soak_buckets(records, monitor.proc_samples, bucket_minutes=bucket_minutes)
+
+    (out_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    (out_dir / "summary.md").write_text(render_run_summary_md(title, summary), encoding="utf-8")
+    req_sum = summary["requests"]
+    _log(
+        f"{title}: 끝 — 성공 {req_sum['succeeded_requests']}, 실패 {req_sum['failed_non_503_requests']}, "
+        f"503 {req_sum['busy_503_count']}, 처리량 {req_sum['throughput_docs_per_min']} 문서/분, "
+        f"p95={req_sum['latency_seconds']['p95']}s"
+    )
+    return summary
+
+
+def run_load_suite(
+    *,
+    samples: Sequence[InputSample],
+    out_dir: Path,
+    concurrencies: Sequence[int],
+    profiles: Sequence[ProfileSpec],
+    minutes: float,
+    port: int,
+    url: str | None,
+    server_pid: int | None,
+    server_env: dict[str, str],
+    timeout_seconds: float | None,
+    http_timeout: float,
+    settle_seconds: float,
+    docker_image: str,
+    unique_filenames: bool = False,
+) -> dict[str, Any]:
+    """설정 프로필 × 동시 수 조합마다 서버를 새로 띄워 부하 측정을 수행한다."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    write_inputs_csv(samples, out_dir / "inputs.csv")
+    runs: list[dict[str, Any]] = []
+    duration_seconds = minutes * 60.0
+
+    active_profiles = [ProfileSpec("external", None, None)] if url else list(profiles)
+    for profile in active_profiles:
+        for conc in concurrencies:
+            step_slug = f"{profile.name.split('(')[0]}_c{conc}"
+            step_dir = out_dir / step_slug
+            title = f"load {profile.name} c={conc}"
+            baseline = count_docker_containers(docker_image)
+            if url:
+                run_summary = run_steady_workload(
+                    title=title,
+                    profile_name=profile.name,
+                    base_url=url,
+                    server_pid=server_pid,
+                    server_config_desc=f"external({url})",
+                    samples=samples,
+                    concurrency=conc,
+                    duration_seconds=duration_seconds,
+                    out_dir=step_dir,
+                    http_timeout=http_timeout,
+                    settle_seconds=settle_seconds,
+                    docker_image=docker_image,
+                    docker_baseline=baseline,
+                    unique_filenames=unique_filenames,
+                )
+            else:
+                cfg = ManagedServerConfig(
+                    port=port,
+                    max_active=profile.max_active,
+                    max_waiting=profile.max_waiting,
+                    timeout_seconds=timeout_seconds,
+                )
+                with ManagedServer(cfg, step_dir / "server.log", env=server_env) as srv:
+                    run_summary = run_steady_workload(
+                        title=title,
+                        profile_name=profile.name,
+                        base_url=srv.base_url,
+                        server_pid=srv.pid,
+                        server_config_desc=cfg.label(),
+                        samples=samples,
+                        concurrency=conc,
+                        duration_seconds=duration_seconds,
+                        out_dir=step_dir,
+                        http_timeout=http_timeout,
+                        settle_seconds=settle_seconds,
+                        docker_image=docker_image,
+                        docker_baseline=baseline,
+                        unique_filenames=unique_filenames,
+                    )
+            runs.append(run_summary)
+
+    combined = {
+        "kind": "load",
+        "machine": perf.machine_info(),
+        "minutes_per_step": minutes,
+        "concurrencies": list(concurrencies),
+        "profiles": [p.name for p in active_profiles],
+        "runs": runs,
+    }
+    (out_dir / "summary.json").write_text(json.dumps(combined, ensure_ascii=False, indent=2), encoding="utf-8")
+    (out_dir / "summary.md").write_text(render_load_summary_md(runs), encoding="utf-8")
+    return combined
+
+
+def run_soak_suite(
+    *,
+    samples: Sequence[InputSample],
+    out_dir: Path,
+    concurrency: int,
+    minutes: float,
+    max_active: int,
+    max_waiting: int,
+    port: int,
+    url: str | None,
+    server_pid: int | None,
+    server_env: dict[str, str],
+    timeout_seconds: float | None,
+    http_timeout: float,
+    settle_seconds: float,
+    docker_image: str,
+    bucket_minutes: float,
+    unique_filenames: bool = False,
+) -> dict[str, Any]:
+    """동시 4 장시간 연속 처리(soak)를 실행하고 10분 구간별 추이를 기록한다."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    duration_seconds = minutes * 60.0
+    baseline = count_docker_containers(docker_image)
+    title = f"soak c={concurrency} {minutes:g}m"
+    if url:
+        return run_steady_workload(
+            title=title,
+            profile_name="external",
+            base_url=url,
+            server_pid=server_pid,
+            server_config_desc=f"external({url})",
+            samples=samples,
+            concurrency=concurrency,
+            duration_seconds=duration_seconds,
+            out_dir=out_dir,
+            http_timeout=http_timeout,
+            settle_seconds=settle_seconds,
+            docker_image=docker_image,
+            docker_baseline=baseline,
+            bucket_minutes=bucket_minutes,
+            unique_filenames=unique_filenames,
+        )
+    cfg = ManagedServerConfig(
+        port=port,
+        max_active=max_active,
+        max_waiting=max_waiting,
+        timeout_seconds=timeout_seconds,
+    )
+    with ManagedServer(cfg, out_dir / "server.log", env=server_env) as srv:
+        return run_steady_workload(
+            title=title,
+            profile_name=f"soak({max_active}x{max_waiting})",
+            base_url=srv.base_url,
+            server_pid=srv.pid,
+            server_config_desc=cfg.label(),
+            samples=samples,
+            concurrency=concurrency,
+            duration_seconds=duration_seconds,
+            out_dir=out_dir,
+            http_timeout=http_timeout,
+            settle_seconds=settle_seconds,
+            docker_image=docker_image,
+            docker_baseline=baseline,
+            bucket_minutes=bucket_minutes,
+            unique_filenames=unique_filenames,
+        )
