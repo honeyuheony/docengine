@@ -24,6 +24,7 @@ from rea_hwp import Page as ScenePage
 
 from docengine.engines.base import Engine, EngineContext, EngineOptions
 from docengine.engines.hwp.document import TreeBuilder, anchors_of, freeze
+from docengine.engines.hwp.figures import collect_figures
 from docengine.engines.hwp.pages import DocumentCache, LinePiece, convert_page
 from docengine.engines.hwp.picture_ocr import OcrLoader, PictureReader, load_onnx_ocr, with_picture_text
 from docengine.engines.limits import LimitGuard
@@ -81,6 +82,8 @@ def convert(
     emit_image: Callable[[str, bytes, str], None] | None = None,
     ocr_images: bool = True,
     load_ocr: OcrLoader = load_onnx_ocr,
+    picture_layout: bool = False,
+    ocr_furniture_pictures: bool = True,
 ) -> Conversion:
     """emit_page를 주면 rea-hwp가 끝낸 쪽부터 쪽 순서대로 넘긴다. 요소 트리는 그 쪽에 필요한 데까지만 앞서 만든다."""
     started = time.monotonic()
@@ -102,7 +105,9 @@ def convert(
     cache = DocumentCache()
     warnings: list[WarningRecord] = []
     missing_images: dict[int, int] = {}
-    pictures = PictureReader(load_ocr)
+    pictures = PictureReader(
+        load_ocr, layout=picture_layout, skip_furniture=None if ocr_furniture_pictures else builder.in_furniture
+    )
 
     def add_page(scene: ScenePage) -> None:
         converted = convert_page(scene, builder.element_of, builder.cell_of, cache)
@@ -172,6 +177,8 @@ def convert(
     if pictures.used and pictures.ocr is not None:
         warnings.append(WarningRecord(WarningCode.OCR_USED, f"{pictures.ocr.name}로 그림 속 글을 읽었다"))
     header = document.header
+    # 그림 속 글은 조판이 그린 글이 아니므로 글 손실률을 계산한 뒤에 붙인다.
+    finished = with_picture_text(_with_text_loss(body, drawn), pictures.children)
     canonical = Canonical(
         schema_version=SCHEMA_VERSION,
         result_version=RESULT_VERSION,
@@ -182,8 +189,7 @@ def convert(
             protection=Protection(encrypted=header.password_protected, distribution=header.distributed),
             sha256=hashlib.sha256(data).hexdigest(),
         ),
-        # 그림 속 글은 조판이 그린 글이 아니므로 글 손실률을 계산한 뒤에 붙인다.
-        document=with_picture_text(_with_text_loss(body, drawn), pictures.children),
+        document=finished,
         warnings=tuple(warnings),
         engine_log=EngineLog(
             engines=(
@@ -204,6 +210,7 @@ def convert(
         id_stability=IdStability.SOURCE,
         breakage=(),
         pages=tuple(pages),
+        figures=collect_figures(pages, images, finished, pictures.texts if ocr_images else None),
     )
     canonical = replace(canonical, breakage=page_signals(canonical, missing_images))
     return Conversion(canonical, images)
@@ -246,5 +253,12 @@ class HwpEngine(Engine):
 
     def parse(self, data: bytes, options: EngineOptions, ctx: EngineContext) -> Canonical:
         return convert(
-            data, options.password, ctx.guard, ctx.emit_page, ctx.emit_image, ocr_images=options.ocr_images
+            data,
+            options.password,
+            ctx.guard,
+            ctx.emit_page,
+            ctx.emit_image,
+            ocr_images=options.ocr_images,
+            picture_layout=options.picture_layout,
+            ocr_furniture_pictures=options.ocr_furniture_pictures,
         ).canonical

@@ -1,6 +1,6 @@
 [project]
 name = "docengine"
-version = "0.0.1"
+version = "0.0.2"
 description = "문서 이해·재현 엔진: 정본, 쪽 보기, 뷰 패키지, 변환 서버"
 readme = "README.md"
 license = "MIT"

@@ -146,6 +146,17 @@ agent-w는 표시용 본문을 `render_text`로 만들고, 청크는 plain 청�
 | plain 청크는 md 정본을 markdown 청크와 같게 두고, plain 글로 바꾼 뒤 표 행을 `render_text` 행으로 되돌린다. docengine이 상한보다 길어 조각낸 행은 되돌리지 않는다 | 추론: md 정본에 표지 글자를 실으면 docengine이 긴 표를 나누는 자리가 달라져 머리 행 되풀이 수가 markdown 청크와 달라진다(d11) |
 | markdown 청크와 요소의 칸 글(`Cell.text`), 표 격자는 그대로다 | 근거 없음: 8차 대조는 `render_text`만 보냈다 |
 
+### 칸 안 그림 OCR
+
+hwp 엔진은 그림과 글상자 배경 그림을 OCR로 읽어 그 요소의 자식으로 `method=ocr` 요소(문단, `picture_layout`을 켜면 표·제목도)를 붙인다. docparse 0.4.0은 그림 OCR이 없으므로 아래 규칙은 docengine이 정한 것이고, 조립 인자 `cell_ocr`로 켠다. 아래 「hwp_views」만 켜고, `build_document`·`read_table_grid`·`read_hwp_view`는 끈 채로 둔다. 그래서 기존 세 호출은 모델이 있어도 이전과 같은 차례·판정을 낸다(OCR 글은 칸 글의 그림 자리에 들고, 칸 안 OCR 표는 따로 표 요소로 나온다). hwp_views에서는 OCR을 켜도 표 분류가 모델이 없을 때와 같다.
+
+| 규칙 | 근거 수준 |
+|---|---|
+| 칸 안 1×1 상자 판정(`_sole_text_box`, `is_text_box_table`)은 `method=ocr` 요소와 그 아래를 세지 않는다(`skip_ocr`). 그래서 OCR을 켜도 칸 글 모양과 표 분류가 같다 | 회사 요청(2026-12-11 D3). hwp_views만 켜는 것은 지휘자 결정(합의의 「모델이 있어도 새 선택지 기본값이면 출력 불변」을 지키려고) |
+| 칸 안 그림·글상자의 OCR 글은 칸 글 가운데 그 그림 자리가 아니라 칸 글 끝에 둔다. 그림마다 문서 차례대로 모으고, 글 요소는 줄마다 한 줄, OCR 표는 행마다 칸 글을 「 \| 」로 이은 한 줄이다. 빈 칸도 자리를 지키고 칸이 모두 빈 행은 내지 않는다. 줄은 칸 문단 줄과 같이 다듬는다 | 회사 요청(2026-12-11 D3). 빈 칸·빈 행과 다듬기는 추론 |
+| 칸 안 그림의 OCR 표는 따로 표 요소로 내지 않는다(칸 글에 들었으므로) | 같은 요청에서 추론 |
+| 선 없는 행을 풀어 칸 안 차례대로 내는 경우(아래 「선 없는 표」의 칸 하나뿐인 행)는 칸 글이 아니라 본문 문단이 되므로 OCR 글도 본문 문단으로 낸다 | 추론 |
+
 ### 정리 단계의 차례
 
 hwp5의 `build_document`는 요소를 docparse 0.4.0과 같은 차례로 다듬는다(`src/docparse/_okf.py`의 `_Flattener.run`). 근거는 3차 대조 부록 A 1.5(머리말 안 표는 추출 단계에서 본문 표 요소로 나옴)·2.12(`release_orphan_cell_pictures`는 정리 단계 끝, 빈 문단을 빼기 직전)와 4절(개조식 묶음 승격은 공용 층)이다.
@@ -449,6 +460,29 @@ docparse 0.4.0은 rea-hwp 0.2.13으로 쪽을 그리고, 글 층은 rea-hwp `ren
 | svg `style` | `position:absolute;left:0;top:0;width:100%;height:100%;fill:transparent` | 3차 대조는 값을 「…」로만 적었다(추론) |
 | `viewBox` 단위 | 쪽 크기(pt) | 쪽 SVG와 같은 단위로 두었다(추론) |
 
+### hwp_views
+
+`docparse.assemble.hwp_views(data, canonical, images, *, image_dir, document=True, rea=True, grid=True, ocr_block_prefix=None, include_ocr_tables=False, engine_headings=None) -> HwpViews`는 docparse 0.4.0에 없는 docengine 확장이다. 회사 요청(2026-12-11 D3)으로 더했고, 계약 이름 30개와 `docparse` 최상위 이름(`__all__`)에는 넣지 않았다. 호출자가 이미 만든 정본(`api.parse`나 hwp 엔진 `convert`의 결과와 그림 바이트)을 받아 `build_document`·`read_hwp_view`(rea 서식과 표 격자)와 같은 세 결과를 만든다. 기존 세 호출은 저마다 원본 기록을 다시 읽어 `hwp_source`(엔진 요소 트리를 한 번 더 만드는 단계)를 세 번 부르지만, `hwp_views`는 한 번만 부르고 세 결과가 나눠 쓴다.
+
+| 필드·인자 | 동작 | 근거 |
+|---|---|---|
+| `document` 필드 | `build_document(path, image_dir=image_dir)`와 같은 `OkfDocument`. 다만 위 「칸 안 그림 OCR」 규칙을 켜므로, 표 칸 안 그림을 OCR로 읽은 문서는 그 칸 글이 다르다. 경로를 받지 않으므로 `source`는 빈 글이고 `role`은 `BODY`, `doc_id`는 없다. 호출자가 `dataclasses.replace`로 채운다 | 시그니처는 요청 그대로, `source`는 정할 근거가 없어 비웠다(추론) |
+| `rea`·`rea_error` | `read_hwp_view`의 rea 서식과 같다. 아래 OCR 글 층이 더해진다. 만들다 예외가 나면 `rea=None`, `rea_error`는 예외 클래스 이름이다. 그 실패는 `document`와 `grid`를 막지 않는다 | 요청 |
+| `grid`·`grid_error`·`grid_warnings` | `read_table_grid`·`read_hwp_view`의 표 격자와 같다(칸 안 그림 OCR 규칙을 켜므로 그 칸 글은 다르다). `include_ocr_tables=False`(기본)면 그림 OCR 표(`method=ocr`)를 따로 낸 표 요소에서 뺀다. 칸 안 그림의 OCR 표 줄(위 「칸 안 그림 OCR」)은 칸 글이라 그대로 둔다. 실패하면 `grid=None`과 예외 클래스 이름. `grid_warnings`는 표 격자를 만드는 동안 로거 `docparse.extractors.hwp.extract`에 남은 WARNING 수다(예: 원본 위치가 없는 OCR 표를 넣으면 「source_paragraph가 없는 표」 경고 1건) | 요청. 칸 안 OCR 표 줄을 남긴 것은 추론 |
+| `image_dir` 필드 | 받은 폴더. 그림 파일은 `build_document`(정본 그림 참조 이름)와 rea 서식(그림 바이트 SHA-256 앞 16자)이 같은 폴더에 쓴다 | 기존 두 호출의 이름 규칙 그대로 |
+| `figure_paragraphs` 필드 | 정본 그림 목록(`Canonical.figures`)의 `element`마다 그 요소의 `source_paragraph`(OKF 그림 요소의 `source_paragraph`와 같은 값, 「구역:기록」). 원본 위치를 모르면 `None` | 요청 |
+| `ocr_block_prefix` 인자 | `document`에만 쓰고 `grid`(표 격자)에는 쓰지 않는다. 주면 그림 하나의 OCR 글 가운데 처음 내는 글 요소(제목·문단) 앞에 한 번만 붙인다. OCR 표가 먼저 오면 그 뒤 첫 글 요소에 붙는다. 칸 글 끝의 OCR 줄에는 그림마다 첫 줄에 한 번 붙인다. 본문 OCR 표의 칸 글에는 붙이지 않는다 | 요청. 본문 OCR 표 칸을 뺀 것은 추론 |
+| `engine_headings` 인자 | `None`이면 `DOCPARSE_ENGINE_HEADINGS`를 읽는다(아래 「엔진 제목 선택지」). OKF 문서와 표 격자에 같이 쓴다 | 기존 두 호출과 같다 |
+| `document`·`rea`·`grid` 인자 | 거짓이면 그 결과를 만들지 않고 `None`이다 | 요청 |
+
+- 원본 기록 읽기(`hwp_source`)와 OKF 문서 조립의 오류는 그대로 올라간다. 따로 잡는 것은 rea와 표 격자뿐이다.
+- hwp5가 아닌 정본은 원본 기록을 읽지 않는다. 그때 `rea`는 기존 `build_rea_layout`처럼 미완성 호출 오류(`CompatGapError`)가 나서 `rea_error`에 남는다.
+- `read_hwp_view`는 표 격자를 파일 격자 추출기(`HwpExtractor.extract_with_layout`)를 거쳐 만들지만, `hwp_views`는 같은 함수(`_table_grid`)를 직접 부른다. 추출기를 바꿔 끼운 호출자는 그 차이를 본다.
+
+#### rea 글 층의 그림 OCR 글
+
+`rea_layout(data, canonical, images, image_dir, *, located=None)`의 `located`는 정본 요소 id → 원본 기록 위치 대응이다. `None`이면 지금처럼 `hwp_source(data)`로 만들고, 그 대응에는 그림 OCR 요소가 없어 OCR 글은 글 층과 `text_lines`에 들지 않는다. `hwp_views`는 대응 사본에 그림 OCR 요소와 그 자손 id마다 그 OCR을 자식으로 붙인 요소(그림이나 글상자)의 원본 위치를 더해 넘긴다. 그래서 그림 OCR 글자 조각(투명 글자)이 글 층과 `text_lines`에 들어가고 `paragraph`·`data-source-paragraph`는 주인 그림·글상자의 값(`figure_paragraphs`와 같음)이다. 표 칸 배경 그림이나 도형 배경 그림처럼 주인이 그림·글상자가 아니면 바깥 글상자로 잇지 않고 지금처럼 넣지 않는다(추론: 다른 개체의 문단 위치로 잇지 않으려는 것). `build_rea_layout`과 `read_hwp_view`의 출력은 그대로다.
+
 ### OKF 파일
 
 `write_okf`는 청크마다 `<원본 이름 줄기>-<4자리 차례>.md`를 쓴다. 머리말은 `---` 사이에 키 10개를 JSON 표기 값으로 쓰고(YAML로도 읽힌다), 본문은 청크 글이다.
@@ -714,6 +748,7 @@ agent-w는 서식 보기와 표 구조를 넓은 `except Exception`으로 받아
 | `Role`(`docparse.document`) | StrEnum `BODY="body"`, `ATTACHMENT="attachment"` | `BODY`는 계약(기본값), `attachment` 값은 회사 청크 대응표, 구성원 이름 `ATTACHMENT`는 추론 |
 | `Chunk`(`docparse.chunk.model`) | 키워드 전용 dataclass(표본 출력의 12칸) | 필드 순서와 기본값은 확인하지 못했다 |
 | `docparse.eval.grade.GradeSignals`·`docparse.eval.tables.TableShape` | 키워드 전용 dataclass(표본 출력의 필드) | 같다 |
+| `hwp_views`·`HwpViews`(`docparse.assemble`), `rea_layout`의 `located`(`docparse.render_rea`) | docparse 0.4.0에 없는 docengine 확장. 위 「hwp_views」 | 회사 요청(2026-12-11 D3). 계약 이름이 아니라 `check_compat` 세 검사의 대상이 아니다 |
 | `NOTE_OPEN`·`NOTE_CLOSE`(`docparse.outline`) | `"(주: "`, `")"` | 추론(회사 출력 예의 각주 줄 모양) |
 
 ## docengine에 없는 기능

@@ -11,7 +11,7 @@
 | hwp 5.0 | [rea-hwp](https://github.com/honeyuheony/rea-hwp)로 조판한다 |
 | pdf | PDFium으로 글자와 선을 읽고 규칙으로 제목·표·읽는 차례를 복원한다 |
 | docx, pptx, xlsx, doc, ppt, xls, odt, odp, ods | 문서 구조는 직접 읽고, 쪽 보기는 LibreOffice로 조판한다 |
-| 이미지 | OCR 모델이 있으면 글을 읽는다 |
+| 이미지 | OCR 모델이 있으면 글을 읽는다(아래 「OCR 모델 받기」) |
 | csv, md, txt, html | 직접 읽는다 |
 | hwpx | 문서 구조를 직접 읽는다. 조판 엔진이 없어 쪽 보기 대신 흐름 보기만 낸다. hwp 5.0과 같은 `[hwp]` 설치 묶음이 있어야 한다 |
 
@@ -24,7 +24,7 @@
 ## 구성
 
 - `src/docengine`: 엔진(파이썬 API와 명령줄 도구 `docengine`), 변환 서버, 점수판
-- `src/docparse`: 사내 라이브러리 docparse 0.4.0의 import 경로를 그대로 제공하는 호환 계층. 회사에서 docparse 0.4.0으로 뽑은 계약 JSON(2026-11-16) 기준으로 이름 30개의 시그니처·반환 형·예외 `code`·`frozen` 여부가 모두 맞는다. 3차 대조에서 회사가 docparse 소스를 읽고 알려 준 규칙으로 hwp 기본 출력의 선 없는 표 풀기, 머리말 안 표, 각주 줄 묶음, 칸 안 각주, 스타일 이름과 개조식 묶음에 따른 제목 판정, 표 서식(원본 칸·글자 모양 기록 값), `split_note_line`·`release_orphan_cell_pictures`·`Layout`을 맞췄다. 규칙이 정하지 않은 갈래는 추론으로 채웠고 [docs/compat/mapping.md](docs/compat/mapping.md)의 「회사에서 확인할 것」에 모았다. hwp 제목은 기본값에서 docparse처럼 스타일 이름과 개조식 묶음으로만 정하므로, 스타일 없이 만든 문서는 제목과 청크 절 경로가 비어 나온다. 환경 변수 `DOCPARSE_ENGINE_HEADINGS=1`을 주면 docparse 규칙으로 정한 제목은 그대로 두고 docengine 엔진이 제목으로 본 줄을 제목으로 더한다([docs/compat/mapping.md](docs/compat/mapping.md)의 「엔진 제목 선택지」). 칸 문단 모양처럼 docengine 정본에 없는 값은 빈 값으로 두고 경고를 남기며, 규칙을 모르는 호출(`HwpExtractor`의 메서드, `runs_for`, hwp 밖 형식의 `extractor_for`·`build_rea_layout` 등)은 경고를 남기고 오류를 낸다. 이 배포물은 최상위 패키지 `docparse`를 함께 설치하므로 실제 docparse와 한 환경에 둘 수 없다. 대조 절차는 [docs/compat/README.md](docs/compat/README.md)에, 이름별 상태는 [docs/compat/mapping.md](docs/compat/mapping.md)에 있다
+- `src/docparse`: 사내 라이브러리 docparse 0.4.0의 import 경로를 그대로 제공하는 호환 계층. 회사에서 docparse 0.4.0으로 뽑은 계약 JSON(2026-11-16) 기준으로 이름 30개의 시그니처·반환 형·예외 `code`·`frozen` 여부가 모두 맞는다. 3차 대조에서 회사가 docparse 소스를 읽고 알려 준 규칙으로 hwp 기본 출력의 선 없는 표 풀기, 머리말 안 표, 각주 줄 묶음, 칸 안 각주, 스타일 이름과 개조식 묶음에 따른 제목 판정, 표 서식(원본 칸·글자 모양 기록 값), `split_note_line`·`release_orphan_cell_pictures`·`Layout`을 맞췄다. 규칙이 정하지 않은 갈래는 추론으로 채웠고 [docs/compat/mapping.md](docs/compat/mapping.md)의 「회사에서 확인할 것」에 모았다. hwp 제목은 기본값에서 docparse처럼 스타일 이름과 개조식 묶음으로만 정하므로, 스타일 없이 만든 문서는 제목과 청크 절 경로가 비어 나온다. 환경 변수 `DOCPARSE_ENGINE_HEADINGS=1`을 주면 docparse 규칙으로 정한 제목은 그대로 두고 docengine 엔진이 제목으로 본 줄을 제목으로 더한다([docs/compat/mapping.md](docs/compat/mapping.md)의 「엔진 제목 선택지」). 칸 문단 모양처럼 docengine 정본에 없는 값은 빈 값으로 두고 경고를 남기며, 규칙을 모르는 호출(`HwpExtractor`의 메서드, `runs_for`, hwp 밖 형식의 `extractor_for`·`build_rea_layout` 등)은 경고를 남기고 오류를 낸다. docparse 0.4.0에 없는 docengine 확장으로, 이미 만든 정본 하나에서 OKF 문서·rea 서식·표 격자를 원본 기록 한 번 읽기로 조립하고 rea 글 층에 그림 OCR 글을 넣는 `docparse.assemble.hwp_views`가 있다([docs/compat/mapping.md](docs/compat/mapping.md)의 「hwp_views」). 이 배포물은 최상위 패키지 `docparse`를 함께 설치하므로 실제 docparse와 한 환경에 둘 수 없다. 대조 절차는 [docs/compat/README.md](docs/compat/README.md)에, 이름별 상태는 [docs/compat/mapping.md](docs/compat/mapping.md)에 있다
 - `viewer`: 브라우저 모듈과 기본 뷰어 화면
 - `docs/spec`: 요구사항 목록, 정본·청크·markdown·뷰 패키지 규격, HTTP API
 - `docs/api`: 파이썬 API와 명령줄 설명
@@ -43,6 +43,17 @@ uv sync --all-extras
 
 rea-hwp는 패키지 색인에 없고 GitHub의 고정된 커밋에서 설치된다. 인터넷이 막힌 기계에는 아래 「인터넷 없이 설치」의 묶음으로 들여간다. 오피스 형식의 쪽 보기에는 LibreOffice가 따로 필요하다.
 
+### OCR 모델 받기
+
+이미지 파일과 hwp 그림 속 글은 OCR 모델 두 파일(PP-OCRv5 ONNX)이 있어야 읽는다. 모델은 저장소와 휠에 들어 있지 않고, 엔진은 실행 중에 모델을 받지 않는다. 설치한 docengine의 명령으로 한 번 받고, 그 폴더를 환경 변수로 준다.
+
+```bash
+docengine fetch-ocr-models ocr-models                 # checkout에서는 uv run docengine fetch-ocr-models ocr-models
+export DOCENGINE_OCR_MODEL_DIR="$(pwd)/ocr-models"
+```
+
+명령은 `src/docengine/engines/image/models.py`에 고정한 URL에서 받아 고정한 SHA-256과 대조하고, 해시가 이미 맞는 파일은 다시 받지 않는다. 해시가 다르거나 받는 중 연결이 끊기거나 폴더를 만들거나 쓰지 못하면 받다 만 파일을 남기지 않고 종료 코드 1로 끝나며, 네트워크 문제와 파일 문제를 나눠 무엇을 확인할지 적는다. 명령 자체는 extras 없이 돌지만, OCR을 돌리려면 `image` extras(numpy·onnxruntime·pillow)가 설치되어 있어야 한다. 인터넷이 막힌 기계에는 아래 묶음의 `--ocr-models`로 모델을 함께 들여간다.
+
 ```bash
 uv run docengine --help
 uv run docengine md 문서.hwp
@@ -55,10 +66,12 @@ uv run docengine md 문서.hwp
 ```bash
 uv run python tools/build_offline_bundle.py --out docengine-bundle                         # hwp 호환 계층만
 uv run python tools/build_offline_bundle.py --out docengine-bundle --extra pdf --extra md  # 선택 extras를 더할 때
+uv run python tools/build_offline_bundle.py --out docengine-bundle --ocr-models            # OCR 모델과 image extras를 더할 때
 ```
 
 - 늘 넣는 것: docengine wheel(`--ref`로 준 커밋, 기본은 HEAD를 `git archive`로 풀어 빌드하므로 커밋하지 않은 변경은 섞이지 않는다), rea-hwp wheel(`pyproject.toml`에 고정한 커밋을 받아 빌드한다), 그 의존성(cffi, cryptography, olefile, pycparser).
 - `--extra`로 더하는 것: `md`, `pdf`, `image`, `server`. 점수판 전용 `bench`는 배포물에 넣지 않으므로 거절한다.
+- `--ocr-models`(기본은 넣지 않는다): OCR 모델 두 파일을 `docengine fetch-ocr-models`와 같은 코드로 받아 `ocr-models/`에 넣고, OCR을 돌리는 `image` extras를 함께 넣는다. 모델의 URL과 SHA-256은 `--ref` 커밋의 `models.py` 값을 쓴다. 모델 파일은 `SHA256SUMS`와 `bundle.json`의 `ocr_models`에 들어가고, `INSTALL.md`에는 설치 기계에서 `DOCENGINE_OCR_MODEL_DIR`를 그 폴더로 주는 단계가 더해진다.
 - `--glibc`(기본 2.28): 설치할 기계의 glibc 버전이다. 이 버전 이하용으로 만든 manylinux wheel만 고른다. hwp만 넣으면 2.17까지 내릴 수 있고, `image`는 onnxruntime 때문에 2.28 이상이어야 한다. 맞는 wheel이 없으면 아무것도 받기 전에 패키지 이름을 밝히고 멈춘다.
 - 묶음 구성: `wheelhouse/`(wheel), `requirements.txt`(모든 wheel을 버전과 SHA-256으로 고정), `SHA256SUMS`(묶음 안 모든 파일의 해시), `bundle.json`(만든 커밋, `uv.lock` 해시, wheel 목록과 출처), `INSTALL.md`, `compat_digest.py`.
 - 종료 코드: 0 성공, 1 받기·빌드·해시 대조 실패, 2 잘못된 입력(모르는 extras, 비어 있지 않은 출력 폴더, 잘못된 glibc 버전).
@@ -73,7 +86,7 @@ python3.12 -m venv .venv
 .venv/bin/python compat_digest.py 문서.hwp
 ```
 
-`compat_digest.py`는 문서마다 `docparse.build_document`·`read_table_grid`·`chunk_document` 출력 repr의 SHA-256과 바이트 수를 낸다. 같은 문서를 개발 checkout에서 `uv run python tools/compat_digest.py 문서.hwp`로 낸 값과 같으면 설치한 호환 계층이 개발 환경과 같은 출력을 낸다. 네트워크를 끊은 python:3.12 컨테이너(glibc 2.41)에서 잰 값은 hwp 묶음 7.3MB(wheel 6개)에 pip 설치 1.2초, 선택 extras를 모두 넣은 묶음 60.0MB(wheel 23개)에 pip 설치 4.0초였다. glibc 2.28과 2.17 시스템 이미지에서도 설치했고, 세 환경 모두 공개 hwp 두 건의 출력 해시가 개발 환경과 같았다([docs/mission/offline12.md](docs/mission/offline12.md)). 검토 화면(`docengine review`)은 checkout의 `viewer` 빌드를 읽으므로 묶음 설치만으로는 쓰지 않는다. docparse 0.4.0을 쓰는 서비스에 이 묶음을 넣고 되돌리는 순서와 시범 운영 점검표는 [docs/pilot.md](docs/pilot.md)에 있다.
+`compat_digest.py`는 문서마다 `docparse.build_document`·`read_table_grid`·`chunk_document` 출력 repr의 SHA-256과 바이트 수를 낸다. 같은 문서를 개발 checkout에서 `uv run python tools/compat_digest.py 문서.hwp`로 낸 값과 같으면 설치한 호환 계층이 개발 환경과 같은 출력을 낸다. 네트워크를 끊은 python:3.12 컨테이너(glibc 2.41)에서 잰 값은 hwp 묶음 7.3MB(wheel 6개)에 pip 설치 1.2초, 선택 extras를 모두 넣은 묶음 60.0MB(wheel 23개)에 pip 설치 4.0초였다. glibc 2.28과 2.17 시스템 이미지에서도 설치했고, 세 환경 모두 공개 hwp 두 건의 출력 해시가 개발 환경과 같았다([docs/mission/offline12.md](docs/mission/offline12.md)). `--ocr-models`를 준 묶음(extras hwp·image, wheel 12개 55.5MB와 모델 두 파일 18.3MB)도 네트워크를 끊은 python:3.12-slim 컨테이너에서 묶음만으로 설치했고, 묶음의 `ocr-models`를 `DOCENGINE_OCR_MODEL_DIR`로 주자 직접 그린 PNG의 글을 읽었다([docs/mission/fetch15.md](docs/mission/fetch15.md)). 0.0.2 휠로 만든 hwp 묶음과 `--ocr-models` 묶음은 네트워크를 끊은 glibc 2.28 시스템 이미지에서 설치해, 공개 hwp 두 건의 출력 해시가 개발 환경과 같고, 빈 폴더에 `docengine fetch-ocr-models`를 부르면 받다 만 파일 없이 종료 코드 1로 끝나며, 묶음의 모델 폴더에 부르면 다시 받지 않고 해시 일치로 끝나는 것을 확인했다([docs/release/0.0.2.md](docs/release/0.0.2.md)). 검토 화면(`docengine review`)은 checkout의 `viewer` 빌드를 읽으므로 묶음 설치만으로는 쓰지 않는다. docparse 0.4.0을 쓰는 서비스에 이 묶음을 넣고 되돌리는 순서와 시범 운영 점검표는 [docs/pilot.md](docs/pilot.md)에 있다.
 
 기본 `hwp` 묶음 밖의 구성 요소(선택 extras, LibreOffice, OCR 모델, 글꼴)가 없을 때의 동작은 아래와 같다. 명령줄의 종료 코드 3은 오류 코드 `MISSING_COMPONENT`다.
 
@@ -82,8 +95,8 @@ python3.12 -m venv .venv
 | LibreOffice(`soffice`가 PATH에 없고 `DOCENGINE_SOFFICE_COMMAND`도 없음) | docx, pptx, odt, odp의 쪽 보기 | 변환은 성공한다. 정본에 `RENDER_DEGRADED` 경고를 남기고 쪽 대신 흐름 보기(`flow.html`)만 낸다. 문서 구조, markdown, 청크는 그대로 나온다. 시험한 xlsx·ods 표본은 경고 없이 흐름 보기를 냈다 |
 | LibreOffice | doc, ppt, xls | `MISSING_COMPONENT`로 실패한다 |
 | `pdf`·`md`·`image` extras | pdf, md, 이미지 | 그 형식만 `MISSING_COMPONENT`로 실패한다 |
-| OCR 모델 폴더(`DOCENGINE_OCR_MODEL_DIR`) | 이미지 | `image` extras가 있어도 `MISSING_COMPONENT`로 실패한다 |
-| OCR 모델 폴더 또는 `image` extras | hwp 안의 그림 | 변환은 성공하고, 그림 속 글을 읽지 못했다는 `TEXT_LOSS` 경고를 남긴다. 개발 환경에서 낸 비교용 출력 해시도 이 변수 없이 낸 값이므로, 변수를 주면 그림이 있는 문서의 출력이 기준과 달라질 수 있다 |
+| OCR 모델 폴더(`DOCENGINE_OCR_MODEL_DIR`) | 이미지 | `image` extras가 있어도 `MISSING_COMPONENT`로 실패한다. 모델은 `docengine fetch-ocr-models`나 묶음의 `--ocr-models`로 들여간다 |
+| OCR 모델 폴더 또는 `image` extras | hwp 안의 그림 | 변환은 성공하고, 그림 속 글을 읽지 못했다는 `TEXT_LOSS` 경고를 남긴다. 정본 그림 목록(`figures`)의 그림마다 사유 `no_model`이 남고, `image` extras가 없으면 화소 크기가 `null`이다. 개발 환경에서 낸 비교용 출력 해시도 이 변수 없이 낸 값이므로, 변수를 주면 그림이 있는 문서의 출력이 기준과 달라질 수 있다 |
 | 서버의 글꼴 파일 | hwp 쪽 보기 | 글꼴 폴더가 없는 컨테이너에서도 쪽 SVG를 낸다 |
 
 ## 검토 화면
@@ -111,7 +124,7 @@ uv run ruff check src
 
 ## 지금 수준
 
-2026-12-10 개발 기계(CPU 12개, 메모리 27GB)에서 커밋 a8b4eb0으로 측정한 값이고, 말뭉치가 없는 기계에서는 재현할 수 없다. 자세한 표와 측정 명령은 [docs/mission/together14.md](docs/mission/together14.md)에, 그 전 측정은 [docs/mission/together13.md](docs/mission/together13.md), [docs/mission/together12.md](docs/mission/together12.md), [docs/mission/together11.md](docs/mission/together11.md), [docs/mission/together10.md](docs/mission/together10.md), [docs/mission/together9.md](docs/mission/together9.md), [docs/mission/together8.md](docs/mission/together8.md), [docs/mission/together7.md](docs/mission/together7.md), [docs/mission/together6.md](docs/mission/together6.md), [docs/mission/together5.md](docs/mission/together5.md), [docs/mission/together4.md](docs/mission/together4.md), [docs/mission/together3.md](docs/mission/together3.md), [docs/mission/together2.md](docs/mission/together2.md), [docs/mission/together.md](docs/mission/together.md), [docs/mission/baseline.md](docs/mission/baseline.md)에 있다. hwp 5.0은 rea-hwp 0.2.22(공개 저장소 커밋 b81523f)로 조판한다. 오피스 pptx의 글자 원점처럼 실행마다 흔들리는 문서가 있는 값은 together4.md·together5.md·together6.md·together7.md·together8.md·together9.md·together10.md·together11.md·together12.md·together13.md·together14.md에 그 사실과 함께 적었다.
+2026-12-10 개발 기계(CPU 12개, 메모리 27GB)에서 커밋 a8b4eb0으로 측정한 값이고, 말뭉치가 없는 기계에서는 재현할 수 없다. 0.0.2(합친 커밋 9ceee08)에서 2026-12-11에 다시 측정한 H1·오피스·ODL·parse-gold 채점 값과 호환 계층 출력은 이 값과 같다(오피스는 실행 날짜를 글로 담는 문서 둘 제외, [docs/mission/release15.md](docs/mission/release15.md)). 자세한 표와 측정 명령은 [docs/mission/together14.md](docs/mission/together14.md)에, 그 전 측정은 [docs/mission/together13.md](docs/mission/together13.md), [docs/mission/together12.md](docs/mission/together12.md), [docs/mission/together11.md](docs/mission/together11.md), [docs/mission/together10.md](docs/mission/together10.md), [docs/mission/together9.md](docs/mission/together9.md), [docs/mission/together8.md](docs/mission/together8.md), [docs/mission/together7.md](docs/mission/together7.md), [docs/mission/together6.md](docs/mission/together6.md), [docs/mission/together5.md](docs/mission/together5.md), [docs/mission/together4.md](docs/mission/together4.md), [docs/mission/together3.md](docs/mission/together3.md), [docs/mission/together2.md](docs/mission/together2.md), [docs/mission/together.md](docs/mission/together.md), [docs/mission/baseline.md](docs/mission/baseline.md)에 있다. hwp 5.0은 rea-hwp 0.2.22(공개 저장소 커밋 b81523f)로 조판한다. 오피스 pptx의 글자 원점처럼 실행마다 흔들리는 문서가 있는 값은 together4.md·together5.md·together6.md·together7.md·together8.md·together9.md·together10.md·together11.md·together12.md·together13.md·together14.md에 그 사실과 함께 적었다.
 
 | 항목 | 값 |
 |---|---|
@@ -123,6 +136,8 @@ uv run ruff check src
 | xlsx 인쇄 보기 6건: 무결 | 3건 |
 | hwp5 547건 markdown 본문 보존: 누락 / 초과 글자 | 40 / 448(약 388만 글자 중) |
 | hwp5 547건 청크: 절 경로가 채워진 청크 | 8,281 / 10,350(80.0%) |
+
+0.0.2는 그림 속 글(OCR)을 다루는 기능 넷을 더했다. hwp5 정본의 그림 목록 `figures`(스키마 1.1)와 그림마다 OCR 결과·건너뛴 사유, 그림 OCR 줄을 제목·문단·표로 나누는 `EngineOptions.picture_layout`과 머리말·꼬리말 그림을 OCR하지 않는 `ocr_furniture_pictures`, 정본 하나로 OKF 문서·rea 서식·표 격자를 조립하는 `docparse.assemble.hwp_views`, OCR 모델을 받는 `docengine fetch-ocr-models`다. 새 선택지가 기본값이면 OCR 모델이 있든 없든 정본(`figures` 필드와 `schema_version` 말고)과 docparse 호환 출력이 0.0.1과 같다. 그림 레이아웃은 공개 hwp 그림 18개를 눈으로 판정한 표 27개 가운데 맞음이 4개라 기본값을 끔으로 두었다. 공개 API, 휠 SHA-256, 측정값과 확인하지 못한 것은 [docs/release/0.0.2.md](docs/release/0.0.2.md)에 있다.
 
 xlsx 인쇄 보기 무결 3건 가운데 Tables.xlsx는 채점기 무결 판정을 세분한 것만으로, 56644.xlsx는 엔진 변경(쪽 수)과 판정 세분이 함께 있어 무결이 되었다. 세분한 판정에서는 정답 PDF에도 같은 자리에 있는 쪽 밖 넘침과 폭이나 높이가 1pt 미만인 정답 비트맵은 실패로 세지 않는다([docs/mission/together13.md](docs/mission/together13.md) 「오피스 정답 112건」). pptx 무결 41건 가운데 tdf105739와 tdf169088은 채점기 판정 변경만으로 무결이 되었다. 정답의 shading(그라데이션) 채우기를 그림 누락에서 빼고, 정답의 기호 글꼴 사설 영역 글자를 출력과 같은 규칙으로 읽게 한 것이다. 같은 묶음의 엔진 변경(pptx 첫 줄 기준선, Calibri Light 대체 글꼴)으로 바뀐 무결 판정은 없고, 엔진 변경은 글자 원점 일치(TH-12)를 pptx에서 446자(119 → 575/1,391자 가운데 판정 변경 4자와 날짜 필드 문서 6자를 뺀 몫), ppt에서 1,137자(563 → 1,700/2,274자) 올렸다(판정 변경 목록은 `src/docengine/bench/metrics.py`의 `JUDGMENT_CHANGES`, 엔진 변경 몫과 판정 변경 몫은 [docs/mission/together14.md](docs/mission/together14.md) 「오피스 정답 112건」). pdf 표 TEDS는 칠한 머리 행만 있는 세 칸 표를 아래 행까지 읽고, 어느 칸의 경계도 아닌 격자선과 글 없는 좁은 열을 지우고, 가로선 표의 두 줄 머리 칸을 한 행으로 두면서 0.821에서 올랐다([docs/mission/pdftable14.md](docs/mission/pdftable14.md)).
 

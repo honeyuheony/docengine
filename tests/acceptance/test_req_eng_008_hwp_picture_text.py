@@ -13,7 +13,8 @@ pytest.importorskip("onnxruntime")
 
 from docengine.engines import EngineOptions, run
 from docengine.engines.hwp import Conversion, convert
-from docengine.engines.hwp.picture_ocr import _images_with_shown_box, _lines_clear_of_the_page
+from docengine.engines.hwp.figures import images_with_shown_box
+from docengine.engines.hwp.picture_ocr import _lines_clear_of_the_page
 from docengine.engines.image.ocr import OcrLine
 from docengine.errors import ErrorCode, ParseError, WarningCode
 from docengine.link import locate
@@ -154,7 +155,7 @@ def test_req_eng_008_lines_off_the_page_cropped_or_over_laid_out_glyphs_are_drop
 def test_req_eng_008_cropped_picture_gives_its_shown_box() -> None:
     image = Image("p", (0.0, 0.0, 100.0, 100.0), "r", "image/png")
     clip = Clip("p", "M10 20H60V70H10Z", (image,))
-    assert list(_images_with_shown_box((clip,))) == [(image, (10.0, 20.0, 60.0, 70.0))]
+    assert list(images_with_shown_box((clip,))) == [(image, (10.0, 20.0, 60.0, 70.0))]
 
 
 @pytest.mark.corpus

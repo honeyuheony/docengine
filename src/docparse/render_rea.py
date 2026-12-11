@@ -53,15 +53,28 @@ def build_rea_layout(source: Path | str | bytes, image_dir: Path, *, password: s
     return rea_layout(data, canonical, images, Path(image_dir))
 
 
-def rea_layout(data: bytes, canonical: Canonical, images: Mapping[str, tuple[bytes, str]], image_dir: Path) -> dict:  # type: ignore[type-arg]
-    """그림은 image_dir에 파일로 쓰고, 쪽 SVG는 그 파일 이름을 상대 경로로 가리킨다."""
+def rea_layout(
+    data: bytes,
+    canonical: Canonical,
+    images: Mapping[str, tuple[bytes, str]],
+    image_dir: Path,
+    *,
+    located: Mapping[str, str] | None = None,
+) -> dict:  # type: ignore[type-arg]
+    """그림은 image_dir에 파일로 쓰고 쪽 SVG는 그 이름을 가리킨다. located(요소 id → 원본 기록 위치)를 주면 hwp_source를 다시 부르지 않는다."""
     if canonical.metadata.format is not FormatCode.HWP5:
         raise logged_gap(
             "docparse.render_rea.build_rea_layout",
             f"hwp 밖 형식({canonical.metadata.format})의 rea 서식",
             "docparse가 hwp 밖 형식에 이 함수를 부르는지와 그때의 결과",
         )
-    located = hwp_source(data).paragraphs
+    return _located_layout(canonical, images, image_dir, hwp_source(data).paragraphs if located is None else located)
+
+
+def _located_layout(
+    canonical: Canonical, images: Mapping[str, tuple[bytes, str]], image_dir: Path, located: Mapping[str, str]
+) -> dict:  # type: ignore[type-arg]
+    """located는 정본 요소 id → 원본 기록 위치다. 이 대응에 든 요소의 글자 조각만 글 층과 text_lines에 넣는다."""
     texts, spans, placed = _glyph_spans(canonical)
     files = _write_images(images, image_dir)
     lines = {page.page: _page_lines(page, located, spans) for page in canonical.pages or ()}

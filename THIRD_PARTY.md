@@ -59,7 +59,7 @@ docengine 배포물(wheel)은 아래 라이브러리를 담지 않는다. 사용
 
 ## 확인하지 못한 것
 
-- OCR 모델 가중치: `tools/fetch_ocr_models.py`가 RapidOCR 모델 저장소(modelscope.cn RapidAI/RapidOCR v3.10.0)에서 PP-OCRv5 ONNX 파일 두 개를 받는다(`src/docengine/engines/image/models.py`). 저장소와 휠에는 넣지 않으며, 가중치의 라이선스는 확인하지 못했다.
+- OCR 모델 가중치: `docengine fetch-ocr-models`(저장소의 `tools/fetch_ocr_models.py`도 같은 명령을 부른다)와 오프라인 묶음의 `--ocr-models`가 RapidOCR 모델 저장소(modelscope.cn RapidAI/RapidOCR v3.10.0)에서 PP-OCRv5 ONNX 파일 두 개를 받는다(`src/docengine/engines/image/models.py`). 저장소와 휠에는 넣지 않으며(오프라인 묶음은 `--ocr-models`를 줄 때만 넣는다), 가중치의 라이선스는 확인하지 못했다.
 - VLM 모델 가중치: `src/docengine/engines/image/vlm.py`의 허용 모델별 라이선스 값은 정의서 후보 목록을 옮긴 것이고 모델 카드를 직접 확인하지 않았다. 모델은 사용자가 띄운 외부 서버에서 돌고 이 저장소는 가중치를 받지 않는다.
 - LibreOffice: 오피스 형식의 쪽 보기에 쓰는 외부 프로그램이다. 저장소와 휠에 넣지 않으며, 측정에 쓴 Docker 이미지(`docengine-lo:26.2.6`)에 든 구성 요소의 라이선스는 확인하지 못했다.
 - 글꼴: 쪽 보기는 위 표의 파생 글꼴 말고는 사용자 기계나 `DOCENGINE_FONT_DIR`의 글꼴을 쓴다. 그 글꼴의 라이선스는 사용자 환경에 따른다.

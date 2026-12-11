@@ -10,7 +10,7 @@ docengine은 문서를 읽어 쪽 보기와 LLM·검색용 파싱 출력을 내�
 
 | 항목 | 지금 | 시범 운영 |
 |---|---|---|
-| `import docparse`가 가리키는 패키지 | docparse 0.4.0 배포물 | docengine 0.0.1 배포물 안의 호환 계층 |
+| `import docparse`가 가리키는 패키지 | docparse 0.4.0 배포물 | docengine 0.0.2 배포물 안의 호환 계층 |
 | hwp 조판 라이브러리 | rea-hwp 0.2.13 | rea-hwp 0.2.22 |
 | 새로 들여올 의존 패키지 | 없음 | 없음. docengine wheel(파이썬 배포 파일)은 필수 의존 패키지가 없고, rea-hwp 0.2.22의 필수 의존 패키지(`cryptography>=50.0.0`, `olefile>=0.47`)는 0.2.13과 같다 |
 | 서비스 코드 | 그대로 | 그대로 |
@@ -35,12 +35,15 @@ uv run python tools/build_offline_bundle.py --out docengine-bundle
 
 | 파일 | 내용 |
 |---|---|
-| `wheelhouse/` | wheel 6개: docengine 0.0.1, rea-hwp 0.2.22, cryptography, cffi, pycparser, olefile |
+| `wheelhouse/` | wheel 6개: docengine 0.0.2, rea-hwp 0.2.22, cryptography, cffi, pycparser, olefile |
 | `requirements.txt` | 모든 wheel을 버전과 SHA-256으로 고정한 설치 목록 |
 | `SHA256SUMS` | 묶음 안 모든 파일의 해시 |
 | `bundle.json` | 만든 커밋, `uv.lock`의 해시, wheel마다의 버전·해시·바이트 수·출처 |
 | `INSTALL.md` | 설치 기계에서 할 일 |
 | `compat_digest.py` | 출력 비교용 스크립트(2.4절) |
+| `ocr-models/` | `--ocr-models`를 줄 때만: OCR 모델 두 파일(2.6절) |
+
+그림·이미지 속 글을 OCR로 읽어야 하면 `--ocr-models`를 더한다. 이 옵션은 OCR 모델 두 파일(PP-OCRv5 ONNX)을 `docengine fetch-ocr-models`와 같은 코드로 받아 해시를 대조한 뒤 `ocr-models/`에 넣고, OCR을 돌리는 `image` extras(numpy·onnxruntime·pillow)를 함께 넣는다. 모델 파일은 `SHA256SUMS`와 `bundle.json`의 `ocr_models`에 들어간다. 옵션을 주지 않으면 묶음은 위 표와 같다.
 
 docengine wheel은 `--ref`로 준 커밋(기본 HEAD)을 `git archive`로 풀어 빌드하므로 커밋하지 않은 변경은 섞이지 않는다. 설치할 기계의 glibc가 2.28보다 낮으면 `--glibc 2.17`처럼 준다. 종료 코드는 0이 성공, 1이 받기·빌드·해시 대조 실패, 2가 잘못된 입력(모르는 선택 설치 묶음 이름, 비어 있지 않은 출력 폴더 등)이다.
 
@@ -81,9 +84,9 @@ python3.12 -m venv .venv
 
 | 빼는 것 | 넣는 것 |
 |---|---|
-| `docparse-0.4.0-…whl` | `wheelhouse/docengine-0.0.1-py3-none-any.whl` |
+| `docparse-0.4.0-…whl` | `wheelhouse/docengine-0.0.2-py3-none-any.whl` |
 | `rea_hwp-0.2.13-…whl` | `wheelhouse/rea_hwp-0.2.22-py3-none-any.whl` |
-| 의존 목록의 `docparse==0.4.0` | `docengine==0.0.1` |
+| 의존 목록의 `docparse==0.4.0` | `docengine==0.0.2` |
 | 의존 목록의 `rea-hwp==0.2.13` | `rea-hwp==0.2.22` |
 
 해시를 고정해 설치한다면 두 wheel의 SHA-256은 묶음의 `requirements.txt`와 `bundle.json`에 있는 값을 쓴다. 의존 목록에 `docengine[hwp]`처럼 선택 설치 묶음을 적어도 되고, rea-hwp를 따로 적으면 `docengine`만 적어도 된다.
@@ -92,7 +95,7 @@ python3.12 -m venv .venv
 
 ```bash
 pip uninstall -y docparse
-pip install --no-index --find-links <wheel 폴더> docengine==0.0.1 rea-hwp==0.2.22
+pip install --no-index --find-links <wheel 폴더> docengine==0.0.2 rea-hwp==0.2.22
 ```
 
 두 배포물이 같은 `docparse` 폴더에 파일을 둔다. docparse를 지우지 않고 docengine을 설치하면 pip는 경고 없이 겹치는 파일을 덮어쓰고, docparse에만 있던 모듈 파일은 그 폴더에 남아 두 배포물의 파일이 섞인다. 그 상태에서 나중에 docengine을 지우면 docengine이 덮어쓴 파일까지 지워져 docparse도 쓸 수 없게 된다. 이 동작은 가짜 docparse wheel로 확인했다(docs/mission/pilotdoc14.md 「설치 순서」). 서비스가 컨테이너 이미지를 처음부터 다시 만든다면 이 문제는 생기지 않는다.
@@ -112,7 +115,7 @@ diff dev-digest.txt offline-digest.txt && echo 같음
 
 | 확인 | 방법 | 기대 |
 |---|---|---|
-| 버전 | `.venv/bin/python -c "import docparse, importlib.metadata as m; print(m.version('docparse'), docparse.engine_version(), m.version('rea-hwp'))"` | `0.4.0 0.0.1 0.2.22` |
+| 버전 | `.venv/bin/python -c "import docparse, importlib.metadata as m; print(m.version('docparse'), docparse.engine_version(), m.version('rea-hwp'))"` | `0.4.0 0.0.2 0.2.22` |
 | import 전에 버전을 묻는 코드 | 서비스가 `importlib.metadata.version("docparse")`를 `import docparse`보다 먼저 부르는지 본다 | 호환 계층은 `import docparse` 때 메타데이터를 등록하므로, 그 전에는 `PackageNotFoundError`가 난다. `pip show docparse`에도 나오지 않는다 |
 | 엔진 프로세스 | 서비스가 문서를 읽는 방식(daemon 작업자 풀, 스크립트)과 동시에 처리하는 문서 수 | 아래 설명 |
 | 엔진 제목 선택지 | 배포 설정에 `DOCPARSE_ENGINE_HEADINGS`가 없는지 | 시범 초기에는 두지 않는다(3.3절) |
@@ -165,6 +168,21 @@ if __name__ == "__main__":
 ```
 
 컨테이너 메모리 상한에 엔진 상한보다 먼저 닿으면 운영체제가 프로세스를 끝낸다. 엔진 프로세스가 끝나면 그 문서는 `ENGINE_CRASH`로 실패할 것으로 보지만, 운영체제가 서비스 프로세스를 고르는 경우를 포함해 실제로 어떤 일이 나는지는 확인하지 못했다.
+
+### 2.6 OCR 모델(선택)
+
+그림·이미지 속 글을 읽으려면 OCR 모델 두 파일과 `image` extras가 있어야 한다. 엔진은 실행 중에 모델을 받지 않고, 환경 변수 `DOCENGINE_OCR_MODEL_DIR`가 가리키는 폴더에서만 읽는다. 들여오는 방법은 둘이다.
+
+- 인터넷이 되는 기계에서 설치했다면 설치한 docengine의 명령으로 받는다: `docengine fetch-ocr-models <폴더>`. 고정한 URL에서 받아 고정한 SHA-256과 대조하고, 해시가 다르거나 받는 중 연결이 끊기거나 폴더를 만들거나 쓰지 못하면 받다 만 파일을 남기지 않고 종료 코드 1로 끝난다. 해시가 이미 맞는 파일은 다시 받지 않는다.
+- 인터넷이 막힌 기계에는 2.1절에서 `--ocr-models`를 준 묶음을 옮긴다. 모델은 묶음의 `ocr-models/`에 있고 2.2절의 `sha256sum -c SHA256SUMS`가 모델 해시도 대조한다.
+
+어느 쪽이든 서비스 환경에 그 폴더의 절대 경로를 준다. 아래는 묶음 폴더 안에서 실행할 때의 모양이다.
+
+```bash
+export DOCENGINE_OCR_MODEL_DIR="$(pwd)/ocr-models"
+```
+
+2.4절의 비교 기준 해시는 이 변수 없이 냈으므로, 변수를 준 환경에서는 그림이 든 문서의 출력이 기준과 달라질 수 있다. 2.4절의 비교는 변수 없이 한다.
 
 ## 3. 바꾸는 것과 바꾸지 않는 것
 

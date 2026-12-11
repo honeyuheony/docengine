@@ -10,8 +10,8 @@ from enum import StrEnum
 
 from docengine.errors import WarningCode
 
-#: 판 번호 초기값은 요구사항에 없어 specs/001-m0-m1-foundation/plan.md에서 1.0으로 정했다.
-SCHEMA_VERSION = "1.0"
+#: 판 번호 초기값은 요구사항에 없어 specs/001-m0-m1-foundation/plan.md에서 1.0으로 정했다. 1.1은 figures를 더했다.
+SCHEMA_VERSION = "1.1"
 DECORATION = "decoration"
 
 
@@ -580,6 +580,62 @@ class FontUsage:
     substitution: FontSubstitution
 
 
+class OcrOutcome(StrEnum):
+    """그림 하나를 OCR로 읽으려 했을 때의 결과나 읽지 않은 사유."""
+
+    READ = "read"
+    EMPTY = "empty"
+    SMALL = "small"
+    COVERED = "covered"
+    FURNITURE_SKIPPED = "furniture_skipped"
+    NO_MODEL = "no_model"
+    UNDECODABLE = "undecodable"
+    DISABLED = "disabled"
+
+
+@dataclass(frozen=True)
+class FigureText:
+    outcome: OcrOutcome
+    #: OCR 자식 글의 공백 아닌 글자 수 합.
+    chars: int = 0
+    #: 남긴 OCR 줄 수.
+    lines: int = 0
+    mean_confidence: float | None = None
+    #: 남긴 줄 상자 넓이 합 / 보이는 그림 넓이(pt²), 0~1.
+    text_area_ratio: float | None = None
+    #: 그림 OCR 줄을 구조화할 때 감지한 표 수.
+    tables: int = 0
+    #: 그림 OCR 줄을 구조화할 때 만든 제목 요소 수.
+    headings: int = 0
+    #: 그림 요소에 붙인 OCR 자식 요소 id.
+    elements: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Figure:
+    """문서에 그린 래스터 그림 하나. 같은 element가 여러 쪽에 그려져도 하나다."""
+
+    element: str
+    owner_kind: Kind | None
+    #: images 키(그림을 푼 바이트의 SHA-256).
+    ref: str
+    media_type: str
+    byte_size: int
+    #: 그림 파일 머리의 화소 크기. 머리를 읽지 못하면 None.
+    pixel_width: int | None
+    pixel_height: int | None
+    pages: tuple[int, ...]
+    #: 첫 쪽에서 잘라내기를 적용한 뒤 보이는 상자(pt).
+    shown_box: Box
+    draw_count: int
+    #: 같은 ref를 쓰는 서로 다른 element 수.
+    ref_count: int
+    furniture: bool
+    #: 첫 쪽 보이는 상자 안의 조판 글자 수(투명 글자 제외).
+    glyphs_over: int
+    text: FigureText
+
+
 @dataclass(frozen=True)
 class Canonical:
     schema_version: str
@@ -593,6 +649,7 @@ class Canonical:
     pages: tuple[Page, ...] | None = None
     grids: tuple[Sheet, ...] | None = None
     fonts: tuple[FontUsage, ...] = ()
+    figures: tuple[Figure, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -605,6 +662,7 @@ class DocumentPart:
     engine_log: EngineLog
     id_stability: IdStability
     fonts: tuple[FontUsage, ...] = ()
+    figures: tuple[Figure, ...] = ()
 
 
 @dataclass(frozen=True)

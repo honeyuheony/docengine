@@ -1,5 +1,6 @@
 import hashlib
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,8 @@ sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 import build_offline_bundle as bundle
 import compat_digest
+
+from docengine.engines.image.models import DETECTION_MODEL, RECOGNITION_MODEL, OcrModelFile
 
 SHA256_ABC = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 SHA256_EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -208,3 +211,61 @@ def test_sha256_of_matches_hashlib_for_a_multi_block_file(tmp_path: Path) -> Non
     path = tmp_path / "big.bin"
     path.write_bytes(content)
     assert bundle.sha256_of(path) == hashlib.sha256(content).hexdigest()
+
+
+def local_model(tmp_path: Path, name: str, content: bytes) -> OcrModelFile:
+    source = tmp_path / "served" / name
+    source.parent.mkdir(exist_ok=True)
+    source.write_bytes(content)
+    return OcrModelFile(name, source.as_uri(), hashlib.sha256(content).hexdigest())
+
+
+def test_ocr_models_option_adds_the_image_extra(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "bundle"
+    try:
+        code: object = bundle.main(["--out", str(out), "--glibc", "2.17", "--ocr-models"])
+    except SystemExit as stopped:
+        code = stopped.code
+    err = capsys.readouterr().err
+    assert code == bundle.EXIT_FAILED
+    # hwp만으로는 2.17에 맞는 wheel이 있다. 실패한 패키지가 image extras(numpy·onnxruntime·pillow)여야 한다
+    assert err.split(": ", 1)[1].split(" ")[0] in {"numpy", "onnxruntime", "pillow"} and "--glibc" in err
+    assert not out.exists()
+
+
+def test_bundled_ocr_models_go_to_their_folder_and_into_the_hash_list(tmp_path: Path) -> None:
+    models = [local_model(tmp_path, "det.onnx", b"abc"), local_model(tmp_path, "rec.onnx", b"")]
+    out = tmp_path / "bundle"
+    out.mkdir()
+    entries = bundle.bundle_ocr_models(models, out)
+    assert entries == [
+        {"file": "ocr-models/det.onnx", "url": models[0].url, "sha256": SHA256_ABC, "bytes": 3},
+        {"file": "ocr-models/rec.onnx", "url": models[1].url, "sha256": SHA256_EMPTY, "bytes": 0},
+    ]
+    assert bundle.write_hash_list(out).read_text(encoding="utf-8") == (
+        f"{SHA256_ABC}  ocr-models/det.onnx\n{SHA256_EMPTY}  ocr-models/rec.onnx\n"
+    )
+
+
+def test_bundled_ocr_model_with_a_different_hash_fails_and_leaves_nothing(tmp_path: Path) -> None:
+    served = local_model(tmp_path, "det.onnx", b"abc")
+    out = tmp_path / "bundle"
+    out.mkdir()
+    with pytest.raises(bundle.BundleFailed, match=SHA256_ABC):
+        bundle.bundle_ocr_models([OcrModelFile(served.name, served.url, SHA256_EMPTY)], out)
+    assert list((out / "ocr-models").iterdir()) == []
+
+
+def test_bundled_ocr_models_follow_the_ref_commit() -> None:
+    commit = bundle.run_checked(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT).strip()
+    with tempfile.TemporaryDirectory() as workdir:
+        assert bundle.ref_ocr_models(commit, Path(workdir)) == [DETECTION_MODEL, RECOGNITION_MODEL]
+
+
+def test_install_guide_with_ocr_models_sets_docengine_ocr_model_dir_to_the_bundled_folder() -> None:
+    guide = bundle.install_guide(("hwp", "image"), "2.28", True)
+    assert 'export DOCENGINE_OCR_MODEL_DIR="$(pwd)/ocr-models"' in guide
+
+
+def test_install_guide_without_ocr_models_says_nothing_about_them() -> None:
+    assert "OCR" not in bundle.install_guide(("hwp",), "2.28")

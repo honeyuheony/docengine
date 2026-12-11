@@ -85,6 +85,8 @@ def _structure_bench(args: argparse.Namespace, manifest: Path, root: Path) -> in
 SUBCOMMANDS = ("parse", "md", "chunks", "render", "package", "locate", "find", "breakage-report", "bench", "serve")
 #: docengine bench의 비교 대상. docengine.bench.pipeline.ADAPTERS 키와 같아야 한다(점수판 묶음 없이 명령을 띄우려고 여기 둔다).
 BENCH_ENGINES = ("docengine", "rea-hwp")
+#: fetch-ocr-models의 받기·해시 대조·파일 쓰기 실패. 문서 처리 실패(3)와 구분한다.
+FETCH_FAILED_EXIT = 1
 #: 검토 화면은 원본 문서를 그대로 보이므로 이 기계 밖에서 열리지 않게 고정한다.
 REVIEW_HOST = "127.0.0.1"
 
@@ -320,6 +322,21 @@ def _perf(args: argparse.Namespace) -> int:
     return 1 if built["failures"] else 0
 
 
+def _fetch_ocr_models(args: argparse.Namespace) -> int:
+    from docengine.engines.image import fetch_models, models
+
+    folder: Path = args.folder.resolve()
+    try:
+        fetched = fetch_models.fetch_models(folder, models.OCR_MODELS)
+    except fetch_models.FetchFailed as error:
+        print(f"OCR 모델을 받지 못했다: {error}", file=sys.stderr)
+        return FETCH_FAILED_EXIT
+    for model in fetched:
+        print(f"{'받음' if model.downloaded else '있음(해시 일치)'}: {model.path}")
+    print(f"OCR을 켜려면 {models.MODEL_DIR_ENV}={folder} 를 준다")
+    return 0
+
+
 def _perf_only(text: str) -> frozenset[str]:
     from docengine.bench import perf
 
@@ -388,6 +405,23 @@ def _parser() -> argparse.ArgumentParser:
     review = commands.add_parser("review", help="폴더 안 문서의 쪽 보기와 파싱 결과를 나란히 보는 검토 화면(127.0.0.1)")
     review.add_argument("folder", type=Path)
     review.add_argument("--port", type=int, default=8010)
+    fetch = commands.add_parser(
+        "fetch-ocr-models",
+        help="OCR 모델 두 파일을 고정한 URL에서 받아 SHA-256을 대조한다",
+        description=(
+            "이미지·그림 속 글을 읽는 PP-OCRv5 ONNX 모델 두 파일을 고정한 URL에서 받아 고정한 SHA-256과 대조한다. "
+            "해시가 이미 맞는 파일은 다시 받지 않는다. 엔진은 실행 중에 모델을 받지 않으므로, 이 명령이 채운 폴더를 "
+            "환경 변수 DOCENGINE_OCR_MODEL_DIR로 주어야 OCR이 켜진다. OCR을 돌리려면 image extras"
+            "(docengine[image])도 설치되어 있어야 한다."
+        ),
+        epilog=(
+            "종료 코드: 0 성공, 1 받기 실패(네트워크·연결 끊김), SHA-256 불일치, 폴더를 만들거나 쓰지 못함"
+            "(어느 경우든 받다 만 파일은 남기지 않는다)."
+        ),
+    )
+    fetch.add_argument(
+        "folder", type=Path, help="모델을 둘 폴더(없으면 만든다). DOCENGINE_OCR_MODEL_DIR에 같은 값을 준다"
+    )
     perf = commands.add_parser("perf", help="성능·서버 지표(TH-51~58)를 측정해 perf.json을 낸다")
     perf.add_argument("--corpus", default="h1", help="corpus/manifest/<이름>.csv의 이름")
     perf.add_argument("--out", required=True, type=Path)
@@ -415,6 +449,7 @@ _HANDLERS: dict[str, Callable[[argparse.Namespace], int]] = {
     "serve": _serve,
     "perf": _perf,
     "review": _review,
+    "fetch-ocr-models": _fetch_ocr_models,
 }
 
 

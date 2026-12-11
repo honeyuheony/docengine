@@ -118,6 +118,8 @@ class TreeBuilder:
         self.progress = self.steps()
         #: (구역, 레코드 끝 index): 이보다 앞선 레코드는 요소를 만들었다.
         self.reached = (-1, 0)
+        self._furniture_ids: set[str] = set()
+        self._furniture_counted = 0
 
     def build(self) -> DocumentTree:
         """앞서 element_of·cell_of가 만든 데 이어 나머지 요소를 만든다."""
@@ -148,6 +150,14 @@ class TreeBuilder:
         """표 칸 첫 문단 원본 위치의 칸 요소 id. 그 레코드를 담은 맨 위 문단까지만 요소를 만든다."""
         self._read_through(located)
         return self.cell_firsts.get(located)
+
+    def in_furniture(self, element_id: str) -> bool:
+        """머리말·꼬리말 트리의 요소인지. element_of로 얻은 id면 그 요소를 담은 맨 위 문단을 이미 읽었으므로 맞다."""
+        # 머리말 노드는 자식을 다 만든 뒤 furniture에 붙으므로 새로 붙은 노드만 더 센다.
+        for node in self.furniture[self._furniture_counted :]:
+            self._furniture_ids.update(_subtree_ids(node))
+        self._furniture_counted = len(self.furniture)
+        return element_id in self._furniture_ids
 
     def _read_through(self, located: str) -> None:
         section, index = (int(part) for part in located.split(":"))
@@ -499,6 +509,12 @@ def _outside_tables(nodes: Sequence[Node]) -> Iterator[Node]:
         yield node
         if node.kind is not Kind.TABLE:
             yield from _outside_tables(node.children)
+
+
+def _subtree_ids(node: Node) -> Iterator[str]:
+    yield node.id
+    for child in node.children:
+        yield from _subtree_ids(child)
 
 
 def _look_of(node: Node) -> ParagraphLook | None:

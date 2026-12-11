@@ -18,7 +18,8 @@
     "engine_log": {"$ref": "#/$defs/engine_log"},
     "id_stability": {"$ref": "#/$defs/id_stability"},
     "breakage": {"type": "array", "items": {"$ref": "#/$defs/page_signals"}},
-    "fonts": {"type": "array", "items": {"$ref": "#/$defs/font_usage"}, "description": "글꼴 사용 기록(REQ-FONT-004). 조판 백엔드를 쓴 문서에만 있다"}
+    "fonts": {"type": "array", "items": {"$ref": "#/$defs/font_usage"}, "description": "글꼴 사용 기록(REQ-FONT-004). 조판 백엔드를 쓴 문서에만 있다"},
+    "figures": {"type": "array", "items": {"$ref": "#/$defs/figure"}, "description": "문서에 그린 래스터 그림 목록(스키마 1.1). 지금은 hwp5 정본에만 있다"}
   },
   "$defs": {
     "font_usage": {
@@ -29,6 +30,46 @@
         "original": {"type": "string"},
         "used": {"type": "string"},
         "substitution": {"enum": ["original", "metric_compatible", "general"]}
+      }
+    },
+    "ocr_outcome": {
+      "description": "그림 OCR 결과나 읽지 않은 사유",
+      "enum": ["read", "empty", "small", "covered", "furniture_skipped", "no_model", "undecodable", "disabled"]
+    },
+    "figure_text": {
+      "type": "object",
+      "required": ["outcome"],
+      "additionalProperties": false,
+      "properties": {
+        "outcome": {"$ref": "#/$defs/ocr_outcome"},
+        "chars": {"$ref": "#/$defs/count", "description": "OCR 자식 글의 공백 아닌 글자 수 합"},
+        "lines": {"$ref": "#/$defs/count", "description": "남긴 OCR 줄 수"},
+        "mean_confidence": {"$ref": "#/$defs/ratio"},
+        "text_area_ratio": {"$ref": "#/$defs/ratio", "description": "남긴 줄 상자 넓이 합 / 보이는 그림 넓이"},
+        "tables": {"$ref": "#/$defs/count"},
+        "headings": {"$ref": "#/$defs/count"},
+        "elements": {"$ref": "#/$defs/id_list", "description": "그림 요소에 붙인 OCR 자식 요소 id"}
+      }
+    },
+    "figure": {
+      "type": "object",
+      "required": ["element", "owner_kind", "ref", "media_type", "byte_size", "pixel_width", "pixel_height", "pages", "shown_box", "draw_count", "ref_count", "furniture", "glyphs_over", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "element": {"type": "string", "minLength": 1, "description": "그림을 그린 요소 id(그림, 또는 그림으로 배경을 채운 글상자·표·도형)"},
+        "owner_kind": {"anyOf": [{"$ref": "#/$defs/kind"}, {"type": "null"}], "description": "element 요소의 종류. 문서 트리에서 찾지 못하면 null"},
+        "ref": {"$ref": "#/$defs/sha256", "description": "그림을 푼 바이트의 SHA-256"},
+        "media_type": {"type": "string", "minLength": 1},
+        "byte_size": {"$ref": "#/$defs/count"},
+        "pixel_width": {"type": ["integer", "null"], "minimum": 0},
+        "pixel_height": {"type": ["integer", "null"], "minimum": 0},
+        "pages": {"type": "array", "items": {"$ref": "#/$defs/count"}, "minItems": 1, "uniqueItems": true, "description": "그려진 쪽 번호(오름차순)"},
+        "shown_box": {"$ref": "#/$defs/box", "description": "첫 쪽에서 잘라내기를 적용한 뒤 보이는 상자"},
+        "draw_count": {"type": "integer", "minimum": 1},
+        "ref_count": {"type": "integer", "minimum": 1},
+        "furniture": {"type": "boolean", "description": "document.furniture 트리에 속하는지"},
+        "glyphs_over": {"$ref": "#/$defs/count", "description": "첫 쪽 보이는 상자 안의 조판 글자 수(투명 글자 제외)"},
+        "text": {"$ref": "#/$defs/figure_text"}
       }
     },
     "schema_version": {"type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$", "description": "주.부 (REQ-VER-001)"},
@@ -629,7 +670,8 @@
         "warnings": {"type": "array", "items": {"$ref": "#/$defs/warning"}},
         "engine_log": {"$ref": "#/$defs/engine_log"},
         "id_stability": {"$ref": "#/$defs/id_stability"},
-        "fonts": {"type": "array", "items": {"$ref": "#/$defs/font_usage"}}
+        "fonts": {"type": "array", "items": {"$ref": "#/$defs/font_usage"}},
+        "figures": {"type": "array", "items": {"$ref": "#/$defs/figure"}}
       }
     },
     "page_part": {

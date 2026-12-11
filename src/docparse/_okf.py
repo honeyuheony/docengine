@@ -8,7 +8,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from docengine.model import Canonical, FormatCode, HeadingSource, Kind
+from docengine.model import Canonical, Document, FormatCode, HeadingSource, Kind, Method
 from docengine.model import Element as CanonicalElement
 from docengine.model.traverse import iter_draw_items
 from docengine.model.types import NOTE_KINDS, Image
@@ -185,8 +185,21 @@ class _Flattener:
         visible_tables: bool = False,
         engine_headings: bool = False,
         drop_decoration_lines: bool = True,
+        ocr_block_prefix: str | None = None,
+        ocr_tables: bool = True,
+        cell_ocr: bool = False,
     ) -> None:
         self.source = source
+        #: 참이면 칸 안 1×1 상자 판정에서 그림 OCR 요소를 세지 않고 칸 안 그림 OCR 글을 칸 글 끝에 둔다(hwp_views만 켬).
+        self.cell_ocr = cell_ocr
+        #: 그림 하나의 OCR 글 가운데 처음 내는 글 앞에 붙이는 글(예 「[그림 속 글] 」). None이면 붙이지 않는다.
+        self.ocr_block_prefix = ocr_block_prefix
+        #: 거짓이면 그림 OCR 표(method=ocr)를 표 요소로 내지 않는다. 칸 글 끝에 붙는 OCR 표 줄은 그대로다.
+        self.ocr_tables = ocr_tables
+        #: 그림 OCR 요소 id → 그 OCR을 거느린 요소. 접두사를 그림마다 한 번만 붙이는 데 쓴다.
+        self.ocr_owner = ocr_owners(canonical.document) if ocr_block_prefix else {}
+        #: 접두사를 이미 붙인 OCR 주인 요소 id.
+        self.prefixed_owners: set[str] = set()
         self.pictures = pictures
         #: 참이면 docparse 기본 출력처럼 칸 선으로 표를 나누고 선 없는 행을 푼다. 거짓이면 파일 격자 그대로다.
         self.visible_tables = visible_tables
@@ -401,13 +414,25 @@ class _Flattener:
             if element.id not in self.placed_formulas:
                 self.add_formula(element)
         elif kind is Kind.TABLE:
-            self.add_table(element)
+            if self.emits_table(element):
+                self.add_table(element)
             return
         elif kind is Kind.PICTURE:
             self.add_picture(element, cell)
         for child in element.children:
             self.walk(child, cell)
         self.emit_notes_of([element.id])
+
+    def emits_table(self, table: CanonicalElement) -> bool:
+        return self.ocr_tables or table.method is not Method.OCR
+
+    def with_ocr_prefix(self, element: CanonicalElement, text: str) -> str:
+        """그림 OCR 글이면 그 그림에서 처음 내는 글에만 접두사를 붙인다."""
+        owner = self.ocr_owner.get(element.id)
+        if owner is None or self.ocr_block_prefix is None or owner.id in self.prefixed_owners:
+            return text
+        self.prefixed_owners.add(owner.id)
+        return self.ocr_block_prefix + text
 
     def engine_levels(self) -> dict[int, int]:
         """요소 차례 → 엔진 제목 단계. 묶음 승격이 제목으로 바꾼 문단은 새 객체라서 들지 않는다."""
@@ -438,6 +463,7 @@ class _Flattener:
             # 제목 글에는 참조 표지만 넣는다(d01 실측 「※ 연금 재정 전망1)」).
             text = self.composed(element, tidy=tidy)
             if text.strip() and not (tidy and self.is_dropped_decoration(text)):
+                text = self.with_ocr_prefix(element, text)
                 self.emit(element, ElementKind.HEADING, numbered=numbered, text=text, level=level)
             return
         text = self.with_notes(element, in_cell=in_cell, tidy=tidy)
@@ -453,7 +479,12 @@ class _Flattener:
             # 엔진은 라틴 소문자 「o」를 글머리표로 보지 않지만 docparse는 hwp5 문단의 「o 」 머리를 1단계 표지로 낸다(회사 양식, 측정함).
             marker, depth = "o", 1
         paragraph = self.emit(
-            element, ElementKind.PARAGRAPH, numbered=numbered, text=text, list_marker=marker, list_level=depth
+            element,
+            ElementKind.PARAGRAPH,
+            numbered=numbered,
+            text=self.with_ocr_prefix(element, text),
+            list_marker=marker,
+            list_level=depth,
         )
         line = list_line(element.text or "", marker) if tidy else None
         if line is not None:
@@ -477,17 +508,36 @@ class _Flattener:
         return (line for line, _ in self.indented_cell_lines(element))
 
     def indented_cell_lines(self, element: CanonicalElement) -> Iterator[tuple[str, int]]:
-        """cell_lines의 줄마다 (줄, 그 줄을 낸 정본 문단 원문의 줄 앞 공백 폭)."""
-        if self.visible_tables and element.kind is Kind.TABLE_CELL and (box := _sole_text_box(element)) is not None:
+        """cell_lines의 줄마다 (줄, 그 줄을 낸 정본 문단 원문의 줄 앞 공백 폭). cell_ocr면 칸 안 그림·글상자의 OCR 글은 칸 글 끝에 둔다."""
+        ocr_owners: dict[str, CanonicalElement] = {}
+        yield from self.source_cell_lines(element, ocr_owners)
+        for owner in ocr_owners.values():
+            yield from ((line, 0) for line in self.ocr_cell_lines(owner))
+
+    def source_cell_lines(
+        self, element: CanonicalElement, ocr_owners: dict[str, CanonicalElement]
+    ) -> Iterator[tuple[str, int]]:
+        """cell_ocr면 그림 OCR 요소는 줄로 내지 않고, 그 OCR을 거느린 요소를 ocr_owners에 차례대로 모은다."""
+        if (
+            self.visible_tables
+            and element.kind is Kind.TABLE_CELL
+            and (box := _sole_text_box(element, skip_ocr=self.cell_ocr)) is not None
+        ):
             # 1×1 상자만 담은 칸은 그 상자를 담은 빈 줄 자리를 상자 글로 바꾼다(docparse 0.4.0 규칙).
-            yield from self.text_box_lines(box)
+            if self.cell_ocr:
+                ocr_owners.update((owner.id, owner) for owner in _ocr_owners_in(element))
+            yield from self.text_box_lines(box, ocr_owners)
             return
         for part in element.children:
+            # 그림 OCR 표의 칸은 OCR 요소라서 그 칸 문단은 칸 끝 규칙 없이 그대로 칸 글이다.
+            if self.cell_ocr and part.method is Method.OCR and element.method is not Method.OCR:
+                ocr_owners.setdefault(element.id, element)
+                continue
             if part.hidden or part.id in self.attached_captions:
                 continue
             if part.kind is Kind.TABLE:
-                if self.visible_tables and is_text_box_table(part):
-                    yield from self.text_box_lines(part)
+                if self.visible_tables and is_text_box_table(part, skip_ocr=self.cell_ocr):
+                    yield from self.text_box_lines(part, ocr_owners)
                 continue
             if part.kind is Kind.FORMULA:
                 if part.id not in self.placed_formulas and part.text:
@@ -500,12 +550,47 @@ class _Flattener:
                 )
                 shown = "\n".join(_clean_cell_line(line) for line in text.split("\n")) if text.strip() else ""
                 yield shown, leading_width(part.text or "")
-            yield from self.indented_cell_lines(part)
+            yield from self.source_cell_lines(part, ocr_owners)
 
-    def text_box_lines(self, box: CanonicalElement) -> Iterator[tuple[str, int]]:
+    def text_box_lines(
+        self, box: CanonicalElement, ocr_owners: dict[str, CanonicalElement]
+    ) -> Iterator[tuple[str, int]]:
         """칸 안 상자 같은 깊은 개체의 문단은 글이 있을 때만 줄이 된다(docparse 0.4.0 규칙)."""
         for cell in box.children:
-            yield from ((line, width) for line, width in self.indented_cell_lines(cell) if line.strip())
+            yield from ((line, width) for line, width in self.source_cell_lines(cell, ocr_owners) if line.strip())
+
+    def ocr_cell_lines(self, owner: CanonicalElement) -> list[str]:
+        """그림 하나의 OCR 글: 글 요소는 줄마다, OCR 표는 행마다 칸 글을 「 | 」로 이은 줄이다. 접두사는 첫 줄에만 붙인다."""
+        lines: list[str] = []
+        for child in owner.children:
+            if child.method is not Method.OCR or child.hidden:
+                continue
+            if child.kind is Kind.TABLE:
+                lines += self.ocr_table_rows(child)
+            else:
+                lines += self.ocr_text_lines(child)
+        if lines and self.ocr_block_prefix:
+            lines[0] = self.ocr_block_prefix + lines[0]
+        return lines
+
+    def ocr_text_lines(self, element: CanonicalElement) -> list[str]:
+        """칸 문단 줄과 같이 다듬고, 빈 줄은 내지 않는다."""
+        tidy = _tidy_paragraph_piece if self.tidy_paragraphs else _keep_piece
+        texts = [element.text or "", *(part.text or "" for part in _descendants(element))]
+        return [shown for text in texts for line in tidy(text).split("\n") if (shown := _clean_cell_line(line))]
+
+    def ocr_table_rows(self, table: CanonicalElement) -> list[str]:
+        """빈 칸도 자리를 지켜 열이 어긋나지 않게 하고, 칸이 모두 빈 행은 내지 않는다."""
+        rows: dict[int, dict[int, str]] = {}
+        for cell in table.children:
+            if cell.kind is Kind.TABLE_CELL and cell.cell is not None:
+                rows.setdefault(cell.cell.row, {})[cell.cell.col] = " ".join(self.ocr_text_lines(cell))
+        lines = []
+        for _, by_col in sorted(rows.items()):
+            texts = [text for _, text in sorted(by_col.items())]
+            if any(texts):
+                lines.append(" | ".join(texts))
+        return lines
 
     def add_table(self, table: CanonicalElement) -> None:
         """표 캡션은 표 caption 칸이 아니라 표 앞 문단이다(2차 대조: docparse는 캡션이 있는 표가 0개)."""
@@ -539,7 +624,7 @@ class _Flattener:
         )
         for cell in cells:
             assert cell.cell is not None
-            for inner in _cell_objects(cell):
+            for inner in _cell_objects(cell, skip_ocr=self.cell_ocr):
                 if inner.kind is Kind.TABLE:
                     self.add_table(inner)
                 else:
@@ -674,12 +759,17 @@ class _Flattener:
 
     def add_cell_objects(self, cells: Sequence[CanonicalElement], first_row: int) -> None:
         """그림은 내는 표(조각·배치용 틀) 안 칸 자리를 지닌다. 틀이 문단으로 펴지면 release_orphan_cell_pictures가 비운다."""
-        objects = [(cell, inner) for cell in cells for inner in _cell_objects(cell) if cell.cell is not None]
+        objects = [
+            (cell, inner)
+            for cell in cells
+            for inner in _cell_objects(cell, skip_ocr=self.cell_ocr)
+            if cell.cell is not None
+        ]
         for cell, inner in objects:
             if inner.kind is Kind.PICTURE and cell.cell is not None:
                 self.add_picture(inner, (cell.cell.row - first_row, cell.cell.col))
         for _, inner in objects:
-            if inner.kind is Kind.TABLE and not is_text_box_table(inner):
+            if inner.kind is Kind.TABLE and not is_text_box_table(inner, skip_ocr=self.cell_ocr):
                 self.add_table(inner)
 
     def add_cell_flow(self, cell: CanonicalElement) -> None:
@@ -693,10 +783,10 @@ class _Flattener:
             return
         kind = element.kind
         if kind is Kind.TABLE:
-            if is_text_box_table(element):
+            if is_text_box_table(element, skip_ocr=self.cell_ocr):
                 for box_cell in element.children:
                     self.add_cell_flow(box_cell)
-            else:
+            elif self.emits_table(element):
                 self.add_table(element)
             return
         if kind is Kind.HEADING or kind in _PARAGRAPH_KINDS:
@@ -715,6 +805,8 @@ class _Flattener:
         blocks: list[tuple[str | None, list[Element]]] = []
         margins = [part for part in furniture if part.kind in FURNITURE_KEYS and not part.hidden]
         for table in _top_tables(margins):
+            if not self.emits_table(table):
+                continue
             start = len(self.elements)
             self.add_table(table)
             blocks.append((self.source.paragraphs.get(table.id), self.elements[start:]))
@@ -762,11 +854,11 @@ def _first_page_of(elements: Sequence[CanonicalElement]) -> int | None:
     return min((page for element in elements if (page := first_page(element)) is not None), default=None)
 
 
-def _sole_text_box(cell: CanonicalElement) -> CanonicalElement | None:
-    """칸에 1×1 상자 표 하나 말고는 글도 그림도 없으면 그 표."""
-    parts = [part for part in _descendants(cell) if not part.hidden]
+def _sole_text_box(cell: CanonicalElement, *, skip_ocr: bool = False) -> CanonicalElement | None:
+    """칸에 1×1 상자 표 하나 말고는 글도 그림도 없으면 그 표. skip_ocr면 그림 OCR 요소를 세지 않는다."""
+    parts = [part for part in (_source_descendants(cell) if skip_ocr else _descendants(cell)) if not part.hidden]
     tables = [part for part in parts if part.kind is Kind.TABLE]
-    if len(tables) != 1 or not is_text_box_table(tables[0]):
+    if len(tables) != 1 or not is_text_box_table(tables[0], skip_ocr=skip_ocr):
         return None
     inside = {part.id for part in _descendants(tables[0])} | {tables[0].id}
     outside = [part for part in parts if part.id not in inside]
@@ -775,16 +867,33 @@ def _sole_text_box(cell: CanonicalElement) -> CanonicalElement | None:
     return tables[0]
 
 
-def _cell_objects(cell: CanonicalElement) -> Iterator[CanonicalElement]:
-    """칸 안의 그림과 중첩 표(중첩 표 안쪽은 그 표가 다시 낸다). 표는 바깥 표 뒤에 따로 낸다(차례는 추론)."""
+def _source_descendants(element: CanonicalElement) -> Iterator[CanonicalElement]:
+    """그림 OCR 요소(method=ocr)는 그 아래까지 건너뛴다."""
+    for child in element.children:
+        if child.method is not Method.OCR:
+            yield child
+            yield from _source_descendants(child)
+
+
+def _ocr_owners_in(element: CanonicalElement) -> Iterator[CanonicalElement]:
+    """그림 OCR 자식을 거느린 요소를 문서 차례로. 숨긴 요소 아래는 보지 않는다."""
+    if any(child.method is Method.OCR for child in element.children):
+        yield element
+    for child in element.children:
+        if not child.hidden and child.method is not Method.OCR:
+            yield from _ocr_owners_in(child)
+
+
+def _cell_objects(cell: CanonicalElement, *, skip_ocr: bool = False) -> Iterator[CanonicalElement]:
+    """칸 안의 그림과 중첩 표(중첩 표 안쪽은 그 표가 다시 낸다). 표는 바깥 표 뒤에 따로 낸다(차례는 추론). skip_ocr면 그림 OCR 표는 칸 글에 든다."""
     for child in cell.children:
-        if child.hidden:
+        if child.hidden or (skip_ocr and child.method is Method.OCR):
             continue
         if child.kind in (Kind.TABLE, Kind.PICTURE):
             yield child
             if child.kind is Kind.TABLE:
                 continue
-        yield from _cell_objects(child)
+        yield from _cell_objects(child, skip_ocr=skip_ocr)
 
 
 def _outside_tables(element: CanonicalElement) -> Iterator[CanonicalElement]:
@@ -819,11 +928,22 @@ def okf_elements(
     visible_tables: bool = False,
     engine_headings: bool = False,
     drop_decoration_lines: bool = True,
+    ocr_block_prefix: str | None = None,
+    ocr_tables: bool = True,
+    cell_ocr: bool = False,
 ) -> list[Element]:
     """pictures를 주면 그림 요소에 image_path나 image_error를 채운다. visible_tables는 docparse HwpExtractor의 같은 이름 필드다."""
-    return _Flattener(canonical, source, pictures, visible_tables, engine_headings, drop_decoration_lines).run(
-        canonical.document.body, canonical.document.furniture
-    )
+    return _Flattener(
+        canonical,
+        source,
+        pictures,
+        visible_tables,
+        engine_headings,
+        drop_decoration_lines,
+        ocr_block_prefix,
+        ocr_tables,
+        cell_ocr,
+    ).run(canonical.document.body, canonical.document.furniture)
 
 
 def furniture_metadata(canonical: Canonical, *, tables_in_body: bool = False) -> dict[str, str]:
@@ -840,12 +960,34 @@ def furniture_metadata(canonical: Canonical, *, tables_in_body: bool = False) ->
     return {key: "\n".join(values) for key, values in texts.items() if values}
 
 
-def furniture_tables(canonical: Canonical, source: HwpSource) -> list[Element]:
+def furniture_tables(
+    canonical: Canonical, source: HwpSource, *, ocr_tables: bool = True, cell_ocr: bool = False
+) -> list[Element]:
     """머리말·꼬리말·각주 안의 표. read_table_grid가 파일 격자의 모든 표를 내도록 in_record_order로 본문 요소 사이에 넣는다."""
-    flattener = _Flattener(canonical, source, None)
+    flattener = _Flattener(canonical, source, None, ocr_tables=ocr_tables, cell_ocr=cell_ocr)
     for table in _top_tables((*canonical.document.furniture, *canonical.document.notes)):
-        flattener.add_table(table)
+        if flattener.emits_table(table):
+            flattener.add_table(table)
     return [element for element in flattener.elements if element.kind == ElementKind.TABLE]
+
+
+def ocr_owners(document: Document) -> dict[str, CanonicalElement]:
+    """그림 OCR 요소(method=ocr)와 그 자손 id → 그 OCR을 자식으로 붙인 OCR 아닌 요소. 주인 없이 본문 끝에 놓인 OCR 요소는 없다."""
+    owners: dict[str, CanonicalElement] = {}
+    stack: list[tuple[CanonicalElement, CanonicalElement | None]] = [
+        (element, None) for element in (*document.body, *document.furniture, *document.notes)
+    ]
+    while stack:
+        element, owner = stack.pop()
+        for child in element.children:
+            if child.method is Method.OCR:
+                child_owner = owner if element.method is Method.OCR else element
+                if child_owner is not None:
+                    owners[child.id] = child_owner
+                stack.append((child, child_owner))
+            else:
+                stack.append((child, None))
+    return owners
 
 
 def _record_position(element: Element) -> tuple[int, int] | None:

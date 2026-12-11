@@ -18,6 +18,10 @@ class EngineOptions:
     limits: Limits | None = None
     #: 문서 안 그림의 글을 OCR로 읽어 그림 요소의 자식 글로 둔다(REQ-ENG-008). 모델이 없으면 경고만 남는다.
     ocr_images: bool = True
+    #: 그림 OCR 줄을 제목·문단·표로 나눈다. 끄면 줄을 문단으로만 묶는다. 지금은 hwp5만 쓴다.
+    picture_layout: bool = False
+    #: 끄면 머리말·꼬리말 그림은 OCR하지 않고 그림 목록에 furniture_skipped로 남긴다. 지금은 hwp5만 쓴다.
+    ocr_furniture_pictures: bool = True
 
 
 class EngineContext:

@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,9 @@ from packaging.markers import Marker
 from packaging.tags import Tag, compatible_tags, cpython_tags
 from packaging.utils import canonicalize_name, parse_wheel_filename
 
+from docengine.engines.image.fetch_models import FetchFailed, fetch_models
+from docengine.engines.image.models import MODEL_DIR_ENV, OcrModelFile
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DIGEST_SCRIPT = REPO_ROOT / "tools" / "compat_digest.py"
 PROJECT_NAME = "docengine"
@@ -37,6 +41,12 @@ DEFAULT_GLIBC = "2.28"
 #: PEP 600 이전 이름은 같은 glibc의 새 이름과 같은 플랫폼이다
 LEGACY_MANYLINUX = {17: "manylinux2014", 12: "manylinux2010", 5: "manylinux1"}
 HASH_LIST_NAME = "SHA256SUMS"
+#: --ocr-models로 받은 모델을 두는 묶음 안 폴더
+OCR_MODEL_FOLDER = "ocr-models"
+#: OCR을 돌리는 onnxruntime·numpy·pillow가 든 extras. --ocr-models를 주면 함께 넣는다
+OCR_EXTRA = "image"
+#: --ref 커밋에서 OCR 모델의 URL·SHA-256을 읽을 파일
+OCR_MODELS_SOURCE = Path("src/docengine/engines/image/models.py")
 #: 검증 안 됨: 응답이 멈췄을 때 끝내려는 값이다. 느린 망에서 잰 적은 없다
 DOWNLOAD_TIMEOUT_SECONDS = 120
 
@@ -238,6 +248,35 @@ def build_git_wheel(package: dict[str, Any], workdir: Path, out_dir: Path) -> Pa
     return build_wheel(source, out_dir, package["name"], package["version"])
 
 
+def ref_ocr_models(commit: str, workdir: Path) -> list[OcrModelFile]:
+    """묶음의 docengine wheel은 자기 models.py의 SHA-256으로 모델을 대조하므로 checkout이 아니라 --ref 커밋의 값을 쓴다."""
+    source = workdir / f"ocr-models-{commit[:12]}.py"
+    source.write_text(
+        run_checked(["git", "show", f"{commit}:{OCR_MODELS_SOURCE.as_posix()}"], cwd=REPO_ROOT), encoding="utf-8"
+    )
+    declared = runpy.run_path(str(source))
+    return [
+        OcrModelFile(model.name, model.url, model.sha256)
+        for model in (declared["DETECTION_MODEL"], declared["RECOGNITION_MODEL"])
+    ]
+
+
+def bundle_ocr_models(models: Sequence[OcrModelFile], out: Path) -> list[dict[str, Any]]:
+    try:
+        fetched = fetch_models(out / OCR_MODEL_FOLDER, models)
+    except FetchFailed as error:
+        raise BundleFailed(str(error)) from error
+    return [
+        {
+            "file": item.path.relative_to(out).as_posix(),
+            "url": model.url,
+            "sha256": model.sha256,
+            "bytes": item.path.stat().st_size,
+        }
+        for model, item in zip(models, fetched, strict=True)
+    ]
+
+
 def requirements_text(project: BundledWheel, extras: Sequence[str], dependencies: Sequence[BundledWheel]) -> str:
     lines = [f"{project.name}[{','.join(extras)}]=={project.version} --hash=sha256:{project.sha256}"]
     lines += [f"{wheel.name}=={wheel.version} --hash=sha256:{wheel.sha256}" for wheel in dependencies]
@@ -254,7 +293,7 @@ def write_hash_list(bundle: Path) -> Path:
     return hash_list
 
 
-def install_guide(extras: Sequence[str], glibc: str) -> str:
+def install_guide(extras: Sequence[str], glibc: str, with_ocr_models: bool = False) -> str:
     return f"""# docengine 오프라인 설치 묶음
 
 대상: CPython 3.12, 리눅스 x86_64, glibc {glibc} 이상. 넣은 extras: {", ".join(extras)}.
@@ -269,12 +308,25 @@ def install_guide(extras: Sequence[str], glibc: str) -> str:
 
 3. 호환 계층을 확인한다: `.venv/bin/python compat_digest.py <hwp 파일>`
    build_document·read_table_grid·chunk_document 출력의 SHA-256을 낸다. 같은 문서를 개발 환경에서 돌린 값과 같아야 한다.
-
+{ocr_guide() if with_ocr_models else ""}
 버전·해시와 만든 커밋은 bundle.json에 있다.
 """
 
 
-def build_bundle(out: Path, extras: Sequence[str], glibc: str, ref: str) -> dict[str, Any]:
+def ocr_guide() -> str:
+    return f"""
+4. 그림·이미지 속 글을 읽는 OCR 모델 두 파일은 `{OCR_MODEL_FOLDER}/`에 있고, 1단계에서 해시를 함께 대조했다.
+   docengine을 실행하는 환경에 이 폴더의 절대 경로를 준다. 아래는 묶음 폴더 안에서 실행할 때의 모양이고, 폴더를 옮겼으면 옮긴 경로를 준다.
+
+   ```bash
+   export {MODEL_DIR_ENV}="$(pwd)/{OCR_MODEL_FOLDER}"
+   ```
+
+   이 변수를 주면 그림이 든 hwp의 출력이 변수 없이 낸 비교 기준과 달라질 수 있으므로, 3단계의 비교는 변수 없이 한다.
+"""
+
+
+def build_bundle(out: Path, extras: Sequence[str], glibc: str, ref: str, with_ocr_models: bool) -> dict[str, Any]:
     tags = target_tags(glibc_minor(glibc))
     packages = packages_for_target(export_lock(extras))
     # 맞는 wheel이 없는 패키지는 아무것도 받기 전에 알린다. 출력 폴더에 반쯤 받은 묶음이 남지 않는다.
@@ -294,11 +346,12 @@ def build_bundle(out: Path, extras: Sequence[str], glibc: str, ref: str) -> dict
                 origin = "uv.lock"
             dependencies.append(BundledWheel(package["name"], package["version"], path, sha256_of(path), origin))
         project_path, commit = build_project_wheel(ref, workdir, wheelhouse)
+        ocr_models = bundle_ocr_models(ref_ocr_models(commit, workdir), out) if with_ocr_models else []
     project_version = str(parse_wheel_filename(project_path.name)[1])
     project = BundledWheel(PROJECT_NAME, project_version, project_path, sha256_of(project_path), f"git {commit}")
     (out / "requirements.txt").write_text(requirements_text(project, extras, dependencies), encoding="utf-8")
     shutil.copyfile(DIGEST_SCRIPT, out / DIGEST_SCRIPT.name)
-    (out / "INSTALL.md").write_text(install_guide(extras, glibc), encoding="utf-8")
+    (out / "INSTALL.md").write_text(install_guide(extras, glibc, with_ocr_models), encoding="utf-8")
     manifest = {
         "target": {"python": "3.12", "platform": "linux x86_64", "glibc_max": glibc},
         "extras": list(extras),
@@ -315,6 +368,8 @@ def build_bundle(out: Path, extras: Sequence[str], glibc: str, ref: str) -> dict
             for w in [project, *dependencies]
         ],
     }
+    if with_ocr_models:
+        manifest["ocr_models"] = {"folder": OCR_MODEL_FOLDER, "env": MODEL_DIR_ENV, "files": ocr_models}
     (out / "bundle.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     write_hash_list(out)
     return manifest
@@ -326,13 +381,19 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--extra", action="append", default=[], help="hwp 말고 더 넣을 extras(여러 번 줄 수 있다)")
     parser.add_argument("--glibc", default=DEFAULT_GLIBC, help=f"설치할 기계의 glibc 버전(기본 {DEFAULT_GLIBC})")
     parser.add_argument("--ref", default="HEAD", help="docengine wheel을 빌드할 커밋(기본 HEAD)")
+    parser.add_argument(
+        "--ocr-models",
+        action="store_true",
+        help=f"OCR 모델 두 파일을 받아 {OCR_MODEL_FOLDER}/에 넣고 {OCR_EXTRA} extras를 함께 넣는다(기본은 넣지 않는다)",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        extras = chosen_extras(args.extra, optional_extras(REPO_ROOT / "pyproject.toml"))
+        requested = [*args.extra, OCR_EXTRA] if args.ocr_models else args.extra
+        extras = chosen_extras(requested, optional_extras(REPO_ROOT / "pyproject.toml"))
         glibc_minor(args.glibc)
         out: Path = args.out.resolve()
         if out.exists() and (not out.is_dir() or any(out.iterdir())):
@@ -341,12 +402,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"잘못된 입력: {error}", file=sys.stderr)
         return EXIT_BAD_INPUT
     try:
-        manifest = build_bundle(out, extras, args.glibc, args.ref)
+        manifest = build_bundle(out, extras, args.glibc, args.ref, args.ocr_models)
     except BundleFailed as error:
         print(f"묶음을 만들지 못했다: {error}", file=sys.stderr)
         return EXIT_FAILED
     total = sum(wheel["bytes"] for wheel in manifest["wheels"])
-    print(f"{out}: wheel {len(manifest['wheels'])}개, {total} 바이트, extras {','.join(extras)}")
+    models = manifest.get("ocr_models", {}).get("files", [])
+    models_note = f", OCR 모델 {len(models)}개 {sum(model['bytes'] for model in models)} 바이트" if models else ""
+    print(f"{out}: wheel {len(manifest['wheels'])}개, {total} 바이트, extras {','.join(extras)}{models_note}")
     return EXIT_OK
 
 

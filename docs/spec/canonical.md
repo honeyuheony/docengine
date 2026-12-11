@@ -26,7 +26,8 @@
 | 키 | 필수 | 설명 | 요구사항 |
 |---|---|---|---|
 | `fonts` | 아니오 | 글꼴 사용 기록. 항목은 `original`(문서가 지정한 이름), `used`(조판에 쓴 글꼴), `substitution`(`original`·`metric_compatible`·`general`)이다. 조판 백엔드를 쓴 문서에만 있다 | REQ-FONT-004 |
-| `schema_version` | 예 | 스키마 판. `주.부` 꼴의 문자열이고 v1은 `"1.0"`이다 | REQ-MOD-081, REQ-VER-001·003 |
+| `figures` | 아니오 | 문서에 그린 래스터 그림 목록(스키마 1.1). 아래 「그림 목록」 절. 지금은 hwp5 정본에만 있다 | REQ-ENG-008 |
+| `schema_version` | 예 | 스키마 판. `주.부` 꼴의 문자열이고 지금 판은 `"1.1"`이다. `"1.0"` 정본도 그대로 읽는다 | REQ-MOD-081, REQ-VER-001·003 |
 | `result_version` | 예 | 출력별 결과 판 `document_model`, `page_model`. 1부터 시작하는 정수다 | REQ-MOD-081, REQ-VER-001·004 |
 | `metadata` | 예 | 문서 메타데이터 | REQ-MOD-013 |
 | `document` | 예 | 문서 모델 | REQ-MOD-005~016, 020~026, 061 |
@@ -39,7 +40,7 @@
 
 REQ-MOD-001은 정본을 문서 모델, 쪽 모델(또는 격자 모델), 메타데이터, 경고 목록, 엔진 기록으로 구성하라고 한다. `pages`와 `grids`는 둘 중 하나 이상이 있어야 하고(`anyOf`), 인쇄 영역이 있는 시트처럼 둘 다 가질 수도 있다.
 
-판 번호 초기값은 요구사항에 정해져 있지 않아 스키마 판은 `1.0`, 결과 판은 각각 1로 정했다. 결과 판을 정수로 둔 이유는 결과 판에는 하위 호환 규칙이 없고 값이 바뀔 때 올리기만 하기 때문이다. 스키마 판은 부 판을 올릴 때 필드와 열거 값을 더하기만 할 수 있다(REQ-VER-003).
+판 번호 초기값은 요구사항에 정해져 있지 않아 스키마 판은 `1.0`, 결과 판은 각각 1로 정했다. 스키마 1.1은 선택 필드 `figures`만 더했고 결과 판은 그대로다. 결과 판을 정수로 둔 이유는 결과 판에는 하위 호환 규칙이 없고 값이 바뀔 때 올리기만 하기 때문이다. 스키마 판은 부 판을 올릴 때 필드와 열거 값을 더하기만 할 수 있다(REQ-VER-003).
 
 ## 메타데이터 (REQ-MOD-013)
 
@@ -240,13 +241,63 @@ REQ-VER-007은 엔진·조판 백엔드 판과 결과 판을 엔진 기록에 �
 
 쪽마다 정답 자료 없이 계산한 깨짐 신호를 하나씩 둔다. 항목은 `page`, `text_loss_ratio`(문서 모델의 그 쪽 글 대비 그린 글자로 잰 글 손실률), `overlap_ratio`(서로 다른 줄에 속한 글자 상자의 교차 면적 비율), `overflow_count`(쪽 경계를 1pt 넘는 대상 수), `missing_image_count`(그림 누락 수), `failed`(그리기 실패), `timed_out`(시간 초과)이며 모두 필수다. 신호를 아직 계산하지 않은 정본이나 쪽 모델이 없는 정본은 빈 배열을 쓴다.
 
+## 그림 목록 `figures` (스키마 1.1)
+
+`figures`는 쪽 모델에 그린 래스터 그림을 하나씩 적은 목록이다. 그림을 다시 그리지 않고도 어떤 그림이 어디에 몇 번 그려졌는지, 그림 속 글을 OCR로 읽었는지와 읽지 않았다면 왜 그랬는지를 알 수 있게 한다. 지금은 hwp5 엔진만 채우고, 다른 형식의 정본에는 키가 없다(빈 목록).
+
+모으는 기준은 다음과 같다.
+
+- 쪽마다 `items`를 잘라내기 영역(`clip`) 안까지 펼쳐 나온 `image` 가운데 `element`가 `decoration`이 아니고, 그림 바이트의 media type이 `image/png`·`image/jpeg`·`image/gif`·`image/bmp`·`image/tiff`·`image/webp`인 것을 모은다. 벡터 그림(`image/svg+xml`)은 넣지 않는다.
+- 그림 하나는 `element` 하나다. 머리말 로고처럼 같은 요소가 여러 쪽에 그려져도 항목은 하나이고, 그린 쪽과 횟수는 `pages`·`draw_count`에 모은다.
+- 차례는 (첫 쪽 번호, 보이는 상자 위쪽, 왼쪽) 오름차순이다.
+- OCR을 끈 변환(`EngineOptions.ocr_images=False`)에서도 목록과 보이는 상자·덮은 글자 수를 채우고, `text.outcome`은 `disabled`다.
+
+| 키 | 설명 |
+|---|---|
+| `element` | 그림을 그린 요소 id. 그림 요소이거나, 그림으로 배경을 채운 글상자·표·도형 요소다 |
+| `owner_kind` | `element` 요소의 종류(`picture`, `text_box` 등). 문서 트리에서 찾지 못하면 `null` |
+| `ref` | 그림을 푼 바이트의 SHA-256. 쪽 모델 `image.ref`와 같은 값이다 |
+| `media_type`, `byte_size` | 그림 바이트의 media type과 바이트 수 |
+| `pixel_width`, `pixel_height` | 그림 파일 머리에 적힌 화소 크기. `image` extras(Pillow)가 없거나 머리를 읽지 못하면 `null` |
+| `pages` | 그린 쪽 번호(오름차순, 중복 없음) |
+| `shown_box` | 첫 쪽에서 처음 그린 곳의 보이는 상자(pt). 잘라내기 영역 안의 그림은 잘린 상자다 |
+| `draw_count` | 문서 전체에서 이 요소를 그린 횟수 |
+| `ref_count` | 같은 `ref`를 쓰는 서로 다른 `element` 수 |
+| `furniture` | 요소가 `document.furniture`(머리말·꼬리말·바탕쪽) 트리에 있는지 |
+| `glyphs_over` | `shown_box` 안에 원점(가로 위치, 기준선)이 든 조판 글자 수. 그림 위 OCR 투명 글자는 세지 않는다 |
+| `text` | 그림 속 글 OCR 결과(`figure_text`) |
+
+`figure_text`는 `outcome`(필수)과 OCR이 읽은 그림의 값을 가진다. `chars`는 OCR 자식 글의 공백 아닌 글자 수 합, `lines`는 남긴 OCR 줄 수, `mean_confidence`는 남긴 줄 신뢰도 평균, `text_area_ratio`는 남긴 줄 상자 넓이의 합을 보이는 그림 넓이로 나눈 값(0~1), `elements`는 그림 요소에 붙인 OCR 자식 요소 id다. `tables`·`headings`는 OCR 자식과 그 자손 가운데 표·제목 요소 수이고, 아래 `picture_layout`을 켠 변환에서만 0이 아닐 수 있다.
+
+| `outcome` | 뜻 |
+|---|---|
+| `read` | OCR이 글을 남겼다 |
+| `empty` | OCR을 돌렸지만 남긴 줄이 없다(읽은 줄이 없거나, 쪽 밖·잘린 곳·조판 글자와 겹치는 줄만 있었다) |
+| `small` | 보이는 상자가 72×24pt보다 작다 |
+| `covered` | 보이는 상자 안 조판 글자가 4개 이상이다(`glyphs_over` > 3) |
+| `furniture_skipped` | `ocr_furniture_pictures=False`로 변환했고 `furniture`가 참인 그림이라 OCR을 건너뛰었다. 이 사유는 크기·덮임 판정보다 먼저 본다 |
+| `no_model` | OCR 모델 폴더나 `image` extras가 없다 |
+| `undecodable` | 그림 바이트를 풀지 못했다 |
+| `disabled` | `ocr_images=False`로 변환했다 |
+
+72×24pt 하한과 「조판 글자 4개 이상」 기준은 작은 아이콘과 이미 글이 조판된 그림을 건너뛰려고 정한 어림값이다. 재현율을 측정하지 않았으므로 바뀔 수 있다. 같은 요소는 OCR을 한 번만 돌린다. 처음 그린 쪽에서 건너뛴 그림을 뒤 쪽에서 읽으면 `outcome`은 읽은 결과이고, 끝까지 읽지 않으면 처음 그린 쪽의 사유다. `shown_box`와 `glyphs_over`는 언제나 처음 그린 쪽의 값이다.
+
+### 그림 OCR 선택지
+
+`EngineOptions`(`docengine.engines`)의 두 선택지가 hwp5 그림 OCR을 바꾼다. 둘 다 기본값이면 출력은 선택지가 없던 때와 같다.
+
+- `ocr_furniture_pictures`(기본 참): 거짓이면 머리말·꼬리말 트리에 있는 그림을 OCR하지 않는다. 쪽마다 그림의 요소 id를 정할 때 그 그림을 담은 문단까지 문서 트리를 이미 만들므로, OCR 전에 `furniture`와 같은 기준으로 판정한다. 바탕쪽 그림은 원본 위치를 잇지 못해 `element`가 `decoration`이고 그림 목록과 OCR 대상에 들지 않는다.
+- `picture_layout`(기본 거짓): 참이면 그림 OCR 줄을 이미지 엔진과 같은 규칙으로 제목·문단·표로 나눈다. 거짓이면 줄을 문단으로만 묶는다. 조판 글자·쪽 밖·잘린 곳과 겹치는 줄은 쪽 좌표에서 먼저 거르고, 남은 줄의 잉크와 괘선은 그림 화소에서 잰 뒤, 글자 조각과 모든 요소 상자를 쪽 좌표로 옮긴다.
+
+그림 OCR 자식 요소의 id는 `{그림 요소 id}/ocr{쪽}.{블록}`이고, `picture_layout`이 만든 표의 칸과 칸 문단은 그 아래 `/r{행}c{열}`·`/p{문단}`을 붙인다(예: `s0.p1.c0/ocr3.2/r0c1/p0`). 글자 조각 id는 소유 요소 id 뒤에 `.g{번호}`를 붙인다. 그림 OCR이 만든 요소는 표와 칸을 포함해 모두 `method`가 `ocr`이다.
+
 ## 나눠 저장하기 (4.6절, REQ-MOD-082)
 
 문서 모델과 쪽 모델은 파일 두 개로 나눠 저장하고 따로 읽을 수 있다.
 
 | 파일 | 스키마 | 담는 키 |
 |---|---|---|
-| 문서 모델 파일 | `$defs/document_part` | `schema_version`, `result_version`, `metadata`, `document`, `warnings`, `engine_log`, `id_stability` |
+| 문서 모델 파일 | `$defs/document_part` | `schema_version`, `result_version`, `metadata`, `document`, `warnings`, `engine_log`, `id_stability`, `fonts`·`figures`(있을 때) |
 | 쪽 모델 파일 | `$defs/page_part` | `schema_version`, `result_version`, `pages`·`grids`(하나 이상), `breakage` |
 
 두 파일 모두 판 정보를 가지므로 한쪽만 있어도 판을 알 수 있다. `docengine.model.merge`는 두 파일의 `schema_version`과 `result_version`이 같을 때만 합치고, 다르면 `ValueError`를 낸다. 나눠 저장한 두 파일을 합친 결과는 원래 정본과 같다. 깨짐 신호는 쪽 단위 값이라 쪽 모델 파일에 둔다. 관련 함수는 `split`, `merge`, `split_json`, `merge_json`, `save_split`, `load_split`이다.

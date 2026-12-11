@@ -191,7 +191,7 @@ def test_req_srv_026_retention_is_off_by_default_and_memory_only_when_on() -> No
 def test_req_srv_027_health_reports_versions_formats_and_backends() -> None:
     health = client().get("/v1/health").json()
     assert "hwp5" in health["formats"]
-    assert health["schema_version"] == "1.0" and health["engine_version"]
+    assert health["schema_version"] == "1.1" and health["engine_version"]
     assert set(health) >= {"engines", "layout_backend", "vlm"}
 
 

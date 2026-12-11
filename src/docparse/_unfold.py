@@ -5,7 +5,7 @@ import dataclasses
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
-from docengine.model import Border, CellInfo, Kind
+from docengine.model import Border, CellInfo, Kind, Method
 from docengine.model import Element as CanonicalElement
 from docparse.document import Element, ElementKind, Table
 
@@ -101,19 +101,20 @@ def row_blocks(cells: Sequence[CellInfo], rows: int, cols: int) -> list[RowBlock
     return blocks
 
 
-def _hidden_free(element: CanonicalElement) -> Iterator[CanonicalElement]:
+def _shown_parts(element: CanonicalElement, skip_ocr: bool) -> Iterator[CanonicalElement]:
+    """숨긴 요소는 그 아래까지 건너뛰고, skip_ocr면 그림 OCR 요소(method=ocr)도 그 아래까지 건너뛴다."""
     for child in element.children:
-        if not child.hidden:
+        if not child.hidden and not (skip_ocr and child.method is Method.OCR):
             yield child
-            yield from _hidden_free(child)
+            yield from _shown_parts(child, skip_ocr)
 
 
-def is_text_box_table(table: CanonicalElement) -> bool:
-    """그림·표 없이 글만 담은 1×1 표. 칸 안에 놓이면 기본 출력은 그 글을 바깥 칸 글로 본다(docparse 0.4.0 규칙)."""
+def is_text_box_table(table: CanonicalElement, *, skip_ocr: bool = False) -> bool:
+    """그림·표 없이 글만 담은 1×1 표(docparse 0.4.0 규칙). skip_ocr면 그림 OCR 요소를 세지 않는다(mapping.md 「칸 안 그림 OCR」)."""
     info = table.table
     if info is None or (info.rows, info.cols) != (1, 1):
         return False
-    return not any(part.kind in (Kind.TABLE, Kind.PICTURE) for part in _hidden_free(table))
+    return not any(part.kind in (Kind.TABLE, Kind.PICTURE) for part in _shown_parts(table, skip_ocr))
 
 
 def _has_filled_header_row(table: Table) -> bool:

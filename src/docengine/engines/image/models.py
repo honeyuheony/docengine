@@ -1,4 +1,4 @@
-"""OCR 모델 파일 목록. 엔진과 내려받기 도구(tools/fetch_ocr_models.py)가 같이 쓴다."""
+"""OCR 모델 파일 목록. 엔진과 받기 명령(docengine fetch-ocr-models, fetch_models.py)이 같이 쓴다."""
 
 from dataclasses import dataclass
 
@@ -23,3 +23,6 @@ RECOGNITION_MODEL = OcrModelFile(
     f"{_BASE_URL}/rec/korean_PP-OCRv5_rec_mobile.onnx",
     "cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b",
 )
+
+#: 받기 명령과 오프라인 묶음이 이 순서로 받는다
+OCR_MODELS = (DETECTION_MODEL, RECOGNITION_MODEL)

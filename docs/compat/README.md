@@ -26,7 +26,7 @@ uv sync --all-extras
 uv run python tools/check_compat.py names
 ```
 
-- `uv sync`는 rea-hwp를 공개 저장소의 git 커밋 `cb266bb`에서 설치한다.
+- `uv sync`는 rea-hwp를 공개 저장소의 git 커밋 `b81523f`(rea-hwp 0.2.22)에서 설치한다.
 - docengine은 Python 3.12 이상이 필요하다. 판을 정하려면 `uv sync --all-extras --python 3.12`처럼 `--python`을 준다. 그러면 uv가 그 판으로 `.venv`를 다시 만들고, 그 뒤의 `uv run`은 같은 `.venv`를 쓴다.
 - 마지막 명령은 `통과 31, 결함 0`과 종료 코드 0을 내야 한다. 호환 계층이 부록 B의 이름을 모두 제공한다는 뜻이다.
 
@@ -88,8 +88,8 @@ uv build --wheel --out-dir dist
 
 # agent-w의 backend 가상환경을 하나 복제하거나 새로 만든 뒤(원래 환경은 그대로 둔다)
 pip uninstall -y docparse
-pip install "dist/docengine-0.0.1-py3-none-any.whl[hwp]" \
-  "rea-hwp @ git+https://github.com/honeyuheony/rea-hwp@cb266bb02cbbcee75c334e4b0346b2f87e9e1cb5"
+pip install "dist/docengine-0.0.2-py3-none-any.whl[hwp]" \
+  "rea-hwp @ git+https://github.com/honeyuheony/rea-hwp@b81523fd2d6c51f16b6bff6b0c813316a518eb07"
 python -c "import docparse, docengine; print(docparse.__file__)"   # 경로가 site-packages/docparse 아래여야 한다
 pip show docparse || true   # 「not found」가 나와야 한다(docparse 배포물이 남아 있지 않다는 뜻)
 python -c "import docparse, importlib.metadata as m; print(m.version('docparse'), docparse.engine_version())"   # 0.4.0과 docengine 판(docparse 판은 import 때 호환 계층이 등록한다)

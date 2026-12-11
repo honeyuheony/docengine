@@ -24,6 +24,14 @@ text = api.to_json(canonical)
 assert api.needs_reprocess(canonical) is False
 ```
 
+`options`는 `docengine.engines.EngineOptions`다. 그림 OCR을 다루는 선택지는 다음 셋이고, 명령줄과 서버는 기본값으로만 변환한다.
+
+| 선택지 | 기본값 | 뜻 |
+|---|---|---|
+| `ocr_images` | 참 | hwp5·PDF 그림 속 글을 OCR로 읽어 그림 요소의 자식 글로 둔다 |
+| `picture_layout` | 거짓 | hwp5 그림 OCR 줄을 제목·문단·표로 나눈다(`docs/spec/canonical.md` 「그림 OCR 선택지」) |
+| `ocr_furniture_pictures` | 참 | 거짓이면 hwp5 머리말·꼬리말 그림을 OCR하지 않고 그림 목록에 `furniture_skipped`로 남긴다 |
+
 ## 쪽 보기와 연결 조회
 
 ```python
@@ -56,4 +64,5 @@ assert "head.json" in files and "complete.json" in files
 
 ## 명령줄
 
+- `docengine fetch-ocr-models <폴더>`: 이미지와 hwp 그림 속 글을 읽는 OCR 모델 두 파일(PP-OCRv5 ONNX)을 `src/docengine/engines/image/models.py`에 고정한 URL에서 받아 고정한 SHA-256과 대조한다. 폴더가 없으면 만들고, 해시가 이미 맞는 파일은 다시 받지 않는다. 받은 파일의 해시가 다르거나, 받는 중 연결이 끊기거나, 폴더를 만들거나 파일을 쓰지 못하면 받다 만 파일을 남기지 않고 종료 코드 1로 끝난다. 표준 오류에는 무엇이 일어났는지와 다시 할 일을 적고, 네트워크 문제(연결·프록시 확인)와 파일 문제(폴더 권한·남은 공간·자리를 막은 같은 이름 확인)를 나눠 안내한다. 엔진은 실행 중에 모델을 받지 않으므로, 이 폴더를 환경 변수 `DOCENGINE_OCR_MODEL_DIR`로 주어야 OCR이 켜진다. OCR을 돌리려면 `image` extras도 설치되어 있어야 하지만, 이 명령 자체는 표준 라이브러리만 쓰므로 extras 없이 설치한 휠에서도 돈다. 저장소의 `tools/fetch_ocr_models.py`는 같은 명령을 부른다.
 - `docengine perf --out <폴더>`: 평가 묶음(`--corpus`, 기본 `h1`)에서 고른 표본으로 성능·서버 지표 TH-51~58을 측정해 `perf.json`을 쓴다. 표본 수(`--samples`), 반복 수(`--repeats`), TH-55 부하 시간(`--load-seconds`, 기본 1800초)과 동시 작업 수(`--concurrency`)를 옵션으로 받고, 문서 폴더는 `REA_HWP_CORPUS`로 준다. `--only TH-57,TH-55`처럼 고른 지표만 측정할 수 있고, 고르지 않은 지표와 실패한 단계의 지표는 unmeasured와 사유로 남는다. 실패한 단계가 있으면 그 단계의 서버 기록을 `--out` 폴더의 `server-logs/` 아래에 남기고 종료 코드 1로 끝난다.

@@ -200,6 +200,7 @@ def split(canonical: Canonical) -> tuple[DocumentPart, PagePart]:
         engine_log=canonical.engine_log,
         id_stability=canonical.id_stability,
         fonts=canonical.fonts,
+        figures=canonical.figures,
     )
     page_part = PagePart(
         schema_version=canonical.schema_version,
@@ -230,6 +231,7 @@ def merge(document_part: DocumentPart, page_part: PagePart) -> Canonical:
         engine_log=document_part.engine_log,
         id_stability=document_part.id_stability,
         fonts=document_part.fonts,
+        figures=document_part.figures,
         breakage=page_part.breakage,
         pages=page_part.pages,
         grids=page_part.grids,

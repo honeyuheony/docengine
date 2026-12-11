@@ -48,9 +48,14 @@ _SPACE = " "
 def _model_path(folder: Path, model: OcrModelFile) -> Path:
     path = folder / model.name
     if not path.is_file():
-        raise ParseError(ErrorCode.MISSING_COMPONENT, f"OCR 모델 {path}이 없다. tools/fetch_ocr_models.py로 받는다")
+        raise ParseError(
+            ErrorCode.MISSING_COMPONENT, f"OCR 모델 {path}이 없다. docengine fetch-ocr-models {folder}로 받는다"
+        )
     if hashlib.sha256(path.read_bytes()).hexdigest() != model.sha256:
-        raise ParseError(ErrorCode.MISSING_COMPONENT, f"OCR 모델 {path}의 SHA-256이 고정한 값과 다르다. 다시 받는다")
+        raise ParseError(
+            ErrorCode.MISSING_COMPONENT,
+            f"OCR 모델 {path}의 SHA-256이 고정한 값과 다르다. docengine fetch-ocr-models {folder}로 다시 받는다",
+        )
     return path
 
 

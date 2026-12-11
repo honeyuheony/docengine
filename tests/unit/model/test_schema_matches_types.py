@@ -14,6 +14,8 @@ DEF_TYPES: dict[str, type[Any]] = {
     "metadata": model.Metadata,
     "anchor": model.Anchor,
     "font_usage": model.FontUsage,
+    "figure": model.Figure,
+    "figure_text": model.FigureText,
     "grid_anchor": model.GridAnchor,
     "flow_anchor": model.FlowAnchor,
     "text_run": model.TextRun,
