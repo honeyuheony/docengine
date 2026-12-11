@@ -66,3 +66,24 @@ assert "head.json" in files and "complete.json" in files
 
 - `docengine fetch-ocr-models <폴더>`: 이미지와 hwp 그림 속 글을 읽는 OCR 모델 두 파일(PP-OCRv5 ONNX)을 `src/docengine/engines/image/models.py`에 고정한 URL에서 받아 고정한 SHA-256과 대조한다. 폴더가 없으면 만들고, 해시가 이미 맞는 파일은 다시 받지 않는다. 받은 파일의 해시가 다르거나, 받는 중 연결이 끊기거나, 폴더를 만들거나 파일을 쓰지 못하면 받다 만 파일을 남기지 않고 종료 코드 1로 끝난다. 표준 오류에는 무엇이 일어났는지와 다시 할 일을 적고, 네트워크 문제(연결·프록시 확인)와 파일 문제(폴더 권한·남은 공간·자리를 막은 같은 이름 확인)를 나눠 안내한다. 엔진은 실행 중에 모델을 받지 않으므로, 이 폴더를 환경 변수 `DOCENGINE_OCR_MODEL_DIR`로 주어야 OCR이 켜진다. OCR을 돌리려면 `image` extras도 설치되어 있어야 하지만, 이 명령 자체는 표준 라이브러리만 쓰므로 extras 없이 설치한 휠에서도 돈다. 저장소의 `tools/fetch_ocr_models.py`는 같은 명령을 부른다.
 - `docengine perf --out <폴더>`: 평가 묶음(`--corpus`, 기본 `h1`)에서 고른 표본으로 성능·서버 지표 TH-51~58을 측정해 `perf.json`을 쓴다. 표본 수(`--samples`), 반복 수(`--repeats`), TH-55 부하 시간(`--load-seconds`, 기본 1800초)과 동시 작업 수(`--concurrency`)를 옵션으로 받고, 문서 폴더는 `REA_HWP_CORPUS`로 준다. `--only TH-57,TH-55`처럼 고른 지표만 측정할 수 있고, 고르지 않은 지표와 실패한 단계의 지표는 unmeasured와 사유로 남는다. 실패한 단계가 있으면 그 단계의 서버 기록을 `--out` 폴더의 `server-logs/` 아래에 남기고 종료 코드 1로 끝난다.
+
+## 변환 서버
+
+`docengine serve`는 저장하지 않는 HTTP 변환 서버를 띄운다. HTTP 규격은 [docs/spec/openapi.yaml](../spec/openapi.yaml)에 있다.
+
+```bash
+docengine serve --host 127.0.0.1 --port 8000 \
+  --max-active 2 --max-waiting 8 --timeout-seconds 300 --max-jobs-per-worker 100
+```
+
+| 옵션 | 환경 변수 | 기본값 | 뜻 |
+|---|---|---|---|
+| `--max-active` | `DOCENGINE_SERVER_MAX_ACTIVE` | `2` | 동시 변환 수이자 미리 띄우는 엔진 작업자 풀 크기 |
+| `--max-waiting` | `DOCENGINE_SERVER_MAX_WAITING` | `8` | 대기열 상한. 넘으면 `503 BUSY`와 `Retry-After`를 돌려준다 |
+| `--timeout-seconds` | `DOCENGINE_SERVER_TIMEOUT_SECONDS` | `300` | 요청 처리 시간 상한(초). 정상 종료 대기(`drain_seconds`)의 기본값이기도 하다 |
+| `--max-jobs-per-worker` | `DOCENGINE_SERVER_MAX_JOBS_PER_WORKER` | `100` | 작업자 하나가 이 건수를 처리하면 교체한다 |
+
+- 같은 설정을 옵션과 환경 변수에 모두 주면 명령줄 옵션이 우선한다. 0 이하이거나 숫자가 아닌 잘못된 값(`--max-waiting`은 음수)을 주면 시작 시 종료 코드 2로 끝난다.
+- **미리 띄운 작업자 풀**: 서버 안의 모든 엔진 실행과 공유·보관 출력 생성은 `max_active`개의 미리 띄운 작업자에서 돌아, 엔진·출력 프로세스 수가 `max_active`를 넘지 않는다(작업자가 띄우는 LibreOffice 컨테이너는 따로 센다). `DOCENGINE_OCR_MODEL_DIR`과 `image` extras가 있으면 작업자 시작 시 OCR 세션을 미리 적재한다. 작업자는 처리 건수 도달, `LIMIT_EXCEEDED`·시간 초과·클라이언트 끊김에 따른 강제 중단, 비정상 종료, 작업 뒤 RSS(`1024MiB`)·주소 공간 증가(`256MiB`) 초과 때 버리고 새 작업자로 교체한다. 작업자 시작이 연속 3회 실패하면 풀은 준비 안 됨 상태가 되며, 지수 간격으로 재시도하다 한 번 성공하면 복구한다.
+- **준비 상태(`GET /v1/ready`)와 생존 확인(`GET /v1/health`)**: `/v1/health`는 프로세스 생존과 설치된 형식·백엔드 정보를 돌려준다. `/v1/ready`는 서버 시작 때와 주기(기본 60초)마다 배경에서 설치된 형식별 극소 표본(LibreOffice 형식은 `docx` 하나)을 풀 작업자로 실제 변환해 저장한 마지막 결과를 돌려준다(요청마다 변환하지 않는다). 풀이 준비 안 됨이거나 필수 형식(`hwp5`·`pdf`) 점검이 실패했거나 종료 중이면 `503`, 아니면 `200`이다.
+- **정상 종료(`SIGTERM`)**: `SIGTERM`을 받으면 `/v1/ready`는 즉시 `503`이 되고 새 `/v1/convert`·`/v1/render` 요청은 `503`(`BUSY`, `Retry-After`)으로 거절한다. 이미 진행 중인 요청은 `drain_seconds`(기본 `timeout_seconds`) 안에서 끝까지 보낸 뒤 풀 작업자를 모두 종료해 자손 프로세스를 0으로 남긴다.
