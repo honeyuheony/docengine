@@ -293,6 +293,20 @@ def _header_styles(archive: zipfile.ZipFile, guard: LimitGuard) -> _HeaderStyles
     return _HeaderStyles(levels, char_shapes, style_names)
 
 
+def _check_xml_declared_size(archive: zipfile.ZipFile, guard: LimitGuard) -> None:
+    """엔진이 읽는 XML 부품(Contents/header.xml·Contents/section*.xml)의 선언 크기 합을 풀기 전에 검사한다."""
+    declared = sum(
+        info.file_size
+        for info in archive.infolist()
+        if info.filename == "Contents/header.xml" or _SECTION_FILE.fullmatch(info.filename)
+    )
+    if declared > guard.limits.max_expanded_bytes:
+        raise ParseError(
+            ErrorCode.LIMIT_EXCEEDED,
+            f"hwpx XML 부품 선언 크기 합({declared}바이트)이 상한 {guard.limits.max_expanded_bytes}바이트를 넘었다",
+        )
+
+
 def read_tree(data: bytes, guard: LimitGuard | None = None) -> HwpxTree:
     """guard가 없으면 hwpx 기본 상한으로 센다. 부품을 상한 없이 통째로 풀지 않기 위해서다."""
     guard = guard or LimitGuard(DEFAULT_LIMITS[FormatCode.HWPX])
@@ -301,6 +315,7 @@ def read_tree(data: bytes, guard: LimitGuard | None = None) -> HwpxTree:
     except zipfile.BadZipFile as error:
         raise ParseError(ErrorCode.CORRUPT, f"hwpx ZIP을 읽지 못했다: {error}") from error
     with archive:
+        _check_xml_declared_size(archive, guard)
         builder = _TreeBuilder(_header_styles(archive, guard))
         body = [
             HwpxNode(

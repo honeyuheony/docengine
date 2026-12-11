@@ -39,6 +39,7 @@ from docengine.engines.render.docx_tables import match_word_table_layout
 from docengine.engines.render.pages import with_rendered_pages
 from docengine.engines.render.pptx_text import match_powerpoint_text_position
 from docengine.engines.xlsx import XlsxEngine
+from docengine.engines.xlsx.korean_print import korean_print_copy
 from docengine.errors import ErrorCode, ParseError
 from docengine.model import (
     RESULT_VERSION,
@@ -727,4 +728,70 @@ def test_s1_hwpx_with_large_incompressible_bindata_passes_detect_and_parse() -> 
 
     assert detect(payload, "photo.hwpx") == Detection(FormatCode.HWPX)
     canonical = HwpxEngine().parse(payload, EngineOptions(), _ctx(FormatCode.HWPX))
-    assert any(elem.text == "ok" for elem in canonical.document.body)
+    assert any(child.text == "ok" for section in canonical.document.body for child in section.children)
+
+
+def test_s1_hwpx_xml_declared_size_precheck_rejects_before_decompression() -> None:
+    # XML 부품 선언 합(Contents/header.xml + Contents/section*.xml)이 max_expanded_bytes를 넘으면 풀기 전에 막는다.
+    # BinData용 ZIP 전체 상한(max_zip_expanded_bytes) 안이더라도 XML 선검사가 먼저 LIMIT_EXCEEDED를 올린다.
+    big_xml = (
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<hs:sec xmlns:hs="'
+        + _HS_NS
+        + b'" xmlns:hp="'
+        + _HP_NS
+        + b'"><hp:p><hp:run><hp:t>'
+        + b"a" * 30_000
+        + b"</hp:t></hp:run></hp:p></hs:sec>"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        for name, content in _hwpx_scaffold(big_xml):
+            archive.writestr(name, content, compress_type=zipfile.ZIP_STORED)
+    payload = buf.getvalue()
+
+    limits = Limits(
+        max_expanded_bytes=20_000,
+        max_records=100_000,
+        max_pages=100,
+        max_seconds=30.0,
+        max_zip_expanded_bytes=1 << 20,
+    )
+    ctx = _ctx(FormatCode.HWPX, limits)
+    with pytest.raises(ParseError) as err:
+        HwpxEngine().parse(payload, EngineOptions(limits=limits), ctx)
+    assert err.value.code is ErrorCode.LIMIT_EXCEEDED
+    assert ctx.guard.expanded_bytes == 0
+
+
+def test_s1_hwpx_rejects_bindata_exceeding_max_zip_expanded_bytes() -> None:
+    # 1GiB를 실제로 만들지 않고 max_zip_expanded_bytes를 낮춰 같은 경로(BinData 전체 합 초과)를 검증한다.
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        for name, content in _hwpx_scaffold(_MINIMAL_HWPX_XML):
+            archive.writestr(name, content, compress_type=zipfile.ZIP_DEFLATED)
+        archive.writestr("BinData/photo.jpg", os.urandom(256_000), compress_type=zipfile.ZIP_STORED)
+    payload = buf.getvalue()
+
+    limits = Limits(
+        max_expanded_bytes=100_000,
+        max_records=100_000,
+        max_pages=100,
+        max_seconds=30.0,
+        max_zip_expanded_bytes=200_000,
+    )
+    with pytest.raises(ParseError) as err:
+        HwpxEngine().parse(payload, EngineOptions(limits=limits), _ctx(FormatCode.HWPX, limits))
+    assert err.value.code is ErrorCode.LIMIT_EXCEEDED
+
+
+def test_m8_xlsx_korean_print_does_not_double_count_sheet_bytes_on_caller_guard() -> None:
+    padded_sheet = _MINIMAL_XLSX_XML.replace(b"<v>1</v>", b"<v>1</v>" + b" " * 40_000)
+    payload = _zip_bytes(_xlsx_scaffold(padded_sheet))
+    limits = Limits(max_expanded_bytes=60_000, max_records=100_000, max_pages=100, max_seconds=30.0)
+    guard = LimitGuard(limits)
+    # XlsxEngine._read_sheets가 이미 시트(약 40KB)를 센 상황을 모사한다.
+    guard.add_expanded(42_000)
+    copied = korean_print_copy(payload, guard)
+    assert copied != payload
+    assert guard.expanded_bytes < limits.max_expanded_bytes

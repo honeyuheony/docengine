@@ -27,7 +27,8 @@ DEFAULT_MAX_ZIP_MEMBERS = 20_000
 #: 압축비 검사를 적용하는 최소 풀린 크기(1MiB). 작은 XML의 정상 반복 압축을 오탐하지 않기 위한 기준이다.
 ZIP_RATIO_MIN_BYTES = 1 << 20
 #: 측정함(2026-12-12, 1MiB 이상 멤버 기준): 핵심 134건 최댓값 37.615(poi__bug65649.docx, word/document.xml),
-#: 확장 공개 말뭉치 625건 최댓값 41.392(test_emf_docx.docx, word/media/image2.emf), 기존 hwpx 두 상한 채움 시험 입력 276.30,
+#: 확장 공개 말뭉치 625건 최댓값 41.392(test_emf_docx.docx, word/media/image2.emf),
+#: 기존 hwpx 두 상한 채움 시험 입력 276.23(50,326,750/182,192B, data/bench/harden16/hwpx_limit_fixture_ratio.json),
 #: 차단 대상 128MiB 단일 멤버 폭탄 약 1,027배. 실제 풀린 바이트는 read_zip_member가 따로 세므로 300배로 상한 안 증폭만 막는다.
 DEFAULT_MAX_ZIP_RATIO = 300.0
 #: 측정함(2026-12-12, 핵심 134건·확장 625건 동일): XML 최대 깊이는 57(govuk__Annex_Examples_-_Resolving_validation_errors_v1_2025-26.docx, word/webSettings.xml)이며
@@ -44,6 +45,7 @@ class Limits:
     max_zip_members: int = DEFAULT_MAX_ZIP_MEMBERS
     max_zip_ratio: float = DEFAULT_MAX_ZIP_RATIO
     max_xml_depth: int = DEFAULT_MAX_XML_DEPTH
+    max_zip_expanded_bytes: int | None = None
 
 
 _DEFAULT = Limits(
@@ -81,7 +83,10 @@ _ODS = replace(_DEFAULT, max_records=1_400_000)
 #: 실제 hwpx 617건의 풀린 XML 바이트(구역·머리말 XML의 합)는 중앙값 106,070, 최댓값 11,495,279라 바이트 상한은 최댓값의 약 4.4배다.
 #: 두 상한은 요소 id에 복사되는 긴 구역 번호·칸 주소와 표의 rowCnt·colCnt를 세지 않아, 상한 아래에서 메모리를 3GiB 가까이 쓰는
 #: 입력이 있다(측정함, 2026-11-13: 12KB 파일 호출자 2,909MiB). 그런 입력은 아래 변환 프로세스 메모리 상한이 LIMIT_EXCEEDED로 끝낸다.
-_HWPX = replace(_DEFAULT, max_expanded_bytes=48 << 20, max_records=4_900_000)
+#: max_zip_expanded_bytes(1GiB)는 읽지 않는 BinData 사진 등을 포함한 ZIP 전체 멤버 선언 크기 합 상한이다.
+#: 검증 안 됨: _DEFAULT와 같은 값. 측정함(2026-12-12, REA_HWP_CORPUS .hwpx 46건): 전체 멤버 선언 크기 합 최댓값 825,216바이트(noori.hwpx).
+#: XML 부품(Contents/header.xml·Contents/section*.xml) 선언 크기 합은 hwpx.document에서 max_expanded_bytes(48MiB)로 따로 선검사한다.
+_HWPX = replace(_DEFAULT, max_expanded_bytes=48 << 20, max_zip_expanded_bytes=1 << 30, max_records=4_900_000)
 
 _OWN_LIMITS = {
     FormatCode.CSV: _CSV, FormatCode.XLSX: _XLSX, FormatCode.HTML: _HTML, FormatCode.DOCX: _DOCX, FormatCode.PPTX: _PPTX,
@@ -248,11 +253,14 @@ def check_zip_archive(archive: zipfile.ZipFile, limits: Limits, data: bytes | No
         if info.filename in seen:
             raise ParseError(ErrorCode.CORRUPT, f"ZIP에 같은 이름의 멤버가 중복된다: {info.filename}")
         seen.add(info.filename)
+    zip_expanded_limit = (
+        limits.max_zip_expanded_bytes if limits.max_zip_expanded_bytes is not None else limits.max_expanded_bytes
+    )
     total_expanded = sum(info.file_size for info in infolist)
-    if total_expanded > limits.max_expanded_bytes:
+    if total_expanded > zip_expanded_limit:
         raise ParseError(
             ErrorCode.LIMIT_EXCEEDED,
-            f"ZIP 선언 풀린 크기 합({total_expanded}바이트)이 상한 {limits.max_expanded_bytes}바이트를 넘었다",
+            f"ZIP 선언 풀린 크기 합({total_expanded}바이트)이 상한 {zip_expanded_limit}바이트를 넘었다",
         )
     for info in infolist:
         if info.file_size < ZIP_RATIO_MIN_BYTES:

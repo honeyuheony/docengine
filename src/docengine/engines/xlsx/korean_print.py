@@ -4,6 +4,7 @@
 import io
 import re
 import zipfile
+from dataclasses import replace
 from xml.sax.saxutils import quoteattr
 
 from docengine.engines.limits import LimitGuard, open_zip_archive
@@ -71,23 +72,32 @@ class _ThemeFonts(IgnoreText):
 
 def korean_print_copy(data: bytes, guard: LimitGuard) -> bytes:
     """바꿀 것이 없으면 data를 그대로 돌려준다."""
+    guard.check_time()
     with open_zip_archive(data, guard.limits) as archive:
-        workbook = read_workbook(archive, guard)
+        # workbook·styles·시트는 XlsxEngine._read_sheets가 이미 guard에 센 부품이라,
+        # 남은 시간만 공유하는 별도 감시기로 상한을 지키되 guard의 풀린 바이트를 이중 계수하지 않는다.
+        reread_guard = LimitGuard(replace(guard.limits, max_seconds=max(guard.remaining_seconds(), 0.0)))
+        workbook = read_workbook(archive, reread_guard)
         hang: dict[str, str] = {}
         if workbook.theme_part is not None:
             theme = _ThemeFonts()
             parse_part(archive, workbook.theme_part, theme, guard)
             hang = {scheme: name for scheme, name in theme.hang.items() if name}
         changed: dict[str, bytes] = {}
+        already_read: dict[str, bytes] = {}
         rows_rewritten = False
-        styles = _utf8(archive, workbook.styles_part, guard) if hang and workbook.styles_part is not None else None
+        styles = (
+            _utf8(archive, workbook.styles_part, reread_guard, already_read)
+            if hang and workbook.styles_part is not None
+            else None
+        )
         if styles is not None and workbook.styles_part is not None:
             changed_styles = _FONT.sub(lambda font: _with_hang_font(font, hang), styles)
             if changed_styles != styles:
                 changed[workbook.styles_part] = changed_styles.encode("utf-8")
             rows_rewritten = _normal_font_has_korean_rows(styles, hang)
         for entry in workbook.sheets:
-            sheet = _utf8(archive, entry.part, guard)
+            sheet = _utf8(archive, entry.part, reread_guard, already_read)
             if sheet is None:
                 continue
             changed_sheet = _with_paper_size(sheet)
@@ -95,22 +105,24 @@ def korean_print_copy(data: bytes, guard: LimitGuard) -> bytes:
                 changed_sheet = _with_korean_row_heights(changed_sheet)
             if changed_sheet != sheet:
                 changed[entry.part] = changed_sheet.encode("utf-8")
-        app = _utf8(archive, _APP_PART, guard) if rows_rewritten else None
+        app = _utf8(archive, _APP_PART, guard, already_read) if rows_rewritten else None
         # LibreOffice 26.2는 Application이 Microsoft Excel인 문서의 행 높이를 화소(0.75pt) 단위로 반올림한다(측정함: 16.68pt → 16.5pt).
         renamed_app = _APPLICATION.sub(r"<\1Application>docengine</\1Application>", app) if app is not None else None
         if renamed_app is not None and renamed_app != app:
             changed[_APP_PART] = renamed_app.encode("utf-8")
         if not changed:
             return data
-        return _rewritten(archive, changed, guard)
+        return _rewritten(archive, changed, already_read, guard)
 
 
-def _utf8(archive: zipfile.ZipFile, part: str | None, guard: LimitGuard) -> str | None:
+def _utf8(archive: zipfile.ZipFile, part: str | None, guard: LimitGuard, cache: dict[str, bytes]) -> str | None:
     """UTF-8이 아닌 부품은 고치지 않는다(표본에 없다)."""
     if part is None or part not in archive.namelist():
         return None
+    raw = guard.read_zip_member(archive, part)
+    cache[part] = raw
     try:
-        return guard.read_zip_member(archive, part).decode("utf-8")
+        return raw.decode("utf-8")
     except UnicodeDecodeError:
         return None
 
@@ -203,11 +215,18 @@ def _float(text: str) -> float:
         return 0.0
 
 
-def _rewritten(archive: zipfile.ZipFile, changed: dict[str, bytes], guard: LimitGuard) -> bytes:
+def _rewritten(
+    archive: zipfile.ZipFile, changed: dict[str, bytes], already_read: dict[str, bytes], guard: LimitGuard
+) -> bytes:
     """바뀐 부품만 새 내용으로 쓰고 나머지는 원래 압축 방식으로 다시 담는다."""
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as copy:
         for info in archive.infolist():
-            content = changed[info.filename] if info.filename in changed else guard.read_zip_member(archive, info)
+            if info.filename in changed:
+                content = changed[info.filename]
+            elif info.filename in already_read:
+                content = already_read[info.filename]
+            else:
+                content = guard.read_zip_member(archive, info)
             copy.writestr(info, content)
     return buffer.getvalue()
