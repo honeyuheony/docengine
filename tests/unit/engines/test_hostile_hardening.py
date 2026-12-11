@@ -27,7 +27,7 @@ from docengine.engines.base import Engine, EngineContext, EngineOptions
 from docengine.engines.detect import Detection, detect
 from docengine.engines.docx import DocxEngine
 from docengine.engines.hwpx import HwpxEngine
-from docengine.engines.limits import DEFAULT_LIMITS, LimitGuard, Limits
+from docengine.engines.limits import DEFAULT_LIMITS, LimitGuard, Limits, check_zip_archive
 from docengine.engines.odf import OdfEngine
 from docengine.engines.pdf import PdfEngine
 from docengine.engines.pdf import convert as convert_pdf
@@ -336,6 +336,41 @@ def test_b02_render_paths_reject_duplicate_and_high_ratio_zips() -> None:
     with pytest.raises(ParseError) as err:
         match_powerpoint_text_position(pptx_ratio)
     assert err.value.code is ErrorCode.LIMIT_EXCEEDED
+
+
+def test_b01_b02_check_zip_archive_respects_custom_small_limits() -> None:
+    many_small = build_many_members_zip(_docx_scaffold(_MINIMAL_DOCX_XML), member_count=20)
+    low_members = Limits(
+        max_expanded_bytes=1 << 20, max_records=10_000, max_pages=100, max_seconds=30.0, max_zip_members=10
+    )
+    with zipfile.ZipFile(io.BytesIO(many_small)) as archive, pytest.raises(ParseError) as err:
+        check_zip_archive(archive, low_members, data=many_small)
+    assert err.value.code is ErrorCode.LIMIT_EXCEEDED
+
+    ratio_small = _zip_bytes([*_docx_scaffold(), ("word/document.xml", b"<a/>" + b" " * (1 << 20))])
+    low_ratio = Limits(
+        max_expanded_bytes=10 << 20, max_records=10_000, max_pages=100, max_seconds=30.0, max_zip_ratio=5.0
+    )
+    with zipfile.ZipFile(io.BytesIO(ratio_small)) as archive, pytest.raises(ParseError) as err:
+        check_zip_archive(archive, low_ratio, data=ratio_small)
+    assert err.value.code is ErrorCode.LIMIT_EXCEEDED
+
+
+def test_b02_render_paths_count_actual_expanded_bytes_through_limit_guard() -> None:
+    docx_data = _zip_bytes(_docx_scaffold(_MINIMAL_DOCX_XML))
+    limits = Limits(max_expanded_bytes=10_000, max_records=100_000, max_pages=100, max_seconds=30.0)
+    docx_guard = LimitGuard(limits)
+    docx_guard.add_expanded(9_950)
+    with pytest.raises(ParseError) as docx_err:
+        match_word_table_layout(docx_data, guard=docx_guard)
+    assert docx_err.value.code is ErrorCode.LIMIT_EXCEEDED
+
+    pptx_data = _zip_bytes(_pptx_scaffold(_MINIMAL_PPTX_XML))
+    pptx_guard = LimitGuard(limits)
+    pptx_guard.add_expanded(9_950)
+    with pytest.raises(ParseError) as pptx_err:
+        match_powerpoint_text_position(pptx_data, guard=pptx_guard)
+    assert pptx_err.value.code is ErrorCode.LIMIT_EXCEEDED
 
 
 # --- B-03: 잘린 ZIP의 내장 ZIP 오판 ---

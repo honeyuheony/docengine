@@ -2,6 +2,7 @@
 
 import io
 import os
+import struct
 import time
 import zipfile
 from collections.abc import Callable, Mapping
@@ -13,6 +14,25 @@ from docengine.model import FormatCode
 from docengine.model.grid import GridBudget
 
 _ZIP_CHUNK = 1 << 16
+_EOCD_SIG = b"PK\x05\x06"
+_EOCD64_SIG = b"PK\x06\x06"
+_EOCD64_LOCATOR_SIG = b"PK\x06\x07"
+_EOCD_MIN_LEN = 22
+_EOCD64_LOCATOR_LEN = 20
+_EOCD64_MIN_LEN = 56
+
+#: 측정함(2026-12-12, o-office.csv ZIP 88건·REA_HWP_CORPUS .hwpx 46건 합계 134건, 확장 공개 말뭉치 625건 동일):
+#: 멤버 수 최댓값은 1,714(lo-core__fdo76316.docx)이며 상한은 그 약 11.7배다.
+DEFAULT_MAX_ZIP_MEMBERS = 20_000
+#: 압축비 검사를 적용하는 최소 풀린 크기(1MiB). 작은 XML의 정상 반복 압축을 오탐하지 않기 위한 기준이다.
+ZIP_RATIO_MIN_BYTES = 1 << 20
+#: 측정함(2026-12-12, 1MiB 이상 멤버 기준): 핵심 134건 최댓값 37.615(poi__bug65649.docx, word/document.xml),
+#: 확장 공개 말뭉치 625건 최댓값 41.392(test_emf_docx.docx, word/media/image2.emf), 기존 hwpx 두 상한 채움 시험 입력 276.30,
+#: 차단 대상 128MiB 단일 멤버 폭탄 약 1,027배. 실제 풀린 바이트는 read_zip_member가 따로 세므로 300배로 상한 안 증폭만 막는다.
+DEFAULT_MAX_ZIP_RATIO = 300.0
+#: 측정함(2026-12-12, 핵심 134건·확장 625건 동일): XML 최대 깊이는 57(govuk__Annex_Examples_-_Resolving_validation_errors_v1_2025-26.docx, word/webSettings.xml)이며
+#: 상한은 그 약 10.5배다. 기존 hwpx 깊이 40 중첩 표 시험(XML 깊이 244)을 수용하고 파이썬 재귀 한도보다 낮다.
+DEFAULT_MAX_XML_DEPTH = 600
 
 
 @dataclass(frozen=True)
@@ -21,6 +41,9 @@ class Limits:
     max_records: int
     max_pages: int
     max_seconds: float
+    max_zip_members: int = DEFAULT_MAX_ZIP_MEMBERS
+    max_zip_ratio: float = DEFAULT_MAX_ZIP_RATIO
+    max_xml_depth: int = DEFAULT_MAX_XML_DEPTH
 
 
 _DEFAULT = Limits(
@@ -175,10 +198,85 @@ class LimitGuard:
         return b"".join(chunks)
 
 
+def check_zip_bounds(data: bytes, archive: zipfile.ZipFile) -> None:
+    """첫 로컬 헤더가 0바이트이고 중앙 디렉터리와 끝 디렉터리(주석 포함)가 파일 끝과 맞는지 검사한다."""
+    comment_len = len(archive.comment)
+    eocd_pos = len(data) - _EOCD_MIN_LEN - comment_len
+    if eocd_pos < 0 or data[eocd_pos : eocd_pos + 4] != _EOCD_SIG:
+        raise ParseError(ErrorCode.CORRUPT, "ZIP 끝 디렉터리(EOCD)가 파일 끝과 맞지 않는다")
+    declared_comment_len = struct.unpack_from("<H", data, eocd_pos + 20)[0]
+    if declared_comment_len != comment_len:
+        raise ParseError(ErrorCode.CORRUPT, "ZIP 끝 디렉터리 주석 길이가 파일 끝과 맞지 않는다")
+    locator_pos = eocd_pos - _EOCD64_LOCATOR_LEN
+    if locator_pos >= 0 and data[locator_pos : locator_pos + 4] == _EOCD64_LOCATOR_SIG:
+        eocd64_offset = struct.unpack_from("<Q", data, locator_pos + 8)[0]
+        if eocd64_offset + _EOCD64_MIN_LEN > locator_pos or data[eocd64_offset : eocd64_offset + 4] != _EOCD64_SIG:
+            raise ParseError(ErrorCode.CORRUPT, "ZIP64 끝 디렉터리 위치가 어긋났다")
+        eocd64_size = struct.unpack_from("<Q", data, eocd64_offset + 4)[0]
+        if eocd64_offset + 12 + eocd64_size != locator_pos:
+            raise ParseError(ErrorCode.CORRUPT, "ZIP64 끝 디렉터리 크기가 어긋났다")
+        cd_size, cd_offset = struct.unpack_from("<QQ", data, eocd64_offset + 40)
+        cd_end_expected = eocd64_offset
+    else:
+        cd_size, cd_offset = struct.unpack_from("<II", data, eocd_pos + 12)
+        cd_end_expected = eocd_pos
+    if cd_offset + cd_size != cd_end_expected:
+        raise ParseError(ErrorCode.CORRUPT, "ZIP 중앙 디렉터리 끝이 끝 디렉터리 위치와 맞지 않는다")
+    infolist = archive.infolist()
+    first_offset = min((info.header_offset for info in infolist), default=cd_offset)
+    if first_offset != 0:
+        raise ParseError(ErrorCode.CORRUPT, f"ZIP 첫 로컬 헤더 위치({first_offset})가 파일 시작(0)이 아니다")
+
+
+def check_zip_archive(archive: zipfile.ZipFile, limits: Limits, data: bytes | None = None) -> None:
+    """멤버를 풀기 전에 경계 정합·멤버 수·중복 이름·선언 풀린 크기 합·압축비를 차례로 검사한다."""
+    if data is not None:
+        check_zip_bounds(data, archive)
+    infolist = archive.infolist()
+    if len(infolist) > limits.max_zip_members:
+        raise ParseError(
+            ErrorCode.LIMIT_EXCEEDED,
+            f"ZIP 멤버 수({len(infolist)}개)가 상한 {limits.max_zip_members}개를 넘었다",
+        )
+    seen: set[str] = set()
+    for info in infolist:
+        if info.filename in seen:
+            raise ParseError(ErrorCode.CORRUPT, f"ZIP에 같은 이름의 멤버가 중복된다: {info.filename}")
+        seen.add(info.filename)
+    total_expanded = sum(info.file_size for info in infolist)
+    if total_expanded > limits.max_expanded_bytes:
+        raise ParseError(
+            ErrorCode.LIMIT_EXCEEDED,
+            f"ZIP 선언 풀린 크기 합({total_expanded}바이트)이 상한 {limits.max_expanded_bytes}바이트를 넘었다",
+        )
+    for info in infolist:
+        if info.file_size < ZIP_RATIO_MIN_BYTES:
+            continue
+        if info.compress_size <= 0:
+            raise ParseError(
+                ErrorCode.LIMIT_EXCEEDED,
+                f"ZIP 항목 {info.filename}의 풀린 크기 대비 압축비가 상한 {limits.max_zip_ratio:g}배를 넘었다",
+            )
+        ratio = info.file_size / info.compress_size
+        if ratio > limits.max_zip_ratio:
+            raise ParseError(
+                ErrorCode.LIMIT_EXCEEDED,
+                f"ZIP 항목 {info.filename}의 풀린 크기 대비 압축비({ratio:.1f}배)가 상한 {limits.max_zip_ratio:g}배를 넘었다",
+            )
+
+
 def open_zip_archive(data: bytes, limits: Limits | None = None) -> zipfile.ZipFile:
-    """ZIP 바이트를 여는 공통 진입점."""
-    _ = limits
-    return zipfile.ZipFile(io.BytesIO(data))
+    """ZIP 바이트를 열고 경계 정합과 사전 상한을 검사한다."""
+    archive = zipfile.ZipFile(io.BytesIO(data))
+    try:
+        if limits is not None:
+            check_zip_archive(archive, limits, data=data)
+        else:
+            check_zip_bounds(data, archive)
+    except BaseException:
+        archive.close()
+        raise
+    return archive
 
 
 def limit_exceeded_by_time(limits: Limits) -> ParseError:

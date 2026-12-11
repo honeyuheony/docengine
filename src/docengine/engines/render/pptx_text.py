@@ -19,7 +19,7 @@ from docengine.engines.ooxml import (
     resolve_target,
 )
 from docengine.engines.xml_tree import Node, as_int, read_tree
-from docengine.errors import ParseError
+from docengine.errors import ErrorCode, ParseError
 from docengine.model import FormatCode
 
 _POINT_EMU = 12700
@@ -111,15 +111,29 @@ def match_powerpoint_text_position(data: bytes, guard: LimitGuard | None = None)
     """고칠 글 상자가 없으면 data를 그대로 돌려준다."""
     active_guard = guard or LimitGuard(DEFAULT_LIMITS[FormatCode.PPTX])
     try:
-        with open_zip_archive(data, active_guard.limits) as archive:
+        archive = open_zip_archive(data, active_guard.limits)
+    except ZIP_READ_ERRORS:
+        # ZIP을 열지 못하는 패키지는 원본 그대로 넘긴다. 문서 모델은 이미 원본으로 읽었고, LibreOffice가 받던 입력과 같다.
+        return data
+    try:
+        with archive:
             changed = _Package(archive, active_guard).rewritten_parts()
             if not changed:
                 return data
             output = io.BytesIO()
             with zipfile.ZipFile(output, "w") as rewritten:
                 for info in archive.infolist():
-                    rewritten.writestr(info, changed.get(info.filename) or archive.read(info))
-    except (*ZIP_READ_ERRORS, expat.ExpatError, ParseError, _Unrewritable):
+                    content = (
+                        changed[info.filename]
+                        if info.filename in changed
+                        else active_guard.read_zip_member(archive, info)
+                    )
+                    rewritten.writestr(info, content)
+    except ParseError as error:
+        if error.code is ErrorCode.LIMIT_EXCEEDED:
+            raise
+        return data
+    except (*ZIP_READ_ERRORS, expat.ExpatError, _Unrewritable):
         # 고치지 못하는 패키지는 원본 그대로 넘긴다. 문서 모델은 이미 원본으로 읽었고, LibreOffice가 받던 입력과 같다.
         return data
     return output.getvalue()
@@ -279,7 +293,7 @@ class _Package:
             for part in [slide, *self.related(slide, "diagramDrawing")]:
                 if part in changed:
                     continue
-                raw = self.archive.read(part)
+                raw = self.guard.read_zip_member(self.archive, part)
                 rewritten_part = self._rewrite(part, raw, layout[0] if part == slide else None, layout[1])
                 if rewritten_part != raw:
                     changed[part] = rewritten_part

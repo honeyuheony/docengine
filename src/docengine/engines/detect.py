@@ -15,7 +15,7 @@ from pathlib import PurePath
 from types import MappingProxyType
 
 from docengine.engines.csv_records import CsvRecord, iter_csv_records
-from docengine.engines.limits import open_zip_archive
+from docengine.engines.limits import check_zip_archive, limits_for, open_zip_archive
 from docengine.errors import ErrorCode, ParseError
 from docengine.model import FormatCode
 
@@ -211,18 +211,21 @@ def _quotes_are_clean(records: list[CsvRecord]) -> bool:
 
 def _detect_zip(data: bytes) -> Detection:
     try:
-        with open_zip_archive(data) as archive:
+        with open_zip_archive(data, limits_for(None)) as archive:
             names = set(archive.namelist())
             if "mimetype" in names:
                 fmt = _ZIP_MIMETYPES.get(_read_member(archive, "mimetype").strip())
                 if fmt is not None:
+                    check_zip_archive(archive, limits_for(fmt))
                     manifest = "META-INF/manifest.xml"
                     encrypted = manifest in names and b"encryption-data" in _read_member(archive, manifest)
                     return Detection(fmt, encrypted=encrypted)
             if "[Content_Types].xml" in names:
                 match = _OOXML_MAIN.search(_read_member(archive, "[Content_Types].xml"))
                 if match is not None:
-                    return Detection(_OOXML_BY_KIND[match.group(1)])
+                    fmt = _OOXML_BY_KIND[match.group(1)]
+                    check_zip_archive(archive, limits_for(fmt))
+                    return Detection(fmt)
     except _ZIP_ERRORS as error:
         raise ParseError(ErrorCode.CORRUPT, f"ZIP 서명은 맞지만 구조를 읽을 수 없다: {error}") from error
     raise ParseError(ErrorCode.UNSUPPORTED_FORMAT, "ZIP 안에 hwpx·OOXML·ODF 주 문서 표시가 없다")
