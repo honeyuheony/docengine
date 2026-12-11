@@ -31,8 +31,8 @@ ZIP_RATIO_MIN_BYTES = 1 << 20
 #: 차단 대상 128MiB 단일 멤버 폭탄 약 1,027배. 실제 풀린 바이트는 read_zip_member가 따로 세므로 300배로 상한 안 증폭만 막는다.
 DEFAULT_MAX_ZIP_RATIO = 300.0
 #: 측정함(2026-12-12, 핵심 134건·확장 625건 동일): XML 최대 깊이는 57(govuk__Annex_Examples_-_Resolving_validation_errors_v1_2025-26.docx, word/webSettings.xml)이며
-#: 상한은 그 약 10.5배다. 기존 hwpx 깊이 40 중첩 표 시험(XML 깊이 244)을 수용하고 파이썬 재귀 한도보다 낮다.
-DEFAULT_MAX_XML_DEPTH = 600
+#: 상한은 그 약 6.7배(384)다. 기존 hwpx 깊이 40 중첩 표 시험(XML 깊이 244)을 수용하면서 기존 odf·pptx 깊이 400 중첩 상한 시험과 파이썬 재귀 한도(1,000) 아래에서 막는다.
+DEFAULT_MAX_XML_DEPTH = 384
 
 
 @dataclass(frozen=True)
