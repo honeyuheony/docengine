@@ -11,6 +11,7 @@ from xml.parsers import expat
 
 from docengine.engines.limits import DEFAULT_LIMITS, LimitGuard, open_zip_archive
 from docengine.engines.ooxml import ZIP_READ_ERRORS
+from docengine.errors import ErrorCode, ParseError
 from docengine.model import FormatCode
 
 _WORD_NAMESPACES = frozenset(
@@ -65,7 +66,7 @@ def match_word_table_layout(data: bytes, guard: LimitGuard | None = None) -> byt
                 if not _has_markers(raw):
                     continue
                 styles = styles or _table_styles(archive, active_guard)
-                rewritten_part = _rewrite_part(raw, styles)
+                rewritten_part = _rewrite_part(raw, styles, active_guard.limits.max_xml_depth)
                 if rewritten_part != raw:
                     changed[info.filename] = rewritten_part
             if not changed:
@@ -115,11 +116,14 @@ def _table_styles(archive: zipfile.ZipFile, guard: LimitGuard) -> _TableStyles:
     if not names:
         return styles
     parser = _parser()
+    max_depth = guard.limits.max_xml_depth
     path: list[str | None] = []
     # 열린 w:style마다 표 스타일이면 그 id를, 아니면 None을 쌓는다.
     open_styles: list[str | None] = []
 
     def start(qualified: str, attributes: dict[str, str]) -> None:
+        if len(path) >= max_depth:
+            raise ParseError(ErrorCode.LIMIT_EXCEEDED, f"XML 중첩이 상한 {max_depth}단계를 넘었다")
         local = _word_name(qualified)
         values = {key.rpartition("}")[2]: value for key, value in attributes.items()}
         table_style = open_styles[-1] if open_styles else None
@@ -144,7 +148,7 @@ def _table_styles(archive: zipfile.ZipFile, guard: LimitGuard) -> _TableStyles:
     return styles
 
 
-def _rewrite_part(raw: bytes, styles: _TableStyles) -> bytes:
+def _rewrite_part(raw: bytes, styles: _TableStyles, max_depth: int) -> bytes:
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")) or re.match(
         rb"<\?xml[^>]*encoding=[\"'](?!utf-8)", raw, re.IGNORECASE
     ):
@@ -162,6 +166,8 @@ def _rewrite_part(raw: bytes, styles: _TableStyles) -> bytes:
         return match.end()
 
     def start(qualified: str, attributes: dict[str, str]) -> None:
+        if len(path) >= max_depth:
+            raise ParseError(ErrorCode.LIMIT_EXCEEDED, f"XML 중첩이 상한 {max_depth}단계를 넘었다")
         local = _word_name(qualified)
         parent = path[-1] if path else None
         grandparent = path[-2] if len(path) > 1 else None

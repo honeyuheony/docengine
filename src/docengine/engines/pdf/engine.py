@@ -29,6 +29,7 @@ from docengine.engines.pdf.ocr_route import (
     read_page_with_ocr,
     text_layer_unusable,
 )
+from docengine.engines.pdf.page_tree import check_page_tree_cycles
 from docengine.engines.pdf.picture_ocr import pictures_to_read, read_pictures
 from docengine.engines.pdf.space import page_matrix
 from docengine.engines.pdf.stitch import PageStitcher, merge_split_tables, merge_stitched
@@ -245,6 +246,9 @@ def convert(
     vlm_gate = VlmGate()
     try:
         page_count = len(document)
+        if guard is not None:
+            guard.check_pages(page_count)
+        check_page_tree_cycles(data, guard)
         for index in range(page_count):
             number = index + 1
             page = document[index]

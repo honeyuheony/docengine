@@ -175,6 +175,11 @@ class LimitGuard:
             raise ParseError(ErrorCode.LIMIT_EXCEEDED, f"기록 수가 상한 {self.limits.max_records}개를 넘었다")
         self.check_time()
 
+    def check_pages(self, count: int) -> None:
+        if count > self.limits.max_pages:
+            raise ParseError(ErrorCode.LIMIT_EXCEEDED, f"쪽 수가 상한 {self.limits.max_pages}쪽을 넘었다")
+        self.check_time()
+
     def add_page(self) -> None:
         self.pages += 1
         if self.pages > self.limits.max_pages:

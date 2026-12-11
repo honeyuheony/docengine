@@ -23,6 +23,7 @@ from stress.hostile import (
     build_overlapping_zip_bomb,
 )
 
+from docengine.engines import run as run_engine
 from docengine.engines.base import Engine, EngineContext, EngineOptions
 from docengine.engines.detect import Detection, detect
 from docengine.engines.docx import DocxEngine
@@ -582,3 +583,53 @@ def test_b06_pdf_cyclic_page_tree_rejected_as_corrupt(pdf_bytes: bytes) -> None:
 def test_b06_pdf_non_page_tree_cycle_parses_normal_page() -> None:
     canonical = PdfEngine().parse(_build_non_page_tree_cycle_pdf(), EngineOptions(), _ctx(FormatCode.PDF))
     assert len(canonical.pages) == 1
+
+
+def test_b04_xml_depth_boundary_passes_at_limit_and_fails_above_limit() -> None:
+    limits = Limits(max_expanded_bytes=1 << 20, max_records=100_000, max_pages=100, max_seconds=30.0, max_xml_depth=8)
+    # 루트(1) + <a> 7단계 = 총 깊이 8은 통과, 8단계(총 깊이 9)는 LIMIT_EXCEEDED.
+    at_limit = build_deep_nested_xml(
+        b'<hs:sec xmlns:hs="' + _HS_NS + b'" xmlns:hp="' + _HP_NS + b'">',
+        b"</hs:sec>",
+        depth=7,
+    )
+    HwpxEngine().parse(
+        _zip_bytes(_hwpx_scaffold(at_limit)), EngineOptions(limits=limits), _ctx(FormatCode.HWPX, limits)
+    )
+
+    over_limit = build_deep_nested_xml(
+        b'<hs:sec xmlns:hs="' + _HS_NS + b'" xmlns:hp="' + _HP_NS + b'">',
+        b"</hs:sec>",
+        depth=8,
+    )
+    with pytest.raises(ParseError) as err:
+        HwpxEngine().parse(
+            _zip_bytes(_hwpx_scaffold(over_limit)), EngineOptions(limits=limits), _ctx(FormatCode.HWPX, limits)
+        )
+    assert err.value.code is ErrorCode.LIMIT_EXCEEDED
+
+
+def test_b01_to_b06_engine_worker_process_stops_with_expected_error_codes() -> None:
+    # 별도 엔진 프로세스(engines.run) 경로에서도 B-04·B-05·B-06이 상한 안에서 지정 오류 코드로 끝나는지 확인한다.
+    deep_hwpx = _zip_bytes(
+        _hwpx_scaffold(
+            build_deep_nested_xml(
+                b'<hs:sec xmlns:hs="' + _HS_NS + b'" xmlns:hp="' + _HP_NS + b'">',
+                b"</hs:sec>",
+                depth=1_000,
+            )
+        )
+    )
+    with pytest.raises(ParseError) as hwpx_err:
+        run_engine(deep_hwpx, "deep.hwpx").result()
+    assert hwpx_err.value.code is ErrorCode.LIMIT_EXCEEDED
+
+    many_pdf = build_many_page_pdf(pages=120_000)
+    with pytest.raises(ParseError) as pdf_pages_err:
+        run_engine(many_pdf, "many.pdf").result()
+    assert pdf_pages_err.value.code is ErrorCode.LIMIT_EXCEEDED
+
+    cyclic_pdf = build_cyclic_pdf()
+    with pytest.raises(ParseError) as pdf_cycle_err:
+        run_engine(cyclic_pdf, "cyclic.pdf").result()
+    assert pdf_cycle_err.value.code is ErrorCode.CORRUPT

@@ -324,7 +324,7 @@ class _Package:
             )
             if (moved := _moved_insets(text, [self.default_style], body, False, master.fonts)) is not None:
                 insets["tcPr", ordinals[id(properties)]] = moved
-        return _set_insets(raw, counts, insets) if insets else raw
+        return _set_insets(raw, counts, insets, self.guard.limits.max_xml_depth) if insets else raw
 
     def _shape_style(
         self, shape: Node, layout: list[_Placeholder] | None, master: _Master
@@ -417,7 +417,9 @@ def _shift_points(size: float, spacing: float, ascent_ratio: float) -> float:
     return office_ascent - size * _LINE_HEIGHT * (ascent_ratio + spacing - 1)
 
 
-def _set_insets(raw: bytes, counts: dict[str, int], insets: dict[tuple[str, int], tuple[int, int]]) -> bytes:
+def _set_insets(
+    raw: bytes, counts: dict[str, int], insets: dict[tuple[str, int], tuple[int, int]], max_depth: int
+) -> bytes:
     """insets는 (요소 이름, 부품 안 차례) → (위, 아래) 여백이다. 시작 태그의 두 속성만 바꾸거나 더한다."""
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")) or re.match(
         rb"<\?xml[^>]*encoding=[\"'](?!utf-8)", raw, re.IGNORECASE
@@ -430,13 +432,23 @@ def _set_insets(raw: bytes, counts: dict[str, int], insets: dict[tuple[str, int]
         raise _Unrewritable("DTD")
 
     starts: dict[str, list[int]] = {name: [] for name in _INSET_NAMES}
+    depth = 0
 
     def start(qualified: str, _attributes: dict[str, str]) -> None:
+        nonlocal depth
+        depth += 1
+        if depth > max_depth:
+            raise ParseError(ErrorCode.LIMIT_EXCEEDED, f"XML 중첩이 상한 {max_depth}단계를 넘었다")
         if (local := qualified.rpartition("}")[2]) in starts:
             starts[local].append(parser.CurrentByteIndex)
 
+    def end(_qualified: str) -> None:
+        nonlocal depth
+        depth -= 1
+
     parser.StartDoctypeDeclHandler = refuse_doctype
     parser.StartElementHandler = start
+    parser.EndElementHandler = end
     parser.Parse(raw, True)
     if {name: len(found) for name, found in starts.items()} != counts:
         raise _Unrewritable("트리와 바이트에서 센 요소 수가 다르다")
