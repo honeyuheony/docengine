@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from functools import partial
 from importlib.metadata import version
 from itertools import chain
-from typing import Any, TypeVar
+from typing import Any, Protocol, TypeVar
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -34,10 +34,10 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
-from docengine.engines import REGISTRY, CappedCall, EngineOptions, EngineRun, detect, run
+from docengine.engines import REGISTRY, CappedCall, EngineOptions, Finish, detect, run
 from docengine.errors import ERROR_CODES, ErrorCode, ParseError
 from docengine.link import find_text, hit_test, locate, locate_cell
-from docengine.model import SCHEMA_VERSION, Canonical, Page, from_json, page_from_json, to_json
+from docengine.model import SCHEMA_VERSION, Canonical, FormatCode, Page, from_json, page_from_json, to_json
 from docengine.package import file_sealer, read_package, stream_files, stream_head, tail_files
 from docengine.understand.chunks import chunk
 from docengine.understand.markdown import to_markdown
@@ -245,17 +245,85 @@ class _ConversionAbandoned(Exception):
     """변환을 맡은 요청이 결과 없이 끝났다. 기다리던 요청은 스스로 다시 변환한다."""
 
 
-class _RequestWork:
-    """요청 하나가 쥔 Gate 자리와 엔진 프로세스. stop이 프로세스를 끝내면 막혀 있던 수신이 바로 풀린다."""
+class _EngineHandle(Protocol):
+    """서버가 엔진 실행 객체에서 쓰는 최소 계약. EngineRun과 시험용 ScriptedRun이 모두 따른다."""
 
-    def __init__(self, gate: Gate) -> None:
+    @property
+    def images(self) -> dict[str, tuple[bytes, str]]: ...
+
+    def __iter__(self) -> Iterator[Page]: ...
+
+    def result(self) -> Canonical: ...
+
+    def kill(self) -> None: ...
+
+    def close(self) -> None: ...
+
+
+class _CallHandle(Protocol):
+    def result(self) -> Any: ...
+
+    def kill(self) -> None: ...
+
+    def close(self) -> None: ...
+
+
+class _ServerRunner(Protocol):
+    """서버의 엔진 실행과 출력 생성을 한 곳으로 모으는 실행기."""
+
+    def start_engine(
+        self,
+        data: bytes,
+        filename: str,
+        options: EngineOptions,
+        finish: Finish,
+        stop_event: threading.Event,
+    ) -> _EngineHandle: ...
+
+    def start_call(
+        self,
+        task: Callable[..., Any],
+        arguments: tuple[Any, ...],
+        fmt: FormatCode | None,
+        stop_event: threading.Event,
+    ) -> _CallHandle: ...
+
+
+class _DirectRunner:
+    """요청마다 엔진·출력 프로세스를 직접 띄우는 기본 실행기."""
+
+    def start_engine(
+        self,
+        data: bytes,
+        filename: str,
+        options: EngineOptions,
+        finish: Finish,
+        stop_event: threading.Event,
+    ) -> _EngineHandle:
+        return run(data, filename, options, finish=finish)
+
+    def start_call(
+        self,
+        task: Callable[..., Any],
+        arguments: tuple[Any, ...],
+        fmt: FormatCode | None,
+        stop_event: threading.Event,
+    ) -> _CallHandle:
+        return CappedCall(task, arguments, fmt)
+
+
+class _RequestWork:
+    """요청 하나가 쥔 Gate 자리와 엔진 실행. stop이 실행을 끝내면 막혀 있던 수신이 바로 풀린다."""
+
+    def __init__(self, gate: Gate, runner: _ServerRunner) -> None:
         self._gate = gate
+        self._runner = runner
         self._stopping = threading.Event()
         self._stop_reason: Exception | None = None
         self._admitted = False
         self._active = False
-        self._engine: EngineRun | None = None
-        self._call: CappedCall | None = None
+        self._engine: _EngineHandle | None = None
+        self._call: _CallHandle | None = None
         self._output: tuple[Callable[..., Any], tuple[Any, ...]] = (_no_output, ())
         self._pages: Iterator[Page] = iter(())
 
@@ -298,7 +366,9 @@ class _RequestWork:
         self._active = self._gate.enter(self._stopping)
         self.raise_if_stopped()
         finish = partial(_output_of, *self._output)
-        self._engine = run(data, filename, EngineOptions(password=password), finish=finish)
+        self._engine = self._runner.start_engine(
+            data, filename, EngineOptions(password=password), finish, self._stopping
+        )
         self._pages = iter(self._engine)
         self.raise_if_stopped()
         return next(self.guarded(self._pages), None)
@@ -308,7 +378,7 @@ class _RequestWork:
 
     @property
     def failed_in_output_stage(self) -> bool:
-        return isinstance(self._engine, EngineRun) and self._engine.in_output_stage
+        return bool(getattr(self._engine, "in_output_stage", False))
 
     def result(self) -> Converted:
         assert self._engine is not None
@@ -319,11 +389,12 @@ class _RequestWork:
             raise
 
     def produce(self, canonical: Canonical) -> Any:
-        """이 요청이 띄운 엔진 프로세스가 만든 출력을 받는다. 보관·공유 결과면 상한을 건 별도 프로세스에서 만든다."""
-        if isinstance(self._engine, EngineRun):
-            return self._engine.finished()
+        """이 요청이 실행한 엔진이 만든 출력을 받는다. 보관·공유 결과면 실행기를 통해 상한 아래에서 만든다."""
+        finished = getattr(self._engine, "finished", None)
+        if callable(finished):
+            return finished()
         task, arguments = self._output
-        self._call = CappedCall(task, (canonical, *arguments), canonical.metadata.format)
+        self._call = self._runner.start_call(task, (canonical, *arguments), canonical.metadata.format, self._stopping)
         try:
             self.raise_if_stopped()
             return self._call.result()
@@ -480,6 +551,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
     gate = Gate(config.max_active, config.max_waiting)
     shared = InFlight()
     retained = Retained(config.retention_seconds)
+    runner: _ServerRunner = _DirectRunner()
     metrics = _Metrics(Counter())
     result_key_secret = os.urandom(32)
     request_limit = config.max_request_bytes
@@ -540,7 +612,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
 
     async def convert_endpoint(request: Request) -> Response:
         started = time.monotonic()
-        work = _RequestWork(gate)
+        work = _RequestWork(gate, runner)
         cache_key = ""
         flight: Future[Any] | None = None
         ready: Converted | None = None

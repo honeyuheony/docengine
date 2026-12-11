@@ -3,6 +3,7 @@
 엔진 프로세스가 죽으면 ENGINE_CRASH, 처리 시간이나 메모리 상한을 넘기면 LIMIT_EXCEEDED를 올린다.
 """
 
+import ctypes
 import io
 import multiprocessing
 import os
@@ -14,6 +15,7 @@ import time
 import traceback
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from functools import cache
 from multiprocessing import spawn
 from multiprocessing.connection import Connection
 from multiprocessing.connection import wait as connection_wait
@@ -56,6 +58,42 @@ def _address_space_bytes() -> int:
     raise RuntimeError("/proc/self/status에 VmSize가 없다")
 
 
+def current_rss_bytes() -> int:
+    """현재 프로세스 RSS(바이트). /proc가 없는 운영체제에서는 0이다."""
+    if not sys.platform.startswith("linux"):
+        return 0
+    try:
+        for line in Path("/proc/self/status").read_text(encoding="ascii").splitlines():
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1]) * 1024
+    except OSError:
+        # 프로세스 상태 파일을 읽지 못하는 환경에서는 RSS 검사를 건너뛴다.
+        return 0
+    return 0
+
+
+@cache
+def _glibc_malloc_trim() -> Any | None:
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        trim = libc.malloc_trim
+        trim.argtypes = [ctypes.c_size_t]
+        trim.restype = ctypes.c_int
+        return trim
+    except (OSError, AttributeError):
+        # musl 등 glibc가 아닌 환경에서는 malloc_trim이 없어 건너뛴다.
+        return None
+
+
+def release_unused_heap() -> None:
+    """glibc 할당자가 쥔 유휴 힙 페이지를 운영체제에 돌려준다. 비 glibc 환경에서는 아무것도 하지 않는다."""
+    trim = _glibc_malloc_trim()
+    if trim is not None:
+        trim(0)
+
+
 #: OpenBLAS(numpy)가 스레드 수를 읽는 환경 변수. 앞의 것이 우선한다. 하나라도 있으면 운영자가 정한 값으로 보고 OPENBLAS_NUM_THREADS를 따로 정하지 않는다.
 _BLAS_THREAD_ENVS = ("OPENBLAS_NUM_THREADS", "GOTO_NUM_THREADS", "OMP_NUM_THREADS")
 
@@ -67,6 +105,15 @@ def _limit_blas_threads() -> None:
         os.environ["OPENBLAS_NUM_THREADS"] = "1"
 
 
+def _effective_address_space_limit(limit_bytes: int, hard_limit: int, rlim_infinity: int) -> int:
+    # 감시 스레드, 다시 읽은 주 모듈, sitecustomize, 사전 적재 모델이 미리 잡은 주소 공간은 변환이 쓰는 몫이 아니므로 상한에 더한다.
+    limit_bytes += _watcher_bytes + max(_address_space_bytes() - _watcher_bytes - _USUAL_START_BYTES, 0)
+    if hard_limit != rlim_infinity:
+        # 바깥에서 더 낮게 건 상한(ulimit -v)은 올릴 수 없으므로 그 값을 따른다.
+        limit_bytes = min(limit_bytes, hard_limit)
+    return limit_bytes
+
+
 def _cap_address_space(limit_bytes: int) -> None:
     """이 프로세스와 이 프로세스가 띄우는 프로그램(LibreOffice 등)의 주소 공간을 묶는다. 리눅스에서만 지켜진다."""
     if not sys.platform.startswith("linux"):
@@ -74,13 +121,30 @@ def _cap_address_space(limit_bytes: int) -> None:
         return
     import resource
 
-    # 감시 스레드, 다시 읽은 주 모듈, sitecustomize가 미리 잡은 주소 공간은 변환이 쓰는 몫이 아니므로 상한에 더한다.
-    limit_bytes += _watcher_bytes + max(_address_space_bytes() - _watcher_bytes - _USUAL_START_BYTES, 0)
     _, hard = resource.getrlimit(resource.RLIMIT_AS)
-    if hard != resource.RLIM_INFINITY:
-        # 바깥에서 더 낮게 건 상한(ulimit -v)은 올릴 수 없으므로 그 값을 따른다.
-        limit_bytes = min(limit_bytes, hard)
-    resource.setrlimit(resource.RLIMIT_AS, (limit_bytes, limit_bytes))
+    effective = _effective_address_space_limit(limit_bytes, hard, resource.RLIM_INFINITY)
+    resource.setrlimit(resource.RLIMIT_AS, (effective, effective))
+
+
+def apply_job_address_space_limit(limit_bytes: int) -> tuple[int, int] | None:
+    """재사용 작업자에서 작업 하나의 주소 공간 소프트 상한을 걸고 원래 (soft, hard)를 돌려준다. 리눅스 밖에서는 None."""
+    if not sys.platform.startswith("linux"):
+        return None
+    import resource
+
+    previous = resource.getrlimit(resource.RLIMIT_AS)
+    effective = _effective_address_space_limit(limit_bytes, previous[1], resource.RLIM_INFINITY)
+    resource.setrlimit(resource.RLIMIT_AS, (effective, previous[1]))
+    return previous
+
+
+def restore_address_space_limit(previous: tuple[int, int] | None) -> None:
+    """apply_job_address_space_limit이 돌려준 원래 상한으로 복원한다."""
+    if previous is None or not sys.platform.startswith("linux"):
+        return
+    import resource
+
+    resource.setrlimit(resource.RLIMIT_AS, previous)
 
 
 def _run_and_report(channel: Connection, limit_bytes: int, label: str, work: Callable[[], None]) -> None:
@@ -217,6 +281,9 @@ class _Child(Protocol):
     """multiprocessing.Process와 _SubprocessChild가 함께 갖는 이름."""
 
     @property
+    def pid(self) -> int | None: ...
+
+    @property
     def exitcode(self) -> int | None: ...
 
     def is_alive(self) -> bool: ...
@@ -234,6 +301,10 @@ class _SubprocessChild:
         self._lifeline: int | None = lifeline
         self._sentinel: int | None = sentinel
         self._lock = threading.Lock()
+
+    @property
+    def pid(self) -> int | None:
+        return self._popen.pid
 
     @property
     def exitcode(self) -> int | None:
