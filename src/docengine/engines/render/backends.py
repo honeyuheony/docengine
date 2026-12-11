@@ -233,9 +233,9 @@ class LibreOfficeBackend(RenderBackend):
         else:
             settings, font_files = _replacement_settings(layout_replacements(font_aliases or {})), layout_font_files()
         if extension.lower() == ".docx":
-            source = match_word_table_layout(source)
+            source = match_word_table_layout(source, guard=guard)
         elif extension.lower() == ".pptx":
-            source = match_powerpoint_text_position(source)
+            source = match_powerpoint_text_position(source, guard=guard)
         pdf, version = self._convert(source, extension, "pdf", font_dir, timeout, settings, font_files)
         return RenderOutput(pdf, self.name, version)
 
@@ -353,7 +353,7 @@ def render_first_working(
     failures: list[str] = []
     for backend in backends:
         try:
-            output = backend.render(source, extension, Path(fonts) if fonts else None, limit, font_aliases)
+            output = backend.render(source, extension, Path(fonts) if fonts else None, limit, font_aliases, guard=guard)
         except RenderFailed as error:
             failures.append(f"{backend.name}: {error}")
             continue
