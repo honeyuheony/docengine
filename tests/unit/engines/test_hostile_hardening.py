@@ -1,4 +1,5 @@
 import io
+import os
 import sys
 import time
 import zipfile
@@ -33,11 +34,22 @@ from docengine.engines.odf import OdfEngine
 from docengine.engines.pdf import PdfEngine
 from docengine.engines.pdf import convert as convert_pdf
 from docengine.engines.pptx import PptxEngine
+from docengine.engines.render.backends import LibreOfficeBackend, render_first_working
 from docengine.engines.render.docx_tables import match_word_table_layout
+from docengine.engines.render.pages import with_rendered_pages
 from docengine.engines.render.pptx_text import match_powerpoint_text_position
 from docengine.engines.xlsx import XlsxEngine
 from docengine.errors import ErrorCode, ParseError
-from docengine.model import FormatCode
+from docengine.model import (
+    RESULT_VERSION,
+    SCHEMA_VERSION,
+    Canonical,
+    Document,
+    EngineLog,
+    FormatCode,
+    IdStability,
+    Metadata,
+)
 
 _W_NS = b"http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _S_NS = b"http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -633,3 +645,86 @@ def test_b01_to_b06_engine_worker_process_stops_with_expected_error_codes() -> N
     with pytest.raises(ParseError) as pdf_cycle_err:
         run_engine(cyclic_pdf, "cyclic.pdf").result()
     assert pdf_cycle_err.value.code is ErrorCode.CORRUPT
+
+
+# --- 1라운드 검토 수정: O1(조판 전처리 guard 전달)·S1(사진 포함 hwpx) ---
+
+
+def _minimal_canonical(fmt: FormatCode) -> Canonical:
+    return Canonical(
+        schema_version=SCHEMA_VERSION,
+        result_version=RESULT_VERSION,
+        metadata=Metadata(format=fmt, sha256="0" * 64),
+        document=Document(body=(), furniture=(), notes=(), key_values=(), text_loss_ratio=0.0),
+        warnings=(),
+        engine_log=EngineLog(engines=(), fallback_used=False, timings=()),
+        id_stability=IdStability.SOURCE,
+        breakage=(),
+    )
+
+
+def test_o1_render_backends_forward_limit_guard_to_docx_and_pptx_preprocessing() -> None:
+    backend = LibreOfficeBackend("/nonexistent/soffice")
+    docx_data = _zip_bytes(_docx_scaffold(_MINIMAL_DOCX_XML))
+    pptx_data = _zip_bytes(_pptx_scaffold(_MINIMAL_PPTX_XML))
+    tight_limits = Limits(max_expanded_bytes=10_000, max_records=100_000, max_pages=100, max_seconds=30.0)
+
+    docx_guard = LimitGuard(tight_limits)
+    docx_guard.add_expanded(9_950)
+    with pytest.raises(ParseError) as docx_err:
+        backend.render(docx_data, ".docx", None, 10.0, guard=docx_guard)
+    assert docx_err.value.code is ErrorCode.LIMIT_EXCEEDED
+
+    pptx_guard = LimitGuard(tight_limits)
+    pptx_guard.add_expanded(9_950)
+    with pytest.raises(ParseError) as pptx_err:
+        render_first_working([backend], pptx_data, ".pptx", 10.0, guard=pptx_guard)
+    assert pptx_err.value.code is ErrorCode.LIMIT_EXCEEDED
+
+    low_members = Limits(
+        max_expanded_bytes=1 << 20, max_records=100_000, max_pages=100, max_seconds=30.0, max_zip_members=1
+    )
+    with pytest.raises(ParseError) as member_err:
+        backend.render(docx_data, ".docx", None, 10.0, guard=LimitGuard(low_members))
+    assert member_err.value.code is ErrorCode.LIMIT_EXCEEDED
+
+
+def test_o1_with_rendered_pages_passes_ctx_guard_to_render_preprocessing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DOCENGINE_SOFFICE_COMMAND", "/nonexistent/soffice")
+    tight_limits = Limits(max_expanded_bytes=10_000, max_records=100_000, max_pages=100, max_seconds=30.0)
+
+    docx_ctx = _ctx(FormatCode.DOCX, tight_limits)
+    docx_ctx.guard.add_expanded(9_950)
+    with pytest.raises(ParseError) as docx_err:
+        with_rendered_pages(
+            _minimal_canonical(FormatCode.DOCX),
+            _zip_bytes(_docx_scaffold(_MINIMAL_DOCX_XML)),
+            FormatCode.DOCX,
+            docx_ctx,
+        )
+    assert docx_err.value.code is ErrorCode.LIMIT_EXCEEDED
+
+    pptx_ctx = _ctx(FormatCode.PPTX, tight_limits)
+    pptx_ctx.guard.add_expanded(9_950)
+    with pytest.raises(ParseError) as pptx_err:
+        with_rendered_pages(
+            _minimal_canonical(FormatCode.PPTX),
+            _zip_bytes(_pptx_scaffold(_MINIMAL_PPTX_XML)),
+            FormatCode.PPTX,
+            pptx_ctx,
+        )
+    assert pptx_err.value.code is ErrorCode.LIMIT_EXCEEDED
+
+
+def test_s1_hwpx_with_large_incompressible_bindata_passes_detect_and_parse() -> None:
+    # 52MiB 비압축 사진이 든 정상 hwpx(XML은 수백 바이트): _HWPX XML 상한(48MiB)을 넘더라도 ZIP 전체 상한(1GiB) 안이므로 통과해야 한다.
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        for name, content in _hwpx_scaffold(_MINIMAL_HWPX_XML):
+            archive.writestr(name, content, compress_type=zipfile.ZIP_DEFLATED)
+        archive.writestr("BinData/photo.jpg", os.urandom(52 << 20), compress_type=zipfile.ZIP_STORED)
+    payload = buf.getvalue()
+
+    assert detect(payload, "photo.hwpx") == Detection(FormatCode.HWPX)
+    canonical = HwpxEngine().parse(payload, EngineOptions(), _ctx(FormatCode.HWPX))
+    assert any(elem.text == "ok" for elem in canonical.document.body)
