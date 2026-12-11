@@ -38,7 +38,7 @@ paths:
         "422": {description: ENCRYPTED·CORRUPT·LIMIT_EXCEEDED, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "501": {description: MISSING_COMPONENT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "503":
-          description: BUSY(대기열 상한). Retry-After 머리글을 붙인다
+          description: BUSY(대기열 상한 또는 정상 종료 중). Retry-After 머리글을 붙인다
           headers: {Retry-After: {schema: {type: integer}}}
           content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
         "504": {description: TIMEOUT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
@@ -67,6 +67,10 @@ paths:
         "413": {description: TOO_LARGE, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "422": {description: PACKAGE_CORRUPT·CORRUPT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "501": {description: png는 래스터 백엔드가 필요하다, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "503":
+          description: BUSY(정상 종료 중). Retry-After 머리글을 붙인다
+          headers: {Retry-After: {schema: {type: integer}}}
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
   /v1/locate:
     post:
       summary: 정본이나 패키지로 연결 조회를 한다(REQ-SRV-030, REQ-LINK-001~004)

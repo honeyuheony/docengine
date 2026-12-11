@@ -14,6 +14,7 @@ import hmac
 import json
 import math
 import os
+import signal
 import tarfile
 import threading
 import time
@@ -795,7 +796,13 @@ def _tar_chunks(
 class _PackageResponse(Response):
     """tar 조각을 만드는 대로 보낸다. StreamingResponse는 연결이 끊겼을 때 정리 시점을 보장하지 않아 따로 둔다."""
 
-    def __init__(self, chunks: Iterator[bytes], send_deadline: float, on_end: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        chunks: Iterator[bytes],
+        send_deadline: float,
+        on_end: Callable[[], None],
+        on_sent: Callable[[], None] | None = None,
+    ) -> None:
         self.status_code = 200
         self.media_type = "application/x-tar"
         self.background = None
@@ -803,6 +810,7 @@ class _PackageResponse(Response):
         self._chunks = chunks
         self._send_deadline = send_deadline
         self._on_end = on_end
+        self._on_sent = on_sent
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
@@ -818,6 +826,8 @@ class _PackageResponse(Response):
             return
         finally:
             self._on_end()
+            if self._on_sent is not None:
+                self._on_sent()
 
 
 async def _stop_on_disconnect(receive: Receive, work: _RequestWork) -> None:
@@ -862,6 +872,58 @@ def _watermarked_svg(svg: str, text: str, width: float, height: float) -> str:
     return svg.replace("</svg>", mark + "\n</svg>")
 
 
+class _DrainState:
+    """정상 종료(SIGTERM) 중 새 요청 거절과 진행 중 요청 완료 대기를 관리한다."""
+
+    def __init__(self) -> None:
+        self.draining = False
+        self._converts: set[_RequestWork] = set()
+        self._renders = 0
+        self._zero: asyncio.Event | None = None
+
+    def bind_loop(self) -> asyncio.Event:
+        self._zero = asyncio.Event()
+        if not self._converts and self._renders == 0:
+            self._zero.set()
+        return self._zero
+
+    def begin_drain(self) -> bool:
+        if self.draining:
+            return False
+        self.draining = True
+        return True
+
+    def enter_convert(self, work: _RequestWork) -> bool:
+        if self.draining:
+            return False
+        self._converts.add(work)
+        if self._zero is not None:
+            self._zero.clear()
+        return True
+
+    def leave_convert(self, work: _RequestWork) -> None:
+        self._converts.discard(work)
+        if self._zero is not None and not self._converts and self._renders == 0:
+            self._zero.set()
+
+    def enter_render(self) -> bool:
+        if self.draining:
+            return False
+        self._renders += 1
+        if self._zero is not None:
+            self._zero.clear()
+        return True
+
+    def leave_render(self) -> None:
+        self._renders = max(0, self._renders - 1)
+        if self._zero is not None and not self._converts and self._renders == 0:
+            self._zero.set()
+
+    def stop_active(self, reason: Exception) -> None:
+        for work in list(self._converts):
+            work.stop(reason)
+
+
 def create_app(config: ServerConfig | None = None) -> Starlette:
     config = config or ServerConfig()
     gate = Gate(config.max_active, config.max_waiting)
@@ -873,6 +935,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         max_worker_rss_mib=config.max_worker_rss_mib,
     )
     readiness = ReadinessMonitor(pool, interval_seconds=config.ready_interval_seconds)
+    drain = _DrainState()
     runner: _ServerRunner = _PoolRunner(pool)
     metrics = _Metrics(Counter())
     result_key_secret = os.urandom(32)
@@ -885,11 +948,69 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncGenerator[None, None]:
+        loop = asyncio.get_running_loop()
+        zero_event = drain.bind_loop()
         pool.start()
         readiness.start()
+
+        prev_sigterm: Any = None
+        installed_sigterm = False
+        drain_task: asyncio.Task[None] | None = None
+
+        async def drain_and_signal() -> None:
+            drain.begin_drain()
+            await run_in_threadpool(readiness.stop)
+            wait_seconds = config.effective_drain_seconds
+            if not zero_event.is_set() and wait_seconds > 0:
+                try:
+                    await asyncio.wait_for(zero_event.wait(), timeout=wait_seconds)
+                except TimeoutError:
+                    pass
+            drain.stop_active(ParseError(ErrorCode.BUSY, "변환 서버가 정상 종료 시간을 넘어 작업을 중단했다"))
+            if callable(prev_sigterm):
+                prev_sigterm(signal.SIGTERM, None)
+            elif prev_sigterm == signal.SIG_DFL and installed_sigterm:
+                await run_in_threadpool(close_runtime)
+                signal.signal(signal.SIGTERM, signal.SIG_DFL)
+                signal.raise_signal(signal.SIGTERM)
+
+        def on_sigterm(signum: int, frame: Any) -> None:
+            nonlocal drain_task
+            if not drain.begin_drain():
+                # 두 번째 SIGTERM이면 대기를 멈추고 즉시 uvicorn 종료로 넘긴다.
+                def _force_stop() -> None:
+                    if drain_task is not None:
+                        drain_task.cancel()
+                    drain.stop_active(ParseError(ErrorCode.BUSY, "변환 서버 종료 신호로 작업을 중단했다"))
+
+                loop.call_soon_threadsafe(_force_stop)
+                if callable(prev_sigterm):
+                    prev_sigterm(signum, frame)
+                return
+
+            def _schedule_drain() -> None:
+                nonlocal drain_task
+                if drain_task is None:
+                    drain_task = asyncio.create_task(drain_and_signal())
+
+            loop.call_soon_threadsafe(_schedule_drain)
+
+        if hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread():
+            prev_sigterm = signal.getsignal(signal.SIGTERM)
+            signal.signal(signal.SIGTERM, on_sigterm)
+            installed_sigterm = True
+
         try:
             yield
         finally:
+            drain.begin_drain()
+            if drain_task is not None and not drain_task.done():
+                drain_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await drain_task
+            if installed_sigterm:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            drain.stop_active(ParseError(ErrorCode.BUSY, "변환 서버가 종료 중이다"))
             await run_in_threadpool(close_runtime)
 
     class InMemoryMultiPartParser(MultiPartParser):
@@ -950,6 +1071,11 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
     async def convert_endpoint(request: Request) -> Response:
         started = time.monotonic()
         work = _RequestWork(gate, runner)
+        if not drain.enter_convert(work):
+            return _error(
+                ParseError(ErrorCode.BUSY, "변환 서버가 종료 중이다. Retry-After 뒤에 다시 보낸다"),
+                config.retry_after_seconds,
+            )
         cache_key = ""
         flight: Future[Any] | None = None
         ready: Converted | None = None
@@ -1075,7 +1201,12 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             else:
                 files = work.guarded(stream_files(head, pages, images, conclude_conversion, work.produce))
             handed_off = True
-            return _PackageResponse(_tar_chunks(files, seal, count_failure), send_deadline, end_request)
+            return _PackageResponse(
+                _tar_chunks(files, seal, count_failure),
+                send_deadline,
+                end_request,
+                on_sent=lambda: drain.leave_convert(work),
+            )
         except _ClientGone:
             # 받을 쪽이 없는 응답이다. 상태 코드는 기록용으로만 남는다.
             return Response(status_code=499)
@@ -1092,8 +1223,14 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         finally:
             if not handed_off:
                 end_request()
+                drain.leave_convert(work)
 
     async def render_endpoint(request: Request) -> Response:
+        if not drain.enter_render():
+            return _error(
+                ParseError(ErrorCode.BUSY, "변환 서버가 종료 중이다. Retry-After 뒤에 다시 보낸다"),
+                config.retry_after_seconds,
+            )
         try:
             form = await read_form(request, await read_checked(request))
             text, images = await _canonical_text_input(form)
@@ -1129,6 +1266,8 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             return _unauthorized(error)
         except ParseError as error:
             return _error(error)
+        finally:
+            drain.leave_render()
 
     async def locate_endpoint(request: Request) -> Response:
         try:
@@ -1167,7 +1306,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         )
 
     async def ready_endpoint(request: Request) -> Response:
-        status, body = readiness.response(draining=False)
+        status, body = readiness.response(draining=drain.draining)
         return JSONResponse(body, status_code=status)
 
     async def metrics_endpoint(request: Request) -> Response:
@@ -1200,5 +1339,6 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
     app.state.retained = retained
     app.state.pool = pool
     app.state.readiness = readiness
+    app.state.begin_drain = drain.begin_drain
     weakref.finalize(app, close_runtime)
     return app
