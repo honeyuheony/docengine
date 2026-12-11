@@ -49,6 +49,9 @@ def _parser() -> argparse.ArgumentParser:
     load_p.add_argument("--minutes", type=float, default=10.0, help="단계당 측정 시간(분)")
     load_p.add_argument("--concurrency", default="1,4,8,16", help="쉼표로 구분한 동시 요청 수 목록")
     load_p.add_argument("--profiles", default="default,expanded", help="쉼표로 구분한 서버 설정 목록(default,expanded)")
+    load_p.add_argument(
+        "--unique-filenames", action="store_true", help="요청마다 다른 파일 이름을 써 InFlight 결과 공유를 끈다"
+    )
 
     soak_p = sub.add_parser("soak", help="동시 4 장시간 연속 처리 측정")
     _add_common_args(soak_p)
@@ -57,6 +60,9 @@ def _parser() -> argparse.ArgumentParser:
     soak_p.add_argument("--max-active", type=int, default=4, help="서버 max_active(기본 4)")
     soak_p.add_argument("--max-waiting", type=int, default=32, help="서버 max_waiting(기본 32)")
     soak_p.add_argument("--bucket-minutes", type=float, default=10.0, help="추이 표 구간 길이(분, 기본 10)")
+    soak_p.add_argument(
+        "--unique-filenames", action="store_true", help="요청마다 다른 파일 이름을 써 InFlight 결과 공유를 끈다"
+    )
 
     hostile_p = sub.add_parser("hostile", help="깨진·악성 입력 묶음 생성 및 측정")
     _add_common_args(hostile_p)
@@ -75,6 +81,9 @@ def _parser() -> argparse.ArgumentParser:
     all_p.add_argument("--soak-max-active", type=int, default=4, help="soak 서버 max_active")
     all_p.add_argument("--soak-max-waiting", type=int, default=32, help="soak 서버 max_waiting")
     all_p.add_argument("--bucket-minutes", type=float, default=10.0, help="soak 추이 구간(분)")
+    all_p.add_argument(
+        "--unique-filenames", action="store_true", help="요청마다 다른 파일 이름을 써 InFlight 결과 공유를 끈다"
+    )
     return parser
 
 
@@ -172,6 +181,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             http_timeout=args.http_timeout,
             settle_seconds=args.settle_seconds,
             docker_image=args.docker_image,
+            unique_filenames=args.unique_filenames,
         )
         return 0
 
@@ -192,6 +202,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             settle_seconds=args.settle_seconds,
             docker_image=args.docker_image,
             bucket_minutes=args.bucket_minutes,
+            unique_filenames=args.unique_filenames,
         )
         return 0
 
@@ -214,6 +225,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             http_timeout=args.http_timeout,
             settle_seconds=args.settle_seconds,
             docker_image=args.docker_image,
+            unique_filenames=args.unique_filenames,
         )
         soak_res = run_soak_suite(
             samples=samples,
@@ -231,6 +243,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             settle_seconds=args.settle_seconds,
             docker_image=args.docker_image,
             bucket_minutes=args.bucket_minutes,
+            unique_filenames=args.unique_filenames,
         )
         hostile_res = _run_hostile(
             args, samples, hwp_corpus, server_env, args.out / "hostile_run", args.out / "hostile"

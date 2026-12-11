@@ -42,6 +42,63 @@ def _mib(nbytes: float | None) -> float | None:
     return round(float(nbytes) / (1024 * 1024), 2)
 
 
+def _compute_end_to_end_latencies(records: Sequence[Mapping[str, Any]]) -> list[float]:
+    """첫 시도(503 재시도 포함)부터 최종 성공까지 걸린 논리 요청 지연(초)을 계산한다."""
+    e2e: list[float] = []
+    first_start_by_worker: dict[Any, float] = {}
+    for rec in records:
+        status = int(rec.get("status_code", 0))
+        err = rec.get("error_code")
+        worker = rec.get("worker")
+        attempt = int(rec.get("attempt", 1))
+        total_s = float(rec.get("total_seconds", 0.0))
+        elapsed_s = rec.get("elapsed_s")
+
+        if status == 200 and not err:
+            explicit = rec.get("end_to_end_seconds")
+            if explicit is not None:
+                e2e.append(float(explicit))
+                first_start_by_worker.pop(worker, None)
+                continue
+            if elapsed_s is not None and worker in first_start_by_worker:
+                e2e.append(max(total_s, float(elapsed_s) - first_start_by_worker.pop(worker)))
+            else:
+                e2e.append(total_s)
+                first_start_by_worker.pop(worker, None)
+        elif status == 503 or err == "BUSY":
+            if attempt == 1 and elapsed_s is not None:
+                first_start_by_worker[worker] = float(elapsed_s) - total_s
+        else:
+            first_start_by_worker.pop(worker, None)
+    return e2e
+
+
+def _count_in_flight_overlaps(records: Sequence[Mapping[str, Any]]) -> int:
+    """같은 문서·파일 이름의 진행 중 구간과 시작 시각이 겹친 성공 요청 수(InFlight 공유 추정)를 센다."""
+    intervals_by_key: dict[tuple[str, str], list[tuple[float, float]]] = collections.defaultdict(list)
+    for rec in records:
+        if int(rec.get("status_code", 0)) != 200 or rec.get("error_code"):
+            continue
+        elapsed_s = rec.get("elapsed_s")
+        if elapsed_s is None:
+            continue
+        end = float(elapsed_s)
+        start = end - float(rec.get("total_seconds", 0.0))
+        key = (str(rec.get("doc_id") or ""), str(rec.get("filename") or ""))
+        intervals_by_key[key].append((start, end))
+
+    overlaps = 0
+    for intervals in intervals_by_key.values():
+        ordered = sorted(intervals, key=lambda pair: (pair[0], pair[1]))
+        active_max_end: float | None = None
+        for start, end in ordered:
+            if active_max_end is not None and start < active_max_end:
+                overlaps += 1
+            if active_max_end is None or end > active_max_end:
+                active_max_end = end
+    return overlaps
+
+
 def summarize_requests(records: Sequence[Mapping[str, Any]], elapsed_seconds: float) -> dict[str, Any]:
     """requests.jsonl 레코드 묶음을 처리량·지연·상태 코드·오류 코드별로 요약한다."""
     status_counts: collections.Counter[str] = collections.Counter()
@@ -91,6 +148,9 @@ def summarize_requests(records: Sequence[Mapping[str, Any]], elapsed_seconds: fl
 
     minutes = elapsed_seconds / 60.0 if elapsed_seconds > 0 else 0.0
     non_503_total = len(records) - busy_503_count
+    e2e_totals = _compute_end_to_end_latencies(records)
+    overlap_count = _count_in_flight_overlaps(records)
+    unique_succeeded = max(0, succeeded_count - overlap_count)
     by_format: dict[str, Any] = {}
     for fmt in sorted(by_format_counts):
         by_format[fmt] = {
@@ -106,9 +166,13 @@ def summarize_requests(records: Sequence[Mapping[str, Any]], elapsed_seconds: fl
         "succeeded_requests": succeeded_count,
         "failed_non_503_requests": non_503_total - succeeded_count,
         "busy_503_count": busy_503_count,
+        "in_flight_overlap_count": overlap_count,
+        "unique_succeeded_requests": unique_succeeded,
         "throughput_docs_per_min": _r(succeeded_count / minutes, 2) if minutes > 0 else 0.0,
+        "unique_throughput_docs_per_min": _r(unique_succeeded / minutes, 2) if minutes > 0 else 0.0,
         "all_completed_docs_per_min": _r(non_503_total / minutes, 2) if minutes > 0 else 0.0,
         "latency_seconds": latency_stats(succeeded_totals),
+        "end_to_end_latency_seconds": latency_stats(e2e_totals),
         "ttfb_seconds": latency_stats(succeeded_ttfb),
         "all_non_503_latency_seconds": latency_stats(all_non_503_totals),
         "status_codes": dict(sorted(status_counts.items())),
@@ -228,15 +292,17 @@ def render_run_summary_md(title: str, summary: Mapping[str, Any]) -> str:
     req = summary["requests"]
     proc = summary["procs"]
     lat = req["latency_seconds"]
+    e2e = req.get("end_to_end_latency_seconds") or lat
     ttfb = req["ttfb_seconds"]
     lines = [
         f"# {title}",
         "",
         f"- 서버 설정: `{summary.get('server_config')}`",
         f"- 동시 수: `{summary.get('concurrency')}` / 경과 시간: `{req['elapsed_seconds']}초`",
-        f"- 처리량(성공): `{req['throughput_docs_per_min']} 문서/분` (성공 {req['succeeded_requests']} / 비503 전체 {req['non_503_requests']} / 503 재시도 {req['busy_503_count']})",
-        f"- 전체 지연(성공): p50={_fmt_num(lat['p50'], 's')}, p95={_fmt_num(lat['p95'], 's')}, p99={_fmt_num(lat['p99'], 's')}, max={_fmt_num(lat['max'], 's')}",
-        f"- TTFB(성공): p50={_fmt_num(ttfb['p50'], 's')}, p95={_fmt_num(ttfb['p95'], 's')}, p99={_fmt_num(ttfb['p99'], 's')}",
+        f"- 처리량(성공): `{req['throughput_docs_per_min']} 문서/분` (고유 변환 추정 `{req.get('unique_throughput_docs_per_min', req['throughput_docs_per_min'])} 문서/분`, InFlight 겹침 추정 `{req.get('in_flight_overlap_count', 0)}건`, 성공 {req['succeeded_requests']} / 503을 뺀 전체 {req['non_503_requests']} / 503 재시도 {req['busy_503_count']})",
+        f"- 단일 성공 시도 지연: p50={_fmt_num(lat['p50'], 's')}, p95={_fmt_num(lat['p95'], 's')}, p99={_fmt_num(lat['p99'], 's')}, max={_fmt_num(lat['max'], 's')}",
+        f"- 첫 시도~성공 지연(503 대기 포함): p50={_fmt_num(e2e['p50'], 's')}, p95={_fmt_num(e2e['p95'], 's')}, p99={_fmt_num(e2e['p99'], 's')}, max={_fmt_num(e2e['max'], 's')}",
+        f"- TTFB(첫 바이트 수신, 성공): p50={_fmt_num(ttfb['p50'], 's')}, p95={_fmt_num(ttfb['p95'], 's')}, p99={_fmt_num(ttfb['p99'], 's')}",
         f"- 상태 코드별 수: `{req['status_codes']}`",
         f"- 오류 코드별 수: `{req['error_codes']}`",
         f"- 서버 RSS(MiB): 시작={_fmt_num(proc['server_rss_mib']['start'])}, 최대={_fmt_num(proc['server_rss_mib']['max'])}, 끝={_fmt_num(proc['server_rss_mib']['end'])} (자손 포함 최대={_fmt_num(proc['total_rss_mib']['max'])})",

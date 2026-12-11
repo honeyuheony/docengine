@@ -214,25 +214,34 @@ def build_many_members_zip(scaffold: Sequence[tuple[str, bytes]], member_count: 
     return _finish_zip(lfhs, cds, count)
 
 
+_FIXED_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
+
+
+def _fixed_zip_info(name: str, compress_type: int = zipfile.ZIP_DEFLATED) -> zipfile.ZipInfo:
+    info = zipfile.ZipInfo(name, date_time=_FIXED_ZIP_TIME)
+    info.compress_type = compress_type
+    return info
+
+
 def build_nested_zip(scaffold: Sequence[tuple[str, bytes]], embed_path: str, depth: int = 20) -> bytes:
     """안쪽에 zip이 depth 단계 중첩되고 깊은 경로도 함께 넣은 ZIP을 만든다."""
     inner = b"A" * (16 * _ONE_MIB)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-        zf.writestr("payload.txt", inner)
+        zf.writestr(_fixed_zip_info("payload.txt"), inner)
     blob = buf.getvalue()
     for level in range(depth):
         nxt = io.BytesIO()
         with zipfile.ZipFile(nxt, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-            zf.writestr(f"layer_{level}.zip", blob)
+            zf.writestr(_fixed_zip_info(f"layer_{level}.zip"), blob)
         blob = nxt.getvalue()
     deep_path = "/".join(f"d{i}" for i in range(120)) + "/leaf.xml"
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for name, content in scaffold:
-            zf.writestr(name, content)
-        zf.writestr(embed_path, blob)
-        zf.writestr(deep_path, b"<x/>")
+            zf.writestr(_fixed_zip_info(name), content)
+        zf.writestr(_fixed_zip_info(embed_path), blob)
+        zf.writestr(_fixed_zip_info(deep_path), b"<x/>")
     return out.getvalue()
 
 
@@ -240,7 +249,7 @@ def _zip_from_entries(entries: Sequence[tuple[str, bytes]]) -> bytes:
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for name, content in entries:
-            zf.writestr(name, content)
+            zf.writestr(_fixed_zip_info(name), content)
     return out.getvalue()
 
 
@@ -458,9 +467,9 @@ def build_huge_xlsx_cells(rows: int = 250_000, cols: int = 10) -> bytes:
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for name, content in _xlsx_scaffold():
-            zf.writestr(name, content)
+            zf.writestr(_fixed_zip_info(name), content)
         col_letters = [chr(ord("A") + i) for i in range(cols)]
-        with zf.open("xl/worksheets/sheet1.xml", "w") as sheet:
+        with zf.open(_fixed_zip_info("xl/worksheets/sheet1.xml"), "w") as sheet:
             sheet.write(
                 b'<?xml version="1.0" encoding="UTF-8"?>'
                 b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'

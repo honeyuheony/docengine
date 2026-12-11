@@ -1,3 +1,4 @@
+import hashlib
 import io
 import struct
 import sys
@@ -127,6 +128,10 @@ def test_generate_hostile_suite_covers_all_required_categories_deterministically
 
     assert [c.name for c in cases_a] == [c.name for c in cases_b]
     assert [c.size_bytes for c in cases_a] == [c.size_bytes for c in cases_b]
+    # 고정된 ZIP 시각으로 생성하므로 모든 악성 입력의 바이트 해시(SHA-256)도 동일해야 한다.
+    assert [hashlib.sha256(c.path.read_bytes()).hexdigest() for c in cases_a] == [
+        hashlib.sha256(c.path.read_bytes()).hexdigest() for c in cases_b
+    ]
 
     names = {c.name for c in cases_a}
     for required in (

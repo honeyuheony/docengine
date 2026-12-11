@@ -183,3 +183,73 @@ def test_parse_prometheus_metrics_and_profile() -> None:
     assert (parse_profile("8x64").max_active, parse_profile("8x64").max_waiting) == (8, 64)
     with pytest.raises(ValueError):
         parse_profile("invalid")
+
+
+def test_summarize_requests_computes_end_to_end_latency_and_in_flight_overlap() -> None:
+    records = [
+        # worker 0: 503 후 5초 대기 뒤 재시도 성공(단일 시도 2.0s, 첫 시도~성공 7.01s)
+        {
+            "worker": 0,
+            "doc_id": "d1",
+            "filename": "doc-0.hwp",
+            "format": "hwp",
+            "output_kind": "package",
+            "status_code": 503,
+            "error_code": "BUSY",
+            "elapsed_s": 1.01,
+            "total_seconds": 0.01,
+            "ttfb_seconds": 0.01,
+            "attempt": 1,
+        },
+        {
+            "worker": 0,
+            "doc_id": "d1",
+            "filename": "doc-0.hwp",
+            "format": "hwp",
+            "output_kind": "package",
+            "status_code": 200,
+            "error_code": None,
+            "elapsed_s": 8.01,
+            "total_seconds": 2.0,
+            "ttfb_seconds": 0.5,
+            "attempt": 2,
+        },
+        # worker 1: worker 0과 같은 (d1, doc-0.hwp) 구간(6.01~8.01) 안에 시작 → 겹침 1건
+        {
+            "worker": 1,
+            "doc_id": "d1",
+            "filename": "doc-0.hwp",
+            "format": "hwp",
+            "output_kind": "markdown",
+            "status_code": 200,
+            "error_code": None,
+            "elapsed_s": 8.5,
+            "total_seconds": 1.5,
+            "ttfb_seconds": 1.5,
+            "attempt": 1,
+        },
+        # worker 2: 다른 파일 이름으로 같은 doc_id 요청 → InFlight 겹침 아님
+        {
+            "worker": 2,
+            "doc_id": "d1",
+            "filename": "doc-0-w2-s1.hwp",
+            "format": "hwp",
+            "output_kind": "package",
+            "status_code": 200,
+            "error_code": None,
+            "elapsed_s": 8.2,
+            "total_seconds": 1.2,
+            "ttfb_seconds": 0.4,
+            "attempt": 1,
+        },
+    ]
+    summary = summarize_requests(records, elapsed_seconds=60.0)
+    assert summary["succeeded_requests"] == 3
+    assert summary["busy_503_count"] == 1
+    assert summary["in_flight_overlap_count"] == 1
+    assert summary["unique_succeeded_requests"] == 2
+    assert summary["throughput_docs_per_min"] == 3.0
+    assert summary["unique_throughput_docs_per_min"] == 2.0
+    assert summary["latency_seconds"]["max"] == 2.0
+    assert summary["end_to_end_latency_seconds"]["max"] == 7.01
+    assert summary["end_to_end_latency_seconds"]["p50"] == 1.5

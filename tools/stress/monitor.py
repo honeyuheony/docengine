@@ -275,7 +275,7 @@ class RunMonitor:
             self._metrics_thread.join(timeout=5.0)
 
     def _proc_loop(self) -> None:
-        with self.procs_path.open("a", encoding="utf-8") as stream:
+        with self.procs_path.open("w", encoding="utf-8") as stream:
             while True:
                 tick_started = time.monotonic()
                 with self._lock:
@@ -294,7 +294,7 @@ class RunMonitor:
                     break
 
     def _metrics_loop(self) -> None:
-        with self.metrics_path.open("a", encoding="utf-8") as stream:
+        with self.metrics_path.open("w", encoding="utf-8") as stream:
             while True:
                 tick_started = time.monotonic()
                 status, body, error = get_text(self.base_url, "/metrics", timeout=5.0)

@@ -42,6 +42,14 @@ def test_select_by_format_handles_small_pool() -> None:
     assert any(s.is_top5 and s.size_bytes == 5000 for s in chosen)
 
 
+def test_select_by_format_marks_all_top5_and_cutoff_ties() -> None:
+    candidates = _fake_candidates("docx", [100, 200, 300, 5000, 5000])
+    chosen = select_by_format(candidates, count=5, seed=16, top_fraction=0.2)
+    top_marked = [s for s in chosen if s.is_top5]
+    assert len(top_marked) == 2
+    assert all(s.size_bytes == 5000 for s in top_marked)
+
+
 def test_interleave_samples_mixes_formats_deterministically() -> None:
     samples = _fake_candidates("hwp", [10, 20, 30]) + _fake_candidates("pdf", [15, 25, 35])
     a = interleave_samples(samples, seed=16)

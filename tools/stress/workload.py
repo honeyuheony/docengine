@@ -68,6 +68,7 @@ def run_steady_workload(
     docker_image: str = DEFAULT_LO_IMAGE,
     docker_baseline: int | None = None,
     bucket_minutes: float | None = None,
+    unique_filenames: bool = False,
 ) -> dict[str, Any]:
     """지정된 시간 동안 동시 요청을 보내고 requests/procs/metrics/summary를 기록한다."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -107,9 +108,14 @@ def run_steady_workload(
                 sample = samples[idx]
                 payload = payloads[idx]
                 output_kind = OUTPUT_KINDS[(worker_id + step) % len(OUTPUT_KINDS)]
-                filename = f"doc-{idx}{sample.path.suffix}"
+                filename = (
+                    f"doc-{idx}-w{worker_id}-s{step}{sample.path.suffix}"
+                    if unique_filenames
+                    else f"doc-{idx}{sample.path.suffix}"
+                )
                 step += 1
                 attempt = 1
+                logical_started = time.monotonic()
                 while time.monotonic() < deadline:
                     exchange = post_convert(
                         base_url=base_url,
@@ -120,6 +126,7 @@ def run_steady_workload(
                         timeout=http_timeout,
                     )
                     now_mono = time.monotonic()
+                    is_busy = exchange.status_code == 503 or exchange.error_code == "BUSY"
                     with lock:
                         seq_counter[0] += 1
                         seq = seq_counter[0]
@@ -130,6 +137,7 @@ def run_steady_workload(
                             "seq": seq,
                             "worker": worker_id,
                             "doc_id": sample.doc_id,
+                            "filename": filename,
                             "format": sample.format,
                             "bytes": sample.size_bytes,
                             "output_kind": output_kind,
@@ -144,6 +152,7 @@ def run_steady_workload(
                                 else None
                             ),
                             "total_seconds": round(exchange.total_seconds, 4),
+                            "end_to_end_seconds": None if is_busy else round(now_mono - logical_started, 4),
                             "response_bytes": exchange.response_bytes,
                             "retry_after": exchange.retry_after,
                             "attempt": attempt,
@@ -152,7 +161,7 @@ def run_steady_workload(
                         records.append(rec)
                         req_stream.write(json.dumps(rec, ensure_ascii=False) + "\n")
                         req_stream.flush()
-                    if exchange.status_code == 503 or exchange.error_code == "BUSY":
+                    if is_busy:
                         wait_s = exchange.retry_after if exchange.retry_after is not None else 5.0
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
@@ -180,6 +189,7 @@ def run_steady_workload(
         "profile": profile_name,
         "server_config": server_config_desc,
         "concurrency": concurrency,
+        "unique_filenames": unique_filenames,
         "target_seconds": duration_seconds,
         "settle_seconds": settle_seconds,
         "machine": perf.machine_info(),
@@ -215,6 +225,7 @@ def run_load_suite(
     http_timeout: float,
     settle_seconds: float,
     docker_image: str,
+    unique_filenames: bool = False,
 ) -> dict[str, Any]:
     """설정 프로필 × 동시 수 조합마다 서버를 새로 띄워 부하 측정을 수행한다."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -244,6 +255,7 @@ def run_load_suite(
                     settle_seconds=settle_seconds,
                     docker_image=docker_image,
                     docker_baseline=baseline,
+                    unique_filenames=unique_filenames,
                 )
             else:
                 cfg = ManagedServerConfig(
@@ -267,6 +279,7 @@ def run_load_suite(
                         settle_seconds=settle_seconds,
                         docker_image=docker_image,
                         docker_baseline=baseline,
+                        unique_filenames=unique_filenames,
                     )
             runs.append(run_summary)
 
@@ -300,6 +313,7 @@ def run_soak_suite(
     settle_seconds: float,
     docker_image: str,
     bucket_minutes: float,
+    unique_filenames: bool = False,
 ) -> dict[str, Any]:
     """동시 4 장시간 연속 처리(soak)를 실행하고 10분 구간별 추이를 기록한다."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -322,6 +336,7 @@ def run_soak_suite(
             docker_image=docker_image,
             docker_baseline=baseline,
             bucket_minutes=bucket_minutes,
+            unique_filenames=unique_filenames,
         )
     cfg = ManagedServerConfig(
         port=port,
@@ -345,4 +360,5 @@ def run_soak_suite(
             docker_image=docker_image,
             docker_baseline=baseline,
             bucket_minutes=bucket_minutes,
+            unique_filenames=unique_filenames,
         )

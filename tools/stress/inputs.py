@@ -52,7 +52,8 @@ def select_by_format(
         return []
     ordered = sorted(candidates, key=lambda item: (item.size_bytes, item.doc_id, item.rel_path))
     top_count = max(1, math.ceil(len(ordered) * top_fraction))
-    large_pool = [
+    top_cutoff = ordered[-top_count].size_bytes
+    tagged = [
         InputSample(
             format=item.format,
             doc_id=item.doc_id,
@@ -60,12 +61,13 @@ def select_by_format(
             rel_path=item.rel_path,
             path=item.path,
             size_bytes=item.size_bytes,
-            is_top5=True,
+            is_top5=item.size_bytes >= top_cutoff,
             password=item.password,
         )
-        for item in ordered[-top_count:]
+        for item in ordered
     ]
-    rest_pool = ordered[:-top_count]
+    large_pool = [item for item in tagged if item.is_top5]
+    rest_pool = [item for item in tagged if not item.is_top5]
     fmt = ordered[0].format
     rng_large = random.Random(f"{seed}:{fmt}:large")
     chosen_large = rng_large.choice(large_pool)
