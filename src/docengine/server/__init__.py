@@ -61,6 +61,7 @@ from docengine.server.pool import (
     PooledEngineRun,
     WorkerPool,
 )
+from docengine.server.readiness import ReadinessMonitor
 from docengine.understand.chunks import chunk
 from docengine.understand.markdown import to_markdown
 from docengine.view.flow import flow_html, grid_html
@@ -871,19 +872,25 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         max_jobs_per_worker=config.max_jobs_per_worker,
         max_worker_rss_mib=config.max_worker_rss_mib,
     )
+    readiness = ReadinessMonitor(pool, interval_seconds=config.ready_interval_seconds)
     runner: _ServerRunner = _PoolRunner(pool)
     metrics = _Metrics(Counter())
     result_key_secret = os.urandom(32)
     request_limit = config.max_request_bytes
     trim_lock = threading.Lock()
 
+    def close_runtime() -> None:
+        readiness.stop()
+        pool.close()
+
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncGenerator[None, None]:
         pool.start()
+        readiness.start()
         try:
             yield
         finally:
-            await run_in_threadpool(pool.close)
+            await run_in_threadpool(close_runtime)
 
     class InMemoryMultiPartParser(MultiPartParser):
         #: 업로드 파일이 임시 디스크 파일로 넘어가지 않도록 요청 상한까지 메모리에 둔다(REQ-SRV-020).
@@ -1159,6 +1166,10 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             }
         )
 
+    async def ready_endpoint(request: Request) -> Response:
+        status, body = readiness.response(draining=False)
+        return JSONResponse(body, status_code=status)
+
     async def metrics_endpoint(request: Request) -> Response:
         lines = [
             "# TYPE docengine_queue_length gauge",
@@ -1179,6 +1190,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             Route("/v1/render", render_endpoint, methods=["POST"]),
             Route("/v1/locate", locate_endpoint, methods=["POST"]),
             Route("/v1/health", health_endpoint, methods=["GET"]),
+            Route("/v1/ready", ready_endpoint, methods=["GET"]),
             Route("/metrics", metrics_endpoint, methods=["GET"]),
         ],
         lifespan=lifespan,
@@ -1187,5 +1199,6 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
     app.state.gate = gate
     app.state.retained = retained
     app.state.pool = pool
-    weakref.finalize(app, pool.close)
+    app.state.readiness = readiness
+    weakref.finalize(app, close_runtime)
     return app
