@@ -268,8 +268,10 @@ def test_preload_ocr_session_returns_false_without_model_dir(monkeypatch: pytest
 
 
 def test_pool_preloads_and_reuses_ocr_session_when_models_present(monkeypatch: pytest.MonkeyPatch) -> None:
+    from docengine.engines.image.models import DETECTION_MODEL
+
     model_dir = Path(__file__).resolve().parents[3] / "data" / "models" / "ocr"
-    if not (model_dir / "PP-OCRv5_mobile_det.onnx").is_file():
+    if not (model_dir / DETECTION_MODEL.name).is_file():
         return
     monkeypatch.setenv(MODEL_DIR_ENV, str(model_dir))
     pool = WorkerPool(1, max_jobs_per_worker=10, preload_ocr=True)
@@ -283,3 +285,33 @@ def test_pool_preloads_and_reuses_ocr_session_when_models_present(monkeypatch: p
         assert session1 == session2
     finally:
         pool.close()
+
+
+def test_gate_serves_waiters_in_strict_fifo_order() -> None:
+    from docengine.server import Gate
+
+    gate = Gate(max_active=1, max_waiting=8)
+    stop = threading.Event()
+    assert gate.enter(stop) is True
+    entered_order: list[int] = []
+    ready_events = [threading.Event() for _ in range(5)]
+
+    def waiter(idx: int) -> None:
+        ready_events[idx].set()
+        assert gate.enter(stop) is True
+        entered_order.append(idx)
+        gate.leave()
+
+    threads: list[threading.Thread] = []
+    for idx in range(5):
+        t = threading.Thread(target=waiter, args=(idx,))
+        t.start()
+        ready_events[idx].wait(timeout=2.0)
+        # 다음 대기자가 줄 서기 전에 이 스레드가 _waiters에 등록되도록 기다린다.
+        _wait_until(lambda expected=idx + 1: len(gate._waiters) == expected)
+        threads.append(t)
+
+    gate.leave()
+    for t in threads:
+        t.join(timeout=5.0)
+    assert entered_order == [0, 1, 2, 3, 4]

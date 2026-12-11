@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import gc
 import io
 import os
 import resource
@@ -53,16 +54,16 @@ def _hold_and_report_rlimit(alloc_bytes: int, keep: bool) -> int:
     return soft
 
 
-def _live_child_count() -> int:
+def _live_child_pids() -> set[int]:
     proc = psutil.Process(os.getpid())
-    count = 0
+    pids: set[int] = set()
     for child in proc.children(recursive=False):
         try:
             if child.is_running() and child.status() != psutil.STATUS_ZOMBIE:
-                count += 1
+                pids.add(child.pid)
         except psutil.Error:
             continue
-    return count
+    return pids
 
 
 def _verify_tar_complete(body: bytes) -> set[str]:
@@ -75,6 +76,8 @@ def _verify_tar_complete(body: bytes) -> set[str]:
 def test_req_srv_031_concurrent_shared_requests_never_exceed_max_active_workers() -> None:
     """B-07: max_active보다 많은 동시 요청과 같은 입력 공유(produce 포함)에서도 작업자 프로세스 수는 max_active 이하다."""
     max_active = 2
+    gc.collect()
+    pre_pids = _live_child_pids()
     app = create_app(ServerConfig(max_active=max_active, max_waiting=16, retention_seconds=0))
     shared_csv = _csv_bytes(8000, "shared")
     other_a = _csv_bytes(3000, "other_a")
@@ -86,13 +89,13 @@ def test_req_srv_031_concurrent_shared_requests_never_exceed_max_active_workers(
     def sample_children() -> None:
         nonlocal peak_children
         while not stop_sampling.is_set():
-            peak_children = max(peak_children, _live_child_count())
+            peak_children = max(peak_children, len(_live_child_pids() - pre_pids))
             time.sleep(0.005)
 
     with TestClient(app) as client:
         if hasattr(app.state, "pool"):
             assert app.state.pool.wait_until_warm(timeout=15.0)
-        baseline_children = _live_child_count()
+        baseline_children = len(_live_child_pids() - pre_pids)
         assert baseline_children <= max_active
 
         sampler = threading.Thread(target=sample_children, daemon=True)

@@ -20,7 +20,7 @@ import tarfile
 import threading
 import time
 import weakref
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
 from concurrent.futures import Future
 from dataclasses import dataclass
@@ -238,12 +238,14 @@ class ServerConfig:
 
 
 class Gate:
-    """동시 처리 수와 대기열 상한(REQ-SRV-024)."""
+    """동시 처리 수와 대기열 상한(REQ-SRV-024). 대기 요청은 FIFO(선입선출) 순서를 지켜 기아를 막는다."""
 
     def __init__(self, max_active: int, max_waiting: int) -> None:
+        self._max_active = max_active
         self._limit = max_active + max_waiting
-        self._active = threading.Semaphore(max_active)
         self._lock = threading.Lock()
+        self._active_count = 0
+        self._waiters: deque[threading.Event] = deque()
         self.admitted = 0
 
     def waiting(self) -> int:
@@ -259,23 +261,57 @@ class Gate:
         with self._lock:
             self.admitted -= 1
 
+    def _release_locked(self) -> None:
+        if self._waiters:
+            self._waiters.popleft().set()
+        else:
+            self._active_count -= 1
+
     def enter(self, give_up: threading.Event) -> bool:
-        """동시 처리 자리를 얻으면 True, give_up이 먼저 켜지면 False."""
-        while not self._active.acquire(timeout=WAIT_POLL_SECONDS):
+        """동시 처리 자리를 FIFO 순서로 얻으면 True, give_up이 먼저 켜지면 False."""
+        with self._lock:
             if give_up.is_set():
                 return False
-        return True
+            if self._active_count < self._max_active and not self._waiters:
+                self._active_count += 1
+                return True
+            ticket = threading.Event()
+            self._waiters.append(ticket)
+        try:
+            while not ticket.wait(timeout=WAIT_POLL_SECONDS):
+                if give_up.is_set():
+                    with self._lock:
+                        if ticket.is_set():
+                            # 자리를 이미 넘겨받았으면 다음 대기자에게 돌려준다.
+                            self._release_locked()
+                            return False
+                        with contextlib.suppress(ValueError):
+                            self._waiters.remove(ticket)
+                        return False
+            return True
+        except BaseException:
+            with self._lock:
+                if ticket.is_set():
+                    self._release_locked()
+                else:
+                    with contextlib.suppress(ValueError):
+                        self._waiters.remove(ticket)
+            raise
 
     def leave(self) -> None:
-        self._active.release()
+        with self._lock:
+            self._release_locked()
 
     @contextlib.contextmanager
     def slot(self) -> Iterator[None]:
         self.admit()
+        entered = False
         try:
-            with self._active:
-                yield
+            entered = self.enter(threading.Event())
+            yield
         finally:
+            if entered:
+                self.leave()
             self.dismiss()
 
 

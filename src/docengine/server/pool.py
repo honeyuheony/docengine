@@ -883,6 +883,8 @@ class WorkerPool:
         self._wake_supervisor = threading.Event()
         self._idle: deque[_WorkerProcess] = deque()
         self._busy: set[_WorkerProcess] = set()
+        self._high_waiters: deque[threading.Event] = deque()
+        self._normal_waiters: deque[threading.Event] = deque()
         self._retiring = 0
         self._spawning = 0
 
@@ -960,28 +962,79 @@ class WorkerPool:
                 self._available.wait(timeout=min(remaining, _WAIT_POLL_SECONDS))
         return False
 
-    def _acquire(self, stop_event: threading.Event | None = None) -> _WorkerProcess:
+    def _wake_next_waiter_locked(self) -> None:
+        if self._high_waiters:
+            self._high_waiters[0].set()
+        elif self._normal_waiters:
+            self._normal_waiters[0].set()
+
+    def _is_next_waiter_locked(self, ticket: threading.Event, priority: bool) -> bool:
+        if priority:
+            return bool(self._high_waiters) and self._high_waiters[0] is ticket
+        return not self._high_waiters and bool(self._normal_waiters) and self._normal_waiters[0] is ticket
+
+    def _acquire(self, stop_event: threading.Event | None = None, *, priority: bool = False) -> _WorkerProcess:
         self.ensure_started()
-        while True:
-            dead_worker: _WorkerProcess | None = None
-            with self._available:
-                if self._closed:
-                    raise ParseError(ErrorCode.BUSY, "변환 서버가 종료 중이다")
-                if stop_event is not None and stop_event.is_set():
-                    raise ParseError(ErrorCode.ENGINE_CRASH, "작업이 취소됐다")
-                if self._idle:
-                    candidate = self._idle.popleft()
-                    if candidate.is_alive():
-                        self._busy.add(candidate)
-                        return candidate
-                    # 유휴 상태였다가 외부 SIGKILL 등으로 죽은 작업자를 정리하고 교체를 요청한다.
-                    dead_worker = candidate
-                    self._retiring += 1
-                    self._replacements += 1
-                else:
-                    self._available.wait(timeout=_WAIT_POLL_SECONDS)
-            if dead_worker is not None:
-                self._finish_retire(dead_worker, graceful=False)
+        queue = self._high_waiters if priority else self._normal_waiters
+        ticket: threading.Event | None = None
+        try:
+            while True:
+                dead_worker: _WorkerProcess | None = None
+                wait_ticket: threading.Event | None = None
+                with self._available:
+                    if self._closed:
+                        raise ParseError(ErrorCode.BUSY, "변환 서버가 종료 중이다")
+                    if stop_event is not None and stop_event.is_set():
+                        raise ParseError(ErrorCode.ENGINE_CRASH, "작업이 취소됐다")
+                    if ticket is None:
+                        can_take_now = not self._high_waiters and (priority or not self._normal_waiters)
+                        if can_take_now and self._idle:
+                            candidate = self._idle.popleft()
+                            if candidate.is_alive():
+                                self._busy.add(candidate)
+                                return candidate
+                            dead_worker = candidate
+                            self._retiring += 1
+                            self._replacements += 1
+                        else:
+                            ticket = threading.Event()
+                            queue.append(ticket)
+                            if self._idle and self._is_next_waiter_locked(ticket, priority):
+                                ticket.set()
+                            wait_ticket = ticket
+                    else:
+                        if self._idle and self._is_next_waiter_locked(ticket, priority):
+                            candidate = self._idle.popleft()
+                            if candidate.is_alive():
+                                queue.popleft()
+                                ticket = None
+                                self._busy.add(candidate)
+                                if self._idle:
+                                    self._wake_next_waiter_locked()
+                                return candidate
+                            # 유휴 상태였다가 외부 SIGKILL 등으로 죽은 작업자를 정리하고 교체를 요청한다.
+                            dead_worker = candidate
+                            self._retiring += 1
+                            self._replacements += 1
+                        else:
+                            ticket.clear()
+                            if self._idle and self._is_next_waiter_locked(ticket, priority):
+                                ticket.set()
+                            wait_ticket = ticket
+                if dead_worker is not None:
+                    self._finish_retire(dead_worker, graceful=False)
+                    continue
+                if wait_ticket is not None:
+                    wait_ticket.wait(timeout=_WAIT_POLL_SECONDS)
+        finally:
+            if ticket is not None:
+                with self._available:
+                    try:
+                        queue.remove(ticket)
+                    except ValueError:
+                        pass
+                    if self._idle:
+                        self._wake_next_waiter_locked()
 
     def run(
         self,
@@ -1027,7 +1080,8 @@ class WorkerPool:
         *,
         stop_event: threading.Event | None = None,
     ) -> PooledCall:
-        worker = self._acquire(stop_event)
+        # 공유·보관 결과의 짧은 출력 생성은 새 변환 대기자보다 우선 배정해 꼬리 지연을 줄인다.
+        worker = self._acquire(stop_event, priority=True)
         try:
             return PooledCall(self, worker, task, arguments, fmt)
         except BaseException:
@@ -1061,6 +1115,7 @@ class WorkerPool:
                 retire_now = True
             else:
                 self._idle.append(worker)
+                self._wake_next_waiter_locked()
                 self._available.notify()
         if retire_now:
             self._finish_retire(worker, graceful=True)
@@ -1136,6 +1191,7 @@ class WorkerPool:
                         self._consecutive_start_failures = 0
                         self._pool_ready = True
                         self._idle.append(spawned)
+                        self._wake_next_waiter_locked()
                         self._available.notify_all()
                 else:
                     if not self._closed:
@@ -1161,6 +1217,8 @@ class WorkerPool:
             busy_workers = list(self._busy)
             self._busy.clear()
             supervisor = self._supervisor
+            for waiter in (*self._high_waiters, *self._normal_waiters):
+                waiter.set()
             self._available.notify_all()
         self._wake_supervisor.set()
         for worker in idle_workers:
