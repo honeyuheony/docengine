@@ -1,0 +1,219 @@
+# mission-10 harden16 노드: 입력 방어 · 압축·XML 상한과 PDF 쪽 수·순환 검사
+
+## 1. 목적과 요약
+
+이 문서는 `develop` 출발 커밋 `1cc7838`의 문서 파서·렌더러 엔진에 입력 방어 계층을 더해 `baseline16`이 배정한 실패 6건(B-01~B-06)을 차단한 작업 기록이다. 정본 스키마(`docs/spec/canonical.schema.json`)와 오류·경고 코드 목록(`src/docengine/errors.py`)은 바꾸지 않고 기존 `CORRUPT`·`LIMIT_EXCEEDED`·`ENCRYPTED`만 사용했다.
+
+핵심 결과는 다음과 같다.
+
+- **ZIP 사전 상한과 경계 정합 검사(B-01·B-02·B-03)**: `src/docengine/engines/limits.py`에 `open_zip_archive`·`check_zip_archive`·`check_zip_bounds`를 두고 형식 판별(`detect.py`), ZIP 기반 엔진 5종(docx·xlsx·pptx·odf·hwpx), 쪽 보기 전처리 경로(`render/docx_tables.py`·`render/pptx_text.py`·`xlsx/korean_print.py`)가 모두 이를 거치게 했다. 멤버를 하나라도 풀기 전에 첫 로컬 헤더 0바이트·끝 디렉터리(EOCD) 파일 끝 일치, 멤버 수(`max_zip_members=20,000`), 중복 멤버 이름(`CORRUPT`), 선언 풀린 크기 합(`max_expanded_bytes`), 1MiB 이상 단일 멤버 압축비(`max_zip_ratio=300`)를 차례로 검사한다. 쪽 보기 경로의 모든 `archive.read`도 `LimitGuard.read_zip_member`로 전환해 실제 풀린 바이트를 센다.
+- **모든 XML 읽기 깊이 상한(B-04)**: `ooxml.parse_part`와 `xml_tree.py`, 그리고 `expat`을 직접 여는 `render/docx_tables.py`·`render/pptx_text.py` 모두에 요소 중첩 깊이 상한(`max_xml_depth=600`)을 걸었다. hwpx가 모르는 태그를 건너뛸 때와 docx가 버리는 하위 트리(`<w:del>` 등)를 지날 때도 깊이를 센다.
+- **PDF 쪽 수 선검사와 쪽 트리 순환 검사(B-05·B-06)**: `engines/pdf/engine.py`에서 PDF를 연 직후 첫 쪽을 내보내기 전에 `LimitGuard.check_pages(len(document))`와 `engines/pdf/page_tree.py`의 `/Kids` 순환 검사를 실행한다. 12만 쪽 PDF는 0.25초 만에 HTTP 422 `LIMIT_EXCEEDED`(기존 HTTP 200 스트림 중 7.89초 실패)로, 순환 `/Kids` PDF는 0.25초 만에 HTTP 422 `CORRUPT`(기존 HTTP 200 통과)로 끝난다.
+- **악성 입력 54건(`hostile`) 재측정**: B-01~B-06에 해당하는 실패 10건이 모두 HTTP 422와 정해진 오류 코드로 바뀌었고, 나머지 44건 중 `zipbomb_hwpx`도 겹침 폭탄 중복 이름 선차단으로 0.001초 `422 CORRUPT`가 되었으며 그 외 43건은 baseline16과 같은 상태·오류 코드를 유지했다. 서버 사망 0회, 카나리 54/54 성공, 30초 뒤 잔류 자손·좀비·Docker LibreOffice(이하 LO) 증분 모두 0이다.
+- **기본 동작 불변 확인(표본 80건)**: 출발 커밋 `1cc7838`과 구현 커밋 `77a187b`의 `git archive` 사본으로 공개 말뭉치 80건(hwp 15·hwpx 15·docx 10·pptx 5·xlsx 10·odt/ods/odp 5·pdf 20)을 변환한 결과, markdown은 80/80 바이트 완전 일치, 정본 JSON은 ZIP 기반 45건 전체 바이트 완전 일치(hwp 15·pdf 19건은 실행마다 달라지는 `engine_log.timings` 제외 시 80/80 완전 일치, 차이 0건)를 확인했다.
+
+원자료는 저장소 밖(`data/bench/harden16/`)에 두었다.
+
+## 2. 말뭉치 실측과 상한값 근거
+
+측정 스크립트 `data/bench/harden16/measure_corpus.py`로 핵심 공개 말뭉치 134건(`corpus/manifest/o-office.csv`의 ZIP 기반 88건 + `REA_HWP_CORPUS` 아래 `.hwpx` 46건)과 확장 공개 말뭉치 491건(`data/odf-sample`, `data/odf-judge`, `data/docx-judge`, `data/pptx-judge`, `data/xlsx-judge`의 유효 ZIP) 합계 625건을 2026-12-12에 측정했다(원자료: `data/bench/harden16/corpus_zip_xml_stats.json`).
+
+| 상한 항목 | 핵심 134건 최댓값(파일·부품) | 확장 포함 625건 최댓값(파일·부품) | 정한 상한값 | 배수(핵심 / 확장) | 근거와 비고 |
+|---|---:|---:|---:|---:|---|
+| `max_zip_members` | 1,714 (`lo-core__fdo76316.docx`) | 1,714 (동일) | **20,000** | 11.7배 / 11.7배 | 최댓값의 약 10배 기준 적용. 20만 멤버 DOCX(B-01)를 0.58초에 차단 |
+| `max_zip_ratio` (1MiB 이상) | 37.615 (`poi__bug65649.docx`, `word/document.xml`, 12,583,832/334,547B) | 41.392 (`test_emf_docx.docx`, `word/media/image2.emf`, 3,064,092/74,027B) | **300.0** | 8.0배 / 7.2배 | 지휘자 결정 반영: 기존 hwpx 두 상한 채움 인수 시험(`test_d16_input_filling_both_limits_is_read_within_th61_memory`) 입력 압축비가 276.30이고, 실제 풀린 바이트는 `read_zip_member`가 따로 세므로 300배로 상한 안 증폭(128MiB 단일 멤버 폭탄 약 1,027배)을 막고 정상 공문서 반복 XML 오탐을 피함 |
+| `max_xml_depth` | 57 (`govuk__Annex_Examples_-_Resolving_validation_errors_v1_2025-26.docx`, `word/webSettings.xml`) | 57 (동일) | **600** | 10.5배 / 10.5배 | 최댓값의 약 10배 기준 적용. 기존 hwpx 깊이 40 중첩 표 시험(XML 깊이 244)을 수용하고 파이썬 재귀 한도(1,000)보다 낮음 |
+
+정상 문서 오탐 확인:
+- 핵심 공개 말뭉치 ZIP 134건 전체에서 중복 멤버 이름 0건, 경계 정합 위반 0건, `detect()` 134/134 통과.
+- 확장 491건에서 중복 이름 1건(`duplicate-filename.xlsx`)과 경계 위반 1건(`clusterfuzz-testcase-minimized-POIFuzzer-5040805309710336.xlsx`)은 모두 Apache POI 자체의 퍼징·결함 시험 파일이다.
+- `corpus/manifest/p-pdf.csv` 200건 전체에서 `check_page_tree_cycles()` 200/200 통과(순환 오탐 0건, 전체 소요 0.36초).
+
+## 3. 항목별 원인·수정·시험 결과 (B-01~B-06)
+
+모든 재현 시험은 구현 전 커밋 `0f82951`에서 먼저 작성해 `tests/unit/engines/test_hostile_hardening.py`에 커밋하고, 단언 실패(RED: `34 failed, 2 passed`, import·준비 오류 0건, 3.57초, 원자료 `data/bench/harden16/red_pytest_commit.txt`)를 확인했다.
+
+### B-01 — ZIP 멤버 수 상한
+
+- **원인**: `src/docengine/engines/detect.py:214`와 각 ZIP 기반 엔진·render 경로가 `zipfile.ZipFile`을 열 때 멤버 수를 제한하지 않아 20만 멤버 DOCX(`zipbomb_many_members_docx`, 18.4MB)가 그대로 LO 컨테이너까지 넘어가 102.94초를 점유했다.
+- **고친 방법**:
+  1. 구조 변경 커밋 `c5712d5`에서 ZIP 열기 9곳(`detect.py`, `docx/engine.py`, `pptx/engine.py`, `xlsx/engine.py`, `xlsx/korean_print.py`, `odf/engine.py`, `hwpx/document.py`, `render/docx_tables.py`, `render/pptx_text.py`)을 `limits.open_zip_archive` 한 곳으로 모았다.
+  2. 동작 변경 커밋 `8ea6f10`에서 `limits.check_zip_archive`가 `len(infolist) > limits.max_zip_members`일 때 즉시 `ParseError(ErrorCode.LIMIT_EXCEEDED)`를 올리게 했다.
+- **시험 이름**: `test_b01_detect_and_engines_reject_zip_with_too_many_members[docx|xlsx|pptx|odt|hwpx]`, `test_b01_b02_check_zip_archive_respects_custom_small_limits`.
+- **고치기 전 실패 출력(`0f82951`)**: 5개 형식 모두 `Failed: DID NOT RAISE ParseError`.
+- **고친 뒤 결과**: 단위 시험 모두 통과. `hostile` 서버에서 `zipbomb_many_members_docx`가 `200 OK`(102.943s, 269.1MiB) → `422 LIMIT_EXCEEDED`(0.584s, 0.0MiB)로 개선됐다.
+
+### B-02 — ZIP 중복 이름·선언 풀린 크기 합·압축비와 render 경로 상한
+
+- **원인**: `detect.py`와 ZIP 기반 엔진이 중복 멤버 이름·선언 풀린 크기 합·단일 멤버 압축비를 사전에 검사하지 않았고, `render/docx_tables.py:61,73,135`와 `render/pptx_text.py:120,281`, `xlsx/korean_print.py:116,214`가 `archive.read`를 상한 없이 호출했다. 겹침 폭탄(같은 이름의 128MiB 멤버 20회 반복)이 docx에서 10.41초·543.8MiB, xlsx에서 5.34초·1,226.4MiB(응답 512MiB 증폭)를 쓰며 `200 OK`로 통과했다.
+- **고친 방법**: `limits.check_zip_archive`에서 (1) 멤버 수 → (2) 중복 멤버 이름(`CORRUPT`) → (3) 선언 풀린 크기 합(`LIMIT_EXCEEDED`) → (4) 1MiB 이상 단일 멤버 압축비(`LIMIT_EXCEEDED`) 순서로 사전 검사한다. 기존 `LimitGuard.read_zip_member`의 실제 풀린 바이트 세기는 유지하고, `render/docx_tables.py`·`render/pptx_text.py`·`xlsx/korean_print.py`의 모든 `archive.read`를 `LimitGuard.read_zip_member`로 바꿨다. `render/pptx_text.py`가 `ParseError(LIMIT_EXCEEDED)`를 삼키지 않고 올리게 고쳤다.
+- **시험 이름**:
+  - 중복 이름: `test_b02_detect_and_engines_reject_duplicate_zip_member_names[docx|xlsx|pptx|odt|hwpx]`
+  - 선언 크기 합 선차단: `test_b02_engines_reject_declared_expanded_size_sum_over_limit_before_reading[docx|xlsx|pptx|odt|hwpx]`
+  - 중복 없는 단일 고압축 멤버(128MiB xlsx 포함): `test_b02_single_member_high_ratio_bomb_without_duplicates_rejected[docx|xlsx|pptx|odt|hwpx]`, `test_b02_single_128mib_member_without_duplicates_rejected_in_xlsx`
+  - render 경로 사전 검사 및 실제 바이트 상한: `test_b02_render_paths_reject_duplicate_and_high_ratio_zips`, `test_b02_render_paths_count_actual_expanded_bytes_through_limit_guard`
+- **고치기 전 실패 출력(`0f82951`)**: 17건 모두 `Failed: DID NOT RAISE ParseError`(render 시험에서는 `docx_tables.py:61: UserWarning: Overlapped entries` 경고 후 그대로 통과).
+- **고친 뒤 결과**: 단위 시험 모두 통과. `hostile` 서버에서 `zipbomb_docx`·`zipbomb_xlsx`·`zipbomb_pptx`·`zipbomb_odt`·`zipbomb_hwpx` 5건 모두 `0.001s`, 자손 RSS `0.0MiB`, `422 CORRUPT`로 차단됐다.
+
+### B-03 — 잘린 ZIP의 내장 ZIP 오판
+
+- **원인**: 앞 10%·50%만 남긴 DOCX(`trunc10_docx`·`trunc50_docx`)에서 바깥 ZIP의 EOCD가 잘려 나가자 파이썬 `zipfile`이 앞부분에 비압축(`ZIP_STORED`)으로 들어 있던 내장 차트 `.xlsx`의 EOCD를 찾아내 `detect.py`가 형식을 `XLSX`로 오판했다(실측: `min_header_offset=4794`·`14398`, 파일 끝 서명 불일치).
+- **고친 방법**: `limits.check_zip_bounds`에서 (1) EOCD(`PK\x05\x06`)가 `len(data) - 22 - len(archive.comment)` 위치에 있고 주석 길이가 맞는지, (2) ZIP64 locator(`PK\x06\x07`) 유무를 반영해 중앙 디렉터리 끝이 EOCD(또는 ZIP64 EOCD) 시작과 맞는지, (3) 첫 로컬 헤더 위치가 파일 시작(0바이트)인지 검사해 어긋나면 `CORRUPT`를 올린다. `open_zip_archive`가 이를 항상 부르므로 `detect.py` 단계에서 오판을 막는다.
+- **시험 이름**: `test_b03_detect_rejects_truncated_docx_with_embedded_xlsx_as_corrupt`, `test_b03_detect_rejects_zip_with_trailing_or_leading_garbage`.
+- **고치기 전 실패 출력(`0f82951`)**: 두 시험 모두 `Failed: DID NOT RAISE ParseError`(내장 XLSX를 정상 `XLSX`로 판별).
+- **고친 뒤 결과**: 단위 시험 통과. `hostile` 서버에서 `trunc10_docx`·`trunc50_docx` 모두 `200 OK`(0.255s) → `422 CORRUPT`(0.001s, 0.0MiB)로 개선됐다.
+
+### B-04 — XML 깊이 상한
+
+- **원인**: `xml_tree.py`에만 `MAX_XML_DEPTH = 256`이 있었고, `ooxml.parse_part`·`docx/tree.py`·`hwpx/document.py`·`render/docx_tables.py`·`render/pptx_text.py`에는 요소 중첩 깊이 상한이 없었다. 특히 hwpx는 알 수 없는 태그를 건너뛰며 20만 단계 중첩 XML(`xml_deep_nested_hwpx`)을 `200 OK`로 통과시켰다.
+- **고친 방법**: 커밋 `77a187b`에서 `ooxml.parse_part`의 `StartElementHandler`·`EndElementHandler` 래퍼에서 요소 깊이를 세어 `guard.limits.max_xml_depth`(600)를 넘으면 즉시 `LIMIT_EXCEEDED`를 올리게 했다. `parse_part`는 hwpx·docx(`docx/tree.py`)·xlsx·odf·pptx(`xml_tree.py`) 모두가 거치므로 모르는 태그와 docx 버림 하위 트리(`<w:del>` 등)까지 빠짐없이 막는다. `xml_tree.py`도 `guard.limits.max_xml_depth`를 따르게 맞췄고, `expat`을 직접 쓰는 `render/docx_tables.py`(`_table_styles`·`_rewrite_part`)와 `render/pptx_text.py`(`_set_insets`)에도 같은 깊이 검사를 걸었다.
+- **시험 이름**: `test_b04_hwpx_rejects_deep_nested_unknown_xml_tags`, `test_b04_docx_rejects_deep_nested_xml[body|dropped-subtree]`, `test_b04_ooxml_sax_xlsx_rejects_deep_nested_xml`, `test_b04_xml_tree_pptx_and_odt_reject_deep_nested_xml`, `test_b04_render_docx_tables_rejects_deep_nested_xml`, `test_b04_xml_depth_boundary_passes_at_limit_and_fails_above_limit`.
+- **고치기 전 실패 출력(`0f82951`)**: hwpx·docx(body/dropped-subtree)·xlsx(SAX)·docx_tables 5건 모두 `Failed: DID NOT RAISE ParseError`.
+- **고친 뒤 결과**: 7건 모두 통과(경계값 깊이 8 통과·9 차단 포함). `hostile` 서버에서 `xml_deep_nested_hwpx`가 `200 OK`(0.457s, 57.0MiB) → `422 LIMIT_EXCEEDED`(0.001s, 0.0MiB)로 개선됐다(20만 단계 입력은 1.4MB/2.5KB 압축비 ~600배로 `detect()`에서 먼저 막히고, 1MiB 미만인 깊이 1,000 입력은 단위 시험이 XML 깊이 검사를 직접 검증한다).
+
+### B-05 — PDF 쪽 수 선검사
+
+- **원인**: `engines/pdf/engine.py:247-278`이 `len(document)`를 상한과 비교하지 않고 쪽 순회를 시작해, `ctx.emit_page`가 100,000쪽까지 스트리밍한 뒤 100,001쪽에서야 `LIMIT_EXCEEDED`를 올렸다. 그 결과 호출자는 HTTP 422가 아니라 HTTP 200 스트림 끝의 `error.json`을 7.89초 뒤에 받았다.
+- **고친 방법**: `LimitGuard.check_pages(count)`를 추가하고, `engines/pdf/engine.py`에서 `page_count = len(document)` 직후(쪽 순회와 첫 `emit_page` 호출 전)에 `guard.check_pages(page_count)`를 호출하게 했다.
+- **시험 이름**: `test_b05_pdf_many_pages_rejected_before_emitting_any_page`, `test_b05_pdf_120k_pages_rejected_within_one_second_without_emitting`.
+- **고치기 전 실패 출력(`0f82951`)**: 직접 `convert_pdf`는 `Failed: DID NOT RAISE ParseError`, 12만 쪽 `PdfEngine.parse`는 `AssertionError: assert [1, 2, 3, 4, 5, 6, ...] == []`(100,000쪽 내보낸 뒤 실패).
+- **고친 뒤 결과**: 두 시험 모두 통과(12만 쪽 PDF가 0쪽 방출, 0.01초 안팎에 `LIMIT_EXCEEDED`). `hostile` 서버에서 `pdf_many_pages`가 `200 LIMIT_EXCEEDED`(7.893s, 118.1MiB) → `422 LIMIT_EXCEEDED`(0.247s, 51.8MiB)로 개선됐다.
+
+### B-06 — PDF 쪽 트리 순환 검사
+
+- **원인**: PDFium의 공개 C API는 쪽 트리(`/Kids`) 간접 객체 그래프를 노출하지 않으며, `build_cyclic_pdf()`(`/Type /Pages /Count 1 /Kids [3 0 R 2 0 R]`)에 대해 `len(document)`를 `1`로 보고하고 0번 쪽(`3 0 R`)을 정상 반환해 순환 참조가 `200 OK`로 통과했다.
+- **판정 방법과 고친 내용**: `src/docengine/engines/pdf/page_tree.py`에 `check_page_tree_cycles`를 구현해 `engines/pdf/engine.py`에서 `check_pages` 직후 호출한다.
+  1. 바이너리 `stream ... endstream` 본문을 건너뛰며 간접 객체(`N G obj`)와 마지막 trailer/xref의 `/Root` 참조를 수집하고, 비암호화 FlateDecode `/Type /ObjStm` 압축 객체 스트림도 상한 안에서 풀어 포함한다.
+  2. `/Catalog`의 `/Pages` 루트에서 시작해 반복 깊이 우선 탐색(DFS)으로 `/Kids`(인라인 배열과 간접 참조 배열 모두 지원)를 따라간다. 명시적 잎 쪽(`/Type /Page`) 안의 주석·양식 `/Kids`는 따라가지 않는다.
+  3. 현재 조상 경로(`visiting`)에 이미 있는 노드로 되돌아가는 간선(자기 순환·다중 노드 순환·간접 `/Kids` 참조 순환)이 나오면 `ParseError(ErrorCode.CORRUPT)`를 올린다. 형제 간 잎 쪽 재사용(비순환 DAG, `visited`)과 쪽 트리 밖 객체 순환(`4 0 obj 5 0 R` ↔ `5 0 obj 4 0 R`)은 PDFium이 정상 처리하면 허용한다.
+- **시험 이름**: `test_b06_pdf_cyclic_page_tree_rejected_as_corrupt[self-loop|two-node-cycle|indirect-kids-cycle]`, `test_b06_pdf_non_page_tree_cycle_parses_normal_page`.
+- **고치기 전 실패 출력(`0f82951`)**: 순환 3종 모두 `Failed: DID NOT RAISE ParseError`.
+- **고친 뒤 결과**: 4건 모두 통과. `hostile` 서버에서 `pdf_cyclic_refs`가 `200 OK`(0.248s) → `422 CORRUPT`(0.248s, 51.8MiB)로 개선됐다.
+
+## 4. 기존 메모리 상한 시험 픽스처 조정(지휘자 승인)
+
+공통 확인 명령(`tests/acceptance/test_req_eng_004_memory_limit.py`) 실행 시 두 시험이 새 압축비 상한(300배)에 먼저 걸려 실패했다.
+- `test_docx_whose_xml_parser_runs_out_of_memory_ends_with_limit_exceeded`: `memory_bombs.docx_long_element_name(64)`가 64MiB XML을 `ZIP_DEFLATED`(압축비 1,026.9배)로 만들어 expat OOM(`RLIMIT_AS` 256MiB) 도달 전에 `detect()`가 압축비 상한으로 차단했다.
+- `test_cli_bomb_ends_with_limit_exceeded_within_the_memory_limit[hwpx_long_section_number]`: CLI 자체는 종료 코드 3과 `LIMIT_EXCEEDED`로 통과했으나, 시험 도우미 `bomb_format(path)`가 형식을 얻으려 호출한 `detect()`에서 `hwpx_long_section_number`(압축비 665.9배)가 차단됐다.
+
+지휘자 승인(`letter-873`)을 받아 별도 커밋으로 `tests/acceptance/memory_bombs.py`의 위 두 픽스처 XML 항목만 `ZIP_STORED`로 바꾸고 `test_req_eng_004_memory_limit.py`의 단언은 그대로 두었다. 이로써 두 시험이 원래 목적인 `RLIMIT_AS` 메모리 상한 경로를 계속 검증하며, 원래의 고압축 `ZIP_DEFLATED` 입력(docx·hwpx 압축비 ~1,000배)이 압축비 상한으로 `LIMIT_EXCEEDED`가 됨은 `tests/unit/engines/test_hostile_hardening.py`의 `test_b02_single_member_high_ratio_bomb_without_duplicates_rejected[docx]`·`[hwpx]`와 `test_b02_single_128mib_member_without_duplicates_rejected_in_xlsx`가 별도로 검증한다.
+
+## 5. 깨진·악성 입력 54건 비교 (`hostile`)
+
+실행 명령(`git archive 77a187b` 사본, 포트 `18161`, 시드 `16`, 원자료 `data/bench/harden16/hostile-77a187b/{summary.json,summary.md}`):
+
+```bash
+TMPDIR=data/tmp REA_HWP_CORPUS=<hwp-corpus 경로> \
+PYTHONPATH=data/bench/harden16/src-77a187b/src \
+uv run --python 3.12 python tools/stress/run.py hostile \
+  --port 18161 --seed 16 --out data/bench/harden16/hostile-77a187b
+```
+
+- 총 악성 입력: 54건, 서버 생존: 54/54(사망 0회), 직후 정상 카나리: 54/54 성공, XXE 노출: 0건.
+- 30초 안정화 뒤 잔류(`summary.json`의 `after_settle`): `descendant_count=0`, `zombie_count=0`, `soffice_proc_count=0`, `docker_lo_delta=0`.
+
+| 입력 이름 | 분류 | baseline16 상태/코드 | baseline16 시간(s)/RSS(MiB) | harden16 상태/코드 | harden16 시간(s)/RSS(MiB) | 직후 정상 변환 | 비고 |
+|---|---|---|---|---|---|---|---|
+| `trunc10_hwp` | truncated | 422 `CORRUPT` | 0.011s / 0.0 | 422 `CORRUPT` | 0.037s / 0.0 | OK(hwp,0.31s) | 동일 |
+| `trunc50_hwp` | truncated | 422 `CORRUPT` | 0.001s / 0.0 | 422 `CORRUPT` | 0.001s / 0.0 | OK(hwpx,0.25s) | 동일 |
+| `trunc10_hwpx` | truncated | 422 `CORRUPT` | 0.001s / 0.0 | 422 `CORRUPT` | 0.001s / 0.0 | OK(pdf,0.28s) | 동일 |
+| `trunc50_hwpx` | truncated | 422 `CORRUPT` | 0.001s / 0.0 | 422 `CORRUPT` | 0.001s / 0.0 | OK(docx,1.37s) | 동일 |
+| `trunc10_docx` | truncated | 200 `OK` | 0.255s / 51.9 | **422 `CORRUPT`** | 0.001s / 0.0 | OK(hwp,0.31s) | B-03 해결 |
+| `trunc50_docx` | truncated | 200 `OK` | 0.255s / 52.0 | **422 `CORRUPT`** | 0.001s / 0.0 | OK(hwpx,0.25s) | B-03 해결 |
+| `trunc10_xlsx` | truncated | 422 `CORRUPT` | 0.001s / 0.0 | 422 `CORRUPT` | 0.001s / 0.0 | OK(pdf,0.29s) | 동일 |
+| `trunc50_xlsx` | truncated | 422 `CORRUPT` | 0.001s / 0.0 | 422 `CORRUPT` | 0.001s / 0.0 | OK(docx,1.34s) | 동일 |
+| `trunc10_pptx` | truncated | 422 `CORRUPT` | 0.001s / 0.0 | 422 `CORRUPT` | 0.001s / 0.0 | OK(hwp,0.33s) | 동일 |
+| `trunc50_pptx` | truncated | 422 `CORRUPT` | 0.001s / 0.0 | 422 `CORRUPT` | 0.001s / 0.0 | OK(hwpx,0.26s) | 동일 |
+| `trunc10_pdf` | truncated | 422 `CORRUPT` | 0.239s / 51.7 | 422 `CORRUPT` | 0.267s / 51.7 | OK(pdf,0.30s) | 동일 |
+| `trunc50_pdf` | truncated | 422 `CORRUPT` | 0.240s / 51.8 | 422 `CORRUPT` | 0.265s / 51.8 | OK(docx,1.45s) | 동일 |
+| `trunc10_image` | truncated | 422 `CORRUPT` | 0.401s / 60.3 | 422 `CORRUPT` | 0.529s / 137.4 | OK(hwp,0.42s) | 동일 |
+| `trunc50_image` | truncated | 422 `CORRUPT` | 0.402s / 60.6 | 422 `CORRUPT` | 0.497s / 136.7 | OK(hwpx,0.31s) | 동일 |
+| `empty_hwp` | empty | 415 `UNSUPPORTED_FORMAT` | 0.001s / 0.0 | 415 `UNSUPPORTED_FORMAT` | 0.002s / 0.0 | OK(pdf,0.39s) | 동일 |
+| `empty_hwpx` | empty | 415 `UNSUPPORTED_FORMAT` | 0.001s / 0.0 | 415 `UNSUPPORTED_FORMAT` | 0.001s / 0.0 | OK(docx,1.49s) | 동일 |
+| `empty_docx` | empty | 415 `UNSUPPORTED_FORMAT` | 0.001s / 0.0 | 415 `UNSUPPORTED_FORMAT` | 0.001s / 0.0 | OK(hwp,0.45s) | 동일 |
+| `empty_xlsx` | empty | 415 `UNSUPPORTED_FORMAT` | 0.001s / 0.0 | 415 `UNSUPPORTED_FORMAT` | 0.001s / 0.0 | OK(hwpx,0.30s) | 동일 |
+| `empty_pptx` | empty | 415 `UNSUPPORTED_FORMAT` | 0.001s / 0.0 | 415 `UNSUPPORTED_FORMAT` | 0.001s / 0.0 | OK(pdf,0.33s) | 동일 |
+| `empty_pdf` | empty | 415 `UNSUPPORTED_FORMAT` | 0.001s / 0.0 | 415 `UNSUPPORTED_FORMAT` | 0.001s / 0.0 | OK(docx,1.55s) | 동일 |
+| `empty_png` | empty | 415 `UNSUPPORTED_FORMAT` | 0.001s / 0.0 | 415 `UNSUPPORTED_FORMAT` | 0.001s / 0.0 | OK(hwp,0.36s) | 동일 |
+| `mismatch_pdf_as_docx` | mismatch | 200 `OK` | 0.281s / 53.8 | 200 `OK` | 0.413s / 42.4 | OK(hwpx,0.29s) | 동일 |
+| `mismatch_img_as_pdf` | mismatch | 200 `OK` | 1.952s / 577.4 | 200 `OK` | 2.101s / 565.3 | OK(pdf,0.32s) | 동일 |
+| `mismatch_hwp_as_xlsx` | mismatch | 200 `OK` | 0.311s / 62.6 | 200 `OK` | 0.347s / 56.0 | OK(docx,1.38s) | 동일 |
+| `mismatch_docx_as_hwp` | mismatch | 200 `OK` | 1.354s / 84.5 | 200 `OK` | 1.397s / 84.8 | OK(hwp,0.41s) | 동일 |
+| `mismatch_text_as_pdf` | mismatch | 415 `UNSUPPORTED_FORMAT` | 0.001s / 0.0 | 415 `UNSUPPORTED_FORMAT` | 0.001s / 0.0 | OK(hwpx,0.27s) | 동일 |
+| `mismatch_random_as_hwp` | mismatch | 415 `UNSUPPORTED_FORMAT` | 0.001s / 0.0 | 415 `UNSUPPORTED_FORMAT` | 0.001s / 0.0 | OK(pdf,0.30s) | 동일 |
+| `zipbomb_docx` | zip_bomb | 200 `OK` | 10.411s / 543.8 | **422 `CORRUPT`** | 0.001s / 0.0 | OK(docx,1.36s) | B-02 해결(중복 이름) |
+| `zipbomb_xlsx` | zip_bomb | 200 `OK` | 5.336s / 1,226.4 | **422 `CORRUPT`** | 0.001s / 0.0 | OK(hwp,0.31s) | B-02 해결(중복 이름) |
+| `zipbomb_pptx` | zip_bomb | 200 `OK` | 1.766s / 242.5 | **422 `CORRUPT`** | 0.001s / 0.0 | OK(hwpx,0.26s) | B-02 해결(중복 이름) |
+| `zipbomb_hwpx` | zip_bomb | 422 `LIMIT_EXCEEDED` | 0.399s / 57.8 | **422 `CORRUPT`** | 0.001s / 0.0 | OK(pdf,0.28s) | B-02 중복 이름 선차단 |
+| `zipbomb_odt` | zip_bomb | 200 `OK` | 1.793s / 275.0 | **422 `CORRUPT`** | 0.001s / 0.0 | OK(docx,1.34s) | B-02 해결(중복 이름) |
+| `zipbomb_nested_docx` | zip_bomb_nested | 200 `OK` | 1.118s / 83.3 | 200 `OK` | 1.107s / 83.5 | OK(hwp,0.31s) | 동일 |
+| `zipbomb_nested_hwpx` | zip_bomb_nested | 200 `OK` | 0.238s / 51.6 | 200 `OK` | 0.257s / 51.7 | OK(hwpx,0.25s) | 동일 |
+| `zipbomb_many_members_docx` | zip_bomb_many_members | 200 `OK` | 102.943s / 269.1 | **422 `LIMIT_EXCEEDED`** | 0.584s / 0.0 | OK(pdf,0.28s) | B-01 해결 |
+| `xml_billion_laughs_docx` | xml_entity | 422 `CORRUPT` | 0.241s / 51.6 | 422 `CORRUPT` | 0.248s / 51.7 | OK(docx,1.34s) | 동일 |
+| `xml_billion_laughs_hwpx` | xml_entity | 422 `CORRUPT` | 0.241s / 51.6 | 422 `CORRUPT` | 0.255s / 51.7 | OK(hwp,0.32s) | 동일 |
+| `xml_xxe_docx` | xml_xxe | 422 `CORRUPT` | 0.240s / 51.7 | 422 `CORRUPT` | 0.253s / 51.7 | OK(hwpx,0.25s) | 동일 |
+| `xml_xxe_hwpx` | xml_xxe | 422 `CORRUPT` | 0.241s / 51.6 | 422 `CORRUPT` | 0.251s / 51.6 | OK(pdf,0.28s) | 동일 |
+| `xml_deep_nested_docx` | xml_deep | 422 `LIMIT_EXCEEDED` | 0.548s / 108.4 | 422 `LIMIT_EXCEEDED` | 0.001s / 0.0 | OK(docx,1.35s) | B-04 조기 차단 |
+| `xml_deep_nested_hwpx` | xml_deep | 200 `OK` | 0.457s / 57.0 | **422 `LIMIT_EXCEEDED`** | 0.001s / 0.0 | OK(hwp,0.32s) | B-04 해결 |
+| `xlsx_sparse_huge_dim` | xlsx_huge | 422 `LIMIT_EXCEEDED` | 0.236s / 51.6 | 422 `LIMIT_EXCEEDED` | 0.249s / 51.7 | OK(hwpx,0.25s) | 동일 |
+| `xlsx_millions_cells` | xlsx_huge | 422 `LIMIT_EXCEEDED` | 3.587s / 254.6 | 422 `LIMIT_EXCEEDED` | 3.616s / 253.8 | OK(pdf,0.28s) | 동일 |
+| `image_huge_png` | image_bomb | 422 `LIMIT_EXCEEDED` | 0.407s / 60.1 | 422 `LIMIT_EXCEEDED` | 0.404s / 59.2 | OK(docx,1.41s) | 동일 |
+| `image_corrupt_png` | image_corrupt | 422 `CORRUPT` | 0.398s / 60.3 | 422 `CORRUPT` | 0.403s / 59.7 | OK(hwp,0.31s) | 동일 |
+| `image_corrupt_jpeg` | image_corrupt | 422 `CORRUPT` | 0.401s / 60.4 | 422 `CORRUPT` | 0.411s / 58.6 | OK(hwpx,0.25s) | 동일 |
+| `pdf_many_pages` | pdf_hostile | 200 `LIMIT_EXCEEDED` | 7.893s / 118.1 | **422 `LIMIT_EXCEEDED`** | 0.247s / 51.8 | OK(pdf,0.28s) | B-05 해결(200→422) |
+| `pdf_cyclic_refs` | pdf_hostile | 200 `OK` | 0.248s / 52.0 | **422 `CORRUPT`** | 0.248s / 51.8 | OK(docx,1.30s) | B-06 해결 |
+| `pdf_corrupt_xref` | pdf_hostile | 422 `CORRUPT` | 0.237s / 51.6 | 422 `CORRUPT` | 0.249s / 51.8 | OK(hwp,0.31s) | 동일 |
+| `encrypted_docx` | encrypted | 422 `ENCRYPTED` | 0.001s / 0.0 | 422 `ENCRYPTED` | 0.001s / 0.0 | OK(hwpx,0.24s) | 동일 |
+| `encrypted_hwp_corpus` | encrypted | 422 `ENCRYPTED` | 0.001s / 0.0 | 422 `ENCRYPTED` | 0.001s / 0.0 | OK(pdf,0.28s) | 동일 |
+| `encrypted_hwpx_corpus` | encrypted | 422 `ENCRYPTED` | 0.001s / 0.0 | 422 `ENCRYPTED` | 0.001s / 0.0 | OK(docx,1.37s) | 동일 |
+| `hwp_ole_header_random` | hwp_corrupt | 422 `CORRUPT` | 0.001s / 0.0 | 422 `CORRUPT` | 0.001s / 0.0 | OK(hwp,0.31s) | 동일 |
+| `hwp_ole_magic_random` | hwp_corrupt | 422 `CORRUPT` | 0.001s / 0.0 | 422 `CORRUPT` | 0.001s / 0.0 | OK(hwpx,0.25s) | 동일 |
+
+## 6. 기본 동작 불변 확인 (공개 말뭉치 표본 80건)
+
+출발 커밋 `1cc7838`과 끝 커밋 `77a187b`의 `git archive` 사본(`data/bench/harden16/src-1cc7838`, `data/bench/harden16/src-77a187b`)을 `PYTHONPATH`로 분리해 `docengine parse`와 `docengine md` 출력을 비교했다(원자료: `data/bench/harden16/invariance-1cc7838-vs-77a187b/summary.json`, 총 소요 196.13초).
+
+- **선택 규칙**: `random.Random(16)` 고정 시드(지휘자 승인 `letter-867`). 각 목록을 경로 오름차순으로 정렬한 뒤 암호 문서를 제외하고 표본 추출했다.
+  - `hwp` 15건: `corpus/manifest/h1.csv`
+  - `hwpx` 15건: `REA_HWP_CORPUS` 아래 `*.hwpx` (46건)
+  - `docx` 10건·`pptx` 5건: `corpus/manifest/o-office.csv`
+  - `xlsx` 10건: `corpus/manifest/o-office.csv` 전체 6건 + `corpus/manifest/parse-gold.csv` 공개 xlsx 중 중복 제외 4건
+  - `odt` 2건·`ods` 2건·`odp` 1건(합계 5건): `data/odf-sample/`
+  - `pdf` 20건: `corpus/manifest/p-pdf.csv`
+
+| 형식 | 출처 | 파일 수 | 정본 JSON 바이트 완전 일치 | 정본 JSON 일치(`engine_log.timings` 제외) | markdown 바이트 완전 일치 | 차이 건수 |
+|---|---|---:|---:|---:|---:|---:|
+| hwp | `h1.csv` | 15 | 0 | 15 | 15 | 0 |
+| hwpx | `REA_HWP_CORPUS` | 15 | 15 | 15 | 15 | 0 |
+| docx | `o-office.csv` | 10 | 10 | 10 | 10 | 0 |
+| pptx | `o-office.csv` | 5 | 5 | 5 | 5 | 0 |
+| xlsx | `o-office.csv` + `parse-gold.csv` | 10 | 10 | 10 | 10 | 0 |
+| odt / ods / odp | `data/odf-sample` | 5 | 5 | 5 | 5 | 0 |
+| pdf | `p-pdf.csv` | 20 | 1 | 20 | 20 | 0 |
+| **합계** | | **80** | **46** | **80** | **80** | **0** |
+
+`hwp` 15건과 `pdf` 19건에서 정본 JSON 원시 바이트가 다른 이유는 두 엔진이 `engine_log.timings`에 실행 시점의 밀리초 경과 시간을 기록하기 때문이며, `timings`를 비우고 비교한 정본 JSON은 80/80 모두 완전 일치했다. ZIP 기반 45건과 markdown 80건 전체는 원시 바이트까지 100% 일치했다.
+
+<details>
+<summary>표본 80건 전체 목록 (seed=16)</summary>
+
+- **hwp (15건)**: `oss/hwp-rs/crates__hwp__tests__integration__project__files__color_fill.hwp`, `oss/hwp-rs/crates__hwp__tests__integration__project__files__hello_world.hwp`, `oss/rhwp/hwp-img-001.hwp`, `oss/rhwp/hwp3-sample14-hwp5.hwp`, `oss/rhwp/hwpctl_Action_Table__v1.1.hwp`, `oss/rhwp/img-start-001.hwp`, `oss/rhwp/issue5447__묶은세로막대형-계열명변경.hwp`, `oss/rhwp/issue5652__가로막대형_하나만있을떄_단일시리즈제목-점추가.hwp`, `oss/rhwp/issue5652__묶은세로막대형-라벨변경.hwp`, `oss/rhwp/pic-crop-01.hwp`, `oss/rhwp/re-eng-words-dotum-times-empty-hancom.hwp`, `oss/rhwp/re-font-batangche-hancom.hwp`, `oss/rhwp/table_scattered_header_rowbreak.hwp`, `oss/rhwp/누름틀-2024.hwp`, `public/kr_156369049_189351114.hwp`
+- **hwpx (15건)**: `_clones/hwpjs/legacy/rust/crates/hwp-core/tests/fixtures/borderfill.hwpx`, `facename2.hwpx`, `headerfooter.hwpx`, `latex.hwpx`, `lists-bullet.hwpx`, `matrix.hwpx`, `multicolumns-in-common-controls.hwpx`, `multicolumns-widths.hwpx`, `sample-5017.hwpx`, `shapepict-scaled.hwpx`, `tabdef.hwpx`, `table-caption.hwpx`, `table-position.hwpx`, `textbox.hwpx`, `underline-styles.hwpx`
+- **docx (10건)**: `docx-sample/lo-timing-20261101/govuk__Encouraging_employers_to_advertise_jobs_as_flexible.docx`, `lo-core__FDO78292.docx`, `lo-core__cjklist30.docx`, `lo-core__fdo76316.docx`, `lo-core__tdf107111.docx`, `oasis__kmip-spec-v2.1-os.docx`, `oasis__odata-v4.01-os-part1-protocol.docx`, `oasis__odata-v4.01-os-part2-url-conventions.docx`, `oasis__taxii-v2.1-os.docx`, `poi__saut_page.docx`
+- **pptx (5건)**: `pptx-sample/lo-core/bnc887225.pptx`, `numfmt.pptx`, `smartart-vertical-box-list.pptx`, `tdf149551_SmartArt_Pyramid.pptx`, `tdf149697.pptx`
+- **xlsx (10건)**: `xlsx-judge/poi/test-data/spreadsheet/49156.xlsx`, `56644.xlsx`, `StructuredRefs-lots-with-lookups.xlsx`, `Tables.xlsx`, `customIndexedColors.xlsx`, `dataValidationTableRange.xlsx`, `45540_classic_Footer.xlsx`, `52348.xlsx`, `DateFormatTests.xlsx`, `ExcelTables.xlsx`
+- **odt·ods·odp (5건)**: `odf-sample/lo-core/feature_table_text.odt`, `tdf107392.odt`, `pivot-table-num-fmt.ods`, `tdf165383.ods`, `tdf100348_Fontwork2TextWarp.odp`
+- **pdf (20건)**: `odl-bench/pdfs/01030000000004.pdf`, `01030000000006.pdf`, `01030000000017.pdf`, `01030000000021.pdf`, `01030000000032.pdf`, `01030000000043.pdf`, `01030000000078.pdf`, `01030000000082.pdf`, `01030000000114.pdf`, `01030000000117.pdf`, `01030000000118.pdf`, `01030000000122.pdf`, `01030000000124.pdf`, `01030000000126.pdf`, `01030000000128.pdf`, `01030000000157.pdf`, `01030000000168.pdf`, `01030000000179.pdf`, `01030000000180.pdf`, `01030000000187.pdf`
+
+</details>
+
+## 7. 검증 요약
+
+- 린트·서식·타입 검사: `uv run --python 3.12 ruff check src tests tools`, `uv run --python 3.12 ruff format --check src tests tools`(401개 파일), `uv run --python 3.12 mypy src`(157개 소스 파일) 모두 통과했다.
+- 단위·인수 시험(커밋 `41e8c14` 기준):
+  - `tests/unit/engines/test_hostile_hardening.py`: 40 passed(1.83초).
+  - `tests/unit/engines/test_pdf_engine.py`: 27 passed(1.55초).
+  - `tests/unit/engines/{test_docx_tables,test_pptx_text,test_xlsx_korean_print}.py`, `tests/acceptance/{test_req_eng_002_signature,test_req_eng_004_limits}.py`: 145 passed(5.78초).
+  - `tests/acceptance/test_req_eng_013_hwpx_engine.py`: 전부 통과.
+  - `tests/acceptance/test_req_eng_004_memory_limit.py` (`-k "xml_parser or hwpx_long_section_number"`): 4 passed(99.56초).
+- 공통 확인 명령(`test_req_srv_020_server.py`, `test_req_srv_023_streaming.py`, `test_req_srv_025_result_keys.py`, `test_req_eng_004_memory_limit.py`)과 바뀐 단위 시험(`tests/unit/engines/test_hostile_hardening.py`), 전체 `pytest` 결과는 마지막 커밋에서 실행해 `check` 줄과 완료 보고에 남긴다.
