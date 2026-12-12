@@ -227,12 +227,18 @@ def test_req_srv_036_text_log_format_and_no_duplicate_uvicorn_access_log(
     with TestClient(app) as client:
         resp = client.get("/v1/health", headers={"X-Request-Id": "text-log-1"})
         assert resp.status_code == 200
+        # %0A 줄바꿈을 담은 모르는 작업 ID 경로도 text 로그에서 한 줄로 이스케이프되고 job_id를 오염시키지 않는다(m1).
+        injected = client.get("/v1/jobs/%0Afake_injected=1", headers={"X-Request-Id": "text-log-2"})
+        assert injected.status_code == 404
 
-    err = capsys.readouterr().err.strip()
-    assert err
-    assert not err.startswith("{")
-    assert "request_id=text-log-1" in err
-    assert "path=/v1/health" in err
+    err_lines = [line for line in capsys.readouterr().err.splitlines() if line.strip()]
+    assert len(err_lines) == 2
+    assert not err_lines[0].startswith("{")
+    assert "request_id=text-log-1" in err_lines[0]
+    assert "path=/v1/health" in err_lines[0]
+    assert "request_id=text-log-2" in err_lines[1]
+    assert "\\n" in err_lines[1]
+    assert "job_id=-" in err_lines[1]
 
     # 실제 docengine serve(uvicorn) 기동 시 uvicorn.access 중복 접근 로그 없이 JSON 한 줄만 나간다.
     port = _free_port()

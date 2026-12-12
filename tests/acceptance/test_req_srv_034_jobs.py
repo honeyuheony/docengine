@@ -125,6 +125,13 @@ def test_req_srv_034_submit_poll_result_matches_convert_and_uses_unpredictable_i
             sealed = [(m.name, archive.extractfile(m).read()) for m in archive.getmembers()]  # type: ignore[union-attr]
         verify_package(decrypt_package(sealed, key))
 
+        # 완료된 작업은 민감 입력(암호·키·파일 이름·원본 바이트)을 메모리에 남기지 않는다(m4).
+        enc_record = app.state.jobs._jobs[enc_urls["job_id"]]
+        assert enc_record.password is None
+        assert enc_record.package_key is None
+        assert enc_record.filename == ""
+        assert enc_record.input_bytes is None
+
         # 모르는 id는 404와 작업 상태 본문(not_found)을 돌려준다.
         unknown = client.get("/v1/jobs/00000000000000000000000000000000")
         assert unknown.status_code == 404
@@ -197,6 +204,10 @@ def test_req_srv_034_result_is_409_while_running_and_returns_error_when_failed()
         bad_result = client.get(bad_urls["result_url"])
         assert bad_result.status_code == 422
         assert bad_result.json()["error"] == "CORRUPT"
+        # 완료된 작업 삭제와 실패 작업 종료 뒤에는 보관 총량이 0으로 돌아온다(O3).
+        assert client.delete(urls["status_url"]).status_code == 200
+        assert app.state.jobs.store_bytes == 0
+        assert "docengine_job_store_bytes 0\n" in client.get("/metrics").text
 
 
 def test_req_srv_034_retention_expires_result_and_releases_store_bytes() -> None:
@@ -228,18 +239,19 @@ def test_req_srv_034_store_byte_limit_and_queue_limit_reject_with_503_and_retry_
         ServerConfig(
             max_active=1,
             ready_interval_seconds=3600.0,
-            job_store_max_bytes=512,
+            job_store_max_bytes=700,
             retry_after_seconds=9,
         )
     )
     with TestClient(app) as client:
-        # 400B 업로드는 한도(512B) 안이라 통과한다.
+        # 360B 업로드와 그 markdown 결과(~400B)는 한도(700B) 안이라 성공한다.
         first = client.post("/v1/jobs", files={"file": ("a.txt", b"hello world\n" * 30)}, data={"outputs": "markdown"})
         assert first.status_code == 202
         first_urls = first.json()
         wait_until(lambda: client.get(first_urls["status_url"]).json()["status"] == "succeeded")
+        assert 0 < app.state.jobs.store_bytes <= 700
 
-        # 결과가 메모리에 남아 총량 상한을 채우므로 다음 400B 제출은 503 BUSY로 거절한다.
+        # 결과가 메모리에 남아 총량 상한을 채우므로 다음 360B 제출은 503 BUSY로 거절한다.
         second = client.post("/v1/jobs", files={"file": ("b.txt", b"hello world\n" * 30)}, data={"outputs": "markdown"})
         assert second.status_code == 503
         assert second.json()["error"] == "BUSY"
@@ -280,9 +292,44 @@ def test_req_srv_034_store_byte_limit_and_queue_limit_reject_with_503_and_retry_
         assert j3.json()["error"] == "BUSY"
         assert j3.headers["retry-after"] == "6"
 
-        # 정리: 실행 중·대기 중 작업 취소
+        # 정리: 실행 중·대기 중 작업 취소 후 총량이 0으로 돌아온다.
         client.delete(j2.json()["status_url"])
         client.delete(j1.json()["status_url"])
+        wait_until(lambda: q_app.state.jobs.store_bytes == 0)
+
+    # 3) 업로드가 상한 안이더라도 변환 결과가 job_store_max_bytes를 넘으면 저장하지 않고 failed로 두고 총량 0을 유지한다(O2).
+    cap_app = create_app(
+        ServerConfig(
+            max_active=1,
+            ready_interval_seconds=3600.0,
+            job_store_max_bytes=2000,
+        )
+    )
+    with TestClient(cap_app) as client:
+        medium_txt = b"docengine result cap test line.\n" * 50  # 1,600B (< 2,000B)
+        over_multi = client.post(
+            "/v1/jobs",
+            files={"file": ("cap.txt", medium_txt)},
+            data={"outputs": "canonical,markdown,chunks"},
+        )
+        assert over_multi.status_code == 202
+        over_urls = over_multi.json()
+        wait_until(lambda: client.get(over_urls["status_url"]).json()["status"] == "failed")
+        assert client.get(over_urls["status_url"]).json()["error"]["error"] == "LIMIT_EXCEEDED"
+        assert client.get(over_urls["result_url"]).status_code == 422
+        assert cap_app.state.jobs.store_bytes == 0
+        assert "docengine_job_store_bytes 0\n" in client.get("/metrics").text
+
+        over_pkg = client.post(
+            "/v1/jobs",
+            files={"file": ("cap_pkg.txt", medium_txt)},
+            data={"outputs": "package"},
+        )
+        assert over_pkg.status_code == 202
+        pkg_urls = over_pkg.json()
+        wait_until(lambda: client.get(pkg_urls["status_url"]).json()["status"] == "failed")
+        assert client.get(pkg_urls["status_url"]).json()["error"]["error"] == "LIMIT_EXCEEDED"
+        assert cap_app.state.jobs.store_bytes == 0
 
 
 def test_req_srv_034_delete_cancels_queued_and_running_job_and_recycles_worker() -> None:
@@ -323,6 +370,8 @@ def test_req_srv_034_delete_cancels_queued_and_running_job_and_recycles_worker()
             )
         )
         assert app.state.pool.worker_pids()[0] != pid_before
+        assert app.state.jobs.store_bytes == 0
+        assert "docengine_job_store_bytes 0\n" in client.get("/metrics").text
 
         # 교체된 새 작업자에서 다음 작업이 정상 성공한다.
         j3 = client.post("/v1/jobs", files={"file": ("after.txt", b"ok after cancel\n")}, data={"outputs": "markdown"})
@@ -348,6 +397,8 @@ def test_req_srv_034_timeout_fails_job_with_timeout_and_recycles_worker() -> Non
         res = client.get(urls["result_url"])
         assert res.status_code == 504
         assert res.json()["error"] == "TIMEOUT"
+        assert app.state.jobs.store_bytes == 0
+        assert "docengine_job_store_bytes 0\n" in client.get("/metrics").text
 
         wait_until(
             lambda: (
@@ -386,6 +437,66 @@ def test_req_srv_034_interactive_convert_gets_worker_while_jobs_fill_max_active_
 
         for item in submitted:
             client.delete(item["status_url"])
+
+
+def test_req_srv_034_interactive_convert_preempts_waiting_job_on_same_worker_pool() -> None:
+    """작업이 먼저 WorkerPool 대기열에 들어가도 뒤늦은 대화형 /v1/convert가 작업자를 먼저 배정받는다(O3)."""
+    from datetime import datetime
+
+    app = create_app(ServerConfig(max_active=2, max_active_jobs=2, max_waiting=4, ready_interval_seconds=3600.0))
+    long_blocker_csv = _csv_bytes(70000)
+    medium_job_csv = _csv_bytes(20000)
+    slow_job_csv = _csv_bytes(45000)
+    results: dict[str, tuple[int, datetime]] = {}
+
+    with TestClient(app) as client:
+        wait_until(lambda: app.state.pool.snapshot().workers_idle == 2)
+
+        def run_blocker() -> None:
+            resp = client.post(
+                "/v1/convert", files={"file": ("blocker.csv", long_blocker_csv)}, data={"outputs": "markdown"}
+            )
+            results["blocker"] = (resp.status_code, datetime.now().astimezone())
+
+        def run_fast_interactive() -> None:
+            resp = client.post(
+                "/v1/convert", files={"file": ("urgent.txt", b"interactive first\n")}, data={"outputs": "markdown"}
+            )
+            results["interactive"] = (resp.status_code, datetime.now().astimezone())
+
+        # 작업자 1: 긴 대화형 요청(Gate 1/2 점유), 작업자 2: 중간 길이 비동기 작업 j0(Gate 0 점유)
+        t_blocker = threading.Thread(target=run_blocker, daemon=True)
+        t_blocker.start()
+        wait_until(lambda: app.state.pool.snapshot().workers_busy == 1)
+
+        j0 = client.post("/v1/jobs", files={"file": ("j0.csv", medium_job_csv)}, data={"outputs": "markdown"}).json()
+        wait_until(lambda: app.state.pool.snapshot().workers_busy == 2)
+
+        # 작업 j1이 먼저 WorkerPool 대기열(PRIORITY_JOB)에 진입한다(max_active_jobs=2라 2번째 디스패처가 즉시 pool.run 진입).
+        j1 = client.post(
+            "/v1/jobs", files={"file": ("slow_job.csv", slow_job_csv)}, data={"outputs": "markdown"}
+        ).json()
+        wait_until(lambda: len(app.state.jobs._acquiring) == 1)
+        wait_until(lambda: sum(len(q) for q in app.state.pool._waiters) == 1)
+
+        # 그 뒤에 들어온 대화형 요청(PRIORITY_INTERACTIVE)이 Gate 여유 슬롯을 통과해 WorkerPool 대기열에 들어간다.
+        t_interactive = threading.Thread(target=run_fast_interactive, daemon=True)
+        t_interactive.start()
+        wait_until(lambda: sum(len(q) for q in app.state.pool._waiters) == 2)
+
+        t_interactive.join(timeout=20.0)
+        wait_until(lambda: client.get(j1["status_url"]).json()["status"] == "succeeded", timeout=20.0)
+        t_blocker.join(timeout=20.0)
+        wait_until(lambda: client.get(j0["status_url"]).json()["status"] == "succeeded", timeout=20.0)
+
+        assert results["blocker"][0] == 200
+        assert results["interactive"][0] == 200
+        j1_started = datetime.fromisoformat(client.get(j1["status_url"]).json()["started_at"])
+        interactive_done = results["interactive"][1]
+        # j0이 먼저 끝날 때 대화형 요청이 j1보다 먼저 작업자를 얻어야 한다(PRIORITY_JOB=1 변이 시 j1이 먼저 시작해 실패).
+        assert (interactive_done - j1_started).total_seconds() < 0.2, (
+            f"대화형 요청이 대기 작업 j1보다 먼저 배정되지 않았다: interactive_done={interactive_done}, j1_started={j1_started}"
+        )
 
 
 def test_req_srv_034_queued_job_does_not_starve_under_continuous_interactive_traffic() -> None:
@@ -490,6 +601,23 @@ def test_req_srv_034_sigterm_fails_queued_jobs_and_drains_running_jobs() -> None
         # 실행 중이던 작업이 끝난 뒤 서버가 정상 종료하고 자손 0을 남긴다.
         proc.wait(timeout=25.0)
         assert _descendant_pids(proc.pid) == set()
+
+        # 실행 중이던 j1은 SIGTERM drain 안에서 200 성공 완료 로그를 남기고, 대기 j2는 503 BUSY 실패 로그를 남긴다(O3).
+        stderr_text = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr is not None else ""
+        job_events: dict[str, dict[str, Any]] = {}
+        for line in stderr_text.splitlines():
+            stripped = line.strip()
+            if not stripped.startswith("{"):
+                continue
+            rec = json.loads(stripped)
+            if rec.get("method") == "JOB" and isinstance(rec.get("job_id"), str):
+                job_events[rec["job_id"]] = rec
+        assert j1["job_id"] in job_events, f"실행 중 작업 j1 완료 로그가 없다: {job_events}"
+        assert job_events[j1["job_id"]]["status"] == 200
+        assert job_events[j1["job_id"]]["error_code"] is None
+        assert j2["job_id"] in job_events
+        assert job_events[j2["job_id"]]["status"] == 503
+        assert job_events[j2["job_id"]]["error_code"] == "BUSY"
     finally:
         if proc.poll() is None:
             proc.kill()

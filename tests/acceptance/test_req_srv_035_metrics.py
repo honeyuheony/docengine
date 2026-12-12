@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 import re
 import signal
@@ -92,7 +94,7 @@ def test_req_srv_035_metrics_expose_http_requests_errors_and_exclude_preadmissio
         m = _parse_metrics(text)
         # 기존 호환 지표 유지
         assert m['docengine_requests_total{format="txt"}'] == 1.0
-        assert m["docengine_failures_total"] >= 1.0
+        assert m["docengine_failures_total"] == 2.0
         assert m["docengine_queue_length"] == m["docengine_active"] + m["docengine_waiting"]
         # 새 라벨 지표
         assert m['docengine_http_requests_total{endpoint="/v1/convert",format="txt",status="200"}'] == 1.0
@@ -172,3 +174,114 @@ def test_req_srv_035_metrics_expose_worker_recycles_by_reason_and_start_failures
             assert m3["docengine_ready"] == 0.0
             app.state.pool.set_worker_command_factory(None)
             _wait_until(lambda: app.state.pool.is_ready, timeout=15.0)
+
+
+def test_req_srv_035_legacy_duration_matches_154e789_and_cancelled_job_excluded_from_histogram() -> None:
+    """S1·m2·m3: 기존 호환 지표는 154e789(/v1/convert 기준)를 유지하고, 새 히스토그램은 입장 전 거절·취소 작업을 뺀다."""
+    secret = b"k" * 32
+    app = create_app(
+        ServerConfig(
+            max_active=1,
+            max_waiting=0,
+            max_request_bytes=4096,
+            hmac_secret=secret,
+            ready_interval_seconds=3600.0,
+        )
+    )
+
+    def post_signed(
+        client: TestClient,
+        path: str,
+        files: dict[str, tuple[str, bytes]],
+        data: dict[str, str],
+        *,
+        sign: bool = True,
+    ) -> Any:
+        req = client.build_request("POST", path, files=files, data=data)
+        body = req.read()
+        headers = dict(req.headers)
+        if sign:
+            headers["x-docengine-signature"] = hmac.new(secret, body, hashlib.sha256).hexdigest()
+        return client.post(path, content=body, headers=headers)
+
+    with TestClient(app) as client:
+        # /v1/convert try 진입 7건: 200, 400, 415, 413, 401, 422, 입장 대기열 503
+        assert (
+            post_signed(client, "/v1/convert", {"file": ("a.txt", b"hello\n")}, {"outputs": "markdown"}).status_code
+            == 200
+        )
+        assert (
+            post_signed(
+                client, "/v1/convert", {"file": ("b.txt", b"hello\n")}, {"outputs": "markdown", "key": "zz"}
+            ).status_code
+            == 400
+        )
+        assert (
+            post_signed(client, "/v1/convert", {"file": ("c.txt", b"hello\n")}, {"outputs": "nope"}).status_code == 415
+        )
+        assert (
+            post_signed(client, "/v1/convert", {"file": ("d.txt", b"x" * 8000)}, {"outputs": "markdown"}).status_code
+            == 413
+        )
+        assert (
+            post_signed(
+                client, "/v1/convert", {"file": ("e.txt", b"hello\n")}, {"outputs": "markdown"}, sign=False
+            ).status_code
+            == 401
+        )
+        assert (
+            post_signed(
+                client, "/v1/convert", {"file": ("f.pdf", b"%PDF-1.4\nbroken")}, {"outputs": "markdown"}
+            ).status_code
+            == 422
+        )
+        gate: Gate = app.state.gate
+        with gate.slot():
+            assert (
+                post_signed(client, "/v1/convert", {"file": ("g.txt", b"busy\n")}, {"outputs": "markdown"}).status_code
+                == 503
+            )
+
+        # /v1/jobs 성공 1건: 기존 요약·카운터에 섞이지 않고 새 히스토그램에만 들어간다.
+        j_ok = post_signed(client, "/v1/jobs", {"file": ("ok.txt", b"job ok\n")}, {"outputs": "markdown"})
+        assert j_ok.status_code == 202
+        _wait_until(lambda: client.get(j_ok.json()["status_url"]).json()["status"] == "succeeded")
+
+        # drain 중 503(try 진입 전 반환)은 154e789와 같이 docengine_duration_seconds에 세지 않는다.
+        app.state.begin_drain()
+        assert (
+            post_signed(client, "/v1/convert", {"file": ("h.txt", b"drain\n")}, {"outputs": "markdown"}).status_code
+            == 503
+        )
+
+        m = _parse_metrics(client.get("/metrics").text)
+        assert m["docengine_duration_seconds_count"] == 7.0
+        assert m['docengine_requests_total{format="txt"}'] == 1.0
+        assert m["docengine_failures_total"] == 4.0
+        convert_hist = sum(
+            v for k, v in m.items() if k.startswith('docengine_request_duration_seconds_count{endpoint="/v1/convert"')
+        )
+        assert convert_hist == 2.0
+        jobs_hist = sum(
+            v for k, v in m.items() if k.startswith('docengine_request_duration_seconds_count{endpoint="/v1/jobs"')
+        )
+        assert jobs_hist == 1.0
+
+    # 실행 중 취소된 작업은 새 히스토그램에 들어가지 않는다(m3).
+    cancel_app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
+    slow = ("a,b,c,d\n" + "1,2,3,4\n" * 45000).encode("utf-8")
+    with TestClient(cancel_app) as client:
+        sub = client.post("/v1/jobs", files={"file": ("run.csv", slow)}, data={"outputs": "markdown"})
+        assert sub.status_code == 202
+        urls = sub.json()
+        _wait_until(lambda: client.get(urls["status_url"]).json()["status"] == "running")
+        assert client.delete(urls["status_url"]).status_code == 200
+        _wait_until(lambda: cancel_app.state.pool.snapshot().workers_idle == 1)
+        m_cancel = _parse_metrics(client.get("/metrics").text)
+        cancel_hist = sum(
+            v
+            for k, v in m_cancel.items()
+            if k.startswith('docengine_request_duration_seconds_count{endpoint="/v1/jobs"')
+        )
+        assert cancel_hist == 0.0
+        assert m_cancel["docengine_duration_seconds_count"] == 0.0
