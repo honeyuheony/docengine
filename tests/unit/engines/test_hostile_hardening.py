@@ -424,7 +424,7 @@ def test_b03_detect_and_engines_accept_valid_zip_with_trailing_bytes(
     docx_payload = _zip_bytes(_docx_scaffold(_MINIMAL_DOCX_XML)) + trailing
     assert detect(docx_payload, "trailing.docx") == Detection(FormatCode.DOCX)
     docx_doc = DocxEngine().parse(docx_payload, EngineOptions(), _ctx(FormatCode.DOCX))
-    assert any(child.text == "ok" for section in docx_doc.document.body for child in section.children)
+    assert any(elem.text == "ok" for elem in docx_doc.document.body)
 
     pptx_slide = (
         b'<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="'
@@ -437,7 +437,9 @@ def test_b03_detect_and_engines_accept_valid_zip_with_trailing_bytes(
     pptx_payload = _zip_bytes(_pptx_scaffold(pptx_slide)) + trailing
     assert detect(pptx_payload, "trailing.pptx") == Detection(FormatCode.PPTX)
     pptx_doc = PptxEngine().parse(pptx_payload, EngineOptions(), _ctx(FormatCode.PPTX))
-    assert any(child.text == "ok" for section in pptx_doc.document.body for child in section.children)
+    assert any(
+        para.text == "ok" for slide in pptx_doc.document.body for shape in slide.children for para in shape.children
+    )
 
 
 def test_b03_detect_accepts_valid_zip_with_comment_and_trailing_bytes() -> None:
