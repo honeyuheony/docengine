@@ -1,0 +1,108 @@
+# docengine 변환 서버 Kubernetes 매니페스트 예(8 vCPU · 16 GiB 권장 구성).
+# 이 매니페스트는 Kubernetes 실기 클러스터에서 검증하지 않았다(docs/ops/README.md 참조).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: docengine-server
+  labels:
+    app: docengine-server
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: docengine-server
+  template:
+    metadata:
+      labels:
+        app: docengine-server
+    spec:
+      # drain_seconds(300초) + 여유(30초)보다 길게 두어 진행 중 요청이 끊기지 않게 한다.
+      terminationGracePeriodSeconds: 330
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: docengine
+          image: registry.internal/docengine-server:0.0.2
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: DOCENGINE_SERVER_MAX_ACTIVE
+              value: "4"
+            - name: DOCENGINE_SERVER_MAX_WAITING
+              value: "32"
+            - name: DOCENGINE_SERVER_TIMEOUT_SECONDS
+              value: "300"
+            - name: DOCENGINE_SERVER_DRAIN_SECONDS
+              value: "300"
+            - name: DOCENGINE_SERVER_JOB_RETENTION_SECONDS
+              value: "600"
+            - name: DOCENGINE_SERVER_JOB_STORE_MAX_BYTES
+              value: "1073741824"
+            - name: DOCENGINE_SERVER_MAX_QUEUED_JOBS
+              value: "64"
+            - name: DOCENGINE_MEMORY_LIMIT_MIB
+              value: "3584"
+            - name: DOCENGINE_LOG_FORMAT
+              value: "json"
+          resources:
+            requests:
+              cpu: "4"
+              memory: "16Gi"
+            limits:
+              cpu: "8"
+              memory: "16Gi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          startupProbe:
+            httpGet:
+              path: /v1/ready
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 18
+          readinessProbe:
+            httpGet:
+              path: /v1/ready
+              port: http
+            periodSeconds: 15
+            timeoutSeconds: 4
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 4
+            failureThreshold: 3
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: docengine-server
+spec:
+  selector:
+    app: docengine-server
+  # /v1/jobs/{job_id}는 제출한 파드 메모리에만 결과가 있으므로 다중 인스턴스에서는
+  # 작업 경로를 같은 인스턴스로 고정하거나(인그레스 쿠키/헤더 라우팅 등) 클라이언트가 파드 주소를 기억해야 한다.
+  sessionAffinity: ClientIP
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

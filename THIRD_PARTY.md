@@ -57,9 +57,30 @@ docengine 배포물(wheel)은 아래 라이브러리를 담지 않는다. 사용
 - 개발 도구(`dev` 묶음의 pytest·ruff·mypy·jsonschema·httpx)는 배포물과 설치 묶음에 들어가지 않아 표에서 뺐다.
 - `viewer`의 npm 의존은 개발 의존(`devDependencies`)뿐이다(typescript 5.9.3 Apache-2.0, esbuild 0.25.12 MIT, playwright-core 1.64.1 Apache-2.0, 각 `node_modules/<이름>/package.json`의 `license` 값). 빌드한 `viewer.js`는 실행 의존이 없다(REQ-VIEW-041).
 
+## 오프라인 서버 컨테이너 이미지 구성 요소(`deploy/Dockerfile`)
+
+오프라인 서버 컨테이너 이미지(`deploy/Dockerfile`, 준비 도구 `tools/build_offline_bundle.py --server-image`)는 `python:3.12-slim`(Debian 13 trixie, glibc 2.41) 위에 아래 구성 요소를 선택 또는 기본으로 넣는다. 라이선스 열은 2026-12-12에 빌드한 이미지(`docengine-server:dev-bc83c1c`) 안의 `/opt/libreoffice26.2/LICENSE`·`NOTICE`와 Debian 13 `/usr/share/doc/<패키지>/copyright` 파일에서 직접 읽은 값이다. 각 패키지의 원본 `copyright`·`LICENSE`·`NOTICE` 파일은 이미지 안에 그대로 둔다.
+
+| 구성 요소 | 판(Debian 13 / TDF) | 포함 조건 | 라이선스(확인한 범위) | 출처 |
+|---|---|---|---|---|
+| `python:3.12-slim` | CPython 3.12.16, Debian 13.8(trixie) | 필수(기반 이미지) | CPython은 PSF-2.0, 기반 Debian 패키지 전체는 개별 검토하지 못함 | Docker Official Image `python:3.12-slim` |
+| `tini` | `0.19.0-3+b8` | 필수(PID 1 init) | Expat(MIT) | Debian 13 `/usr/share/doc/tini/copyright` |
+| LibreOffice(50개 deb: `libreoffice26.2*`·`libobasis26.2*`) | `26.2.6.3` (SHA-256 `fd0e8f8f...303e0bc`) | 선택(`INCLUDE_LIBREOFFICE=1`) | 주 라이선스 MPL-2.0. 포함 서드파티 라이브러리·확장·글꼴·사전에 LGPL-3.0·LGPL-2.1·GPL-2.0·GPL-3.0·Apache-2.0·SIL OFL-1.1 등 혼재(`/opt/libreoffice26.2/LICENSE`·`NOTICE`). 개별 항목 본문은 모두 검토하지 못함 | TDF 공식 보관소 `downloadarchive.documentfoundation.org` |
+| `fonts-noto-cjk` | `1:20240730+repack1-1` | 선택(`INCLUDE_LIBREOFFICE=1`) | SIL OFL 1.1 (Debian 패키징 GPL-3+) | Debian 13 `/usr/share/doc/fonts-noto-cjk/copyright` |
+| `fonts-nanum` | `20200506-1` | 선택(`INCLUDE_LIBREOFFICE=1`) | SIL OFL 1.1 (Debian 패키징 GPL-3+, CC0-1.0) | Debian 13 `/usr/share/doc/fonts-nanum/copyright` |
+| `fonts-liberation2` / `fonts-liberation` | `1:2.1.5-3` | 선택(`INCLUDE_LIBREOFFICE=1`) | SIL OFL 1.1 (Debian 패키징 GPL-2+) | Debian 13 `/usr/share/doc/fonts-liberation2/copyright` |
+| `fonts-crosextra-carlito` | `20230309-2` | 선택(`INCLUDE_LIBREOFFICE=1`) | SIL OFL 1.1 (Debian 패키징 GPL-2+) | Debian 13 `/usr/share/doc/fonts-crosextra-carlito/copyright` |
+| `fonts-crosextra-caladea` | `20200211-2` | 선택(`INCLUDE_LIBREOFFICE=1`) | SIL OFL 1.1 (Debian 패키징 Apache-2.0) | Debian 13 `/usr/share/doc/fonts-crosextra-caladea/copyright` |
+| `fonts-dejavu-core` / `fonts-dejavu-mono` | `2.37-8` | 선택(`INCLUDE_LIBREOFFICE=1`) | Bitstream Vera / Arev (Debian 패키징 GPL-2+) | Debian 13 `/usr/share/doc/fonts-dejavu-core/copyright` |
+| LibreOffice 런타임 공유 라이브러리(직접 지정 13개: `fontconfig`, `libxinerama1`, `libdbus-1-3`, `libcairo2`, `libcups2t64`, `libsm6`, `libice6`, `libxrender1`, `libxext6`, `libx11-xcb1`, `libnss3`, `libglib2.0-0t64`, `libxml2`) | Debian 13 trixie (`apt/libreoffice/`) | 선택(`INCLUDE_LIBREOFFICE=1`) | `fontconfig`·X11 계열(`libxinerama1`·`libsm6`·`libice6`·`libxrender1`·`libxext6`·`libx11-xcb1`) MIT/X11, `libcairo2` LGPL-2.1/MPL-1.1, `libdbus-1-3` AFL-2.1 OR GPL-2+, `libcups2t64` Apache-2.0(GPL2/LGPL2 예외), `libnss3` MPL-2.0, `libglib2.0-0t64` LGPL-2.1+, `libxml2` MIT/ISC | 각 패키지 Debian 13 `/usr/share/doc/<패키지>/copyright` |
+| 위 공유 라이브러리의 전이 의존 Debian 패키지 31개(`libgnutls30t64`, `libkrb5-3`, `libfreetype6` 등) | Debian 13 trixie (`apt/libreoffice/`) | 선택(`INCLUDE_LIBREOFFICE=1`) | 확인하지 못함(이미지 안 `/usr/share/doc/<패키지>/copyright`에 원본 유지) | Debian 13 저장소 |
+
+- `INCLUDE_LIBREOFFICE=0`으로 빌드하면 위 표의 LibreOffice·글꼴·런타임 공유 라이브러리 52개 deb가 이미지에 들어가지 않는다.
+- `INCLUDE_OCR_MODELS=1`로 빌드하면 PP-OCRv5 ONNX 두 파일이 `/opt/docengine/ocr-models/`에 들어가며, 라이선스 상태는 아래 「확인하지 못한 것」과 같다.
+
 ## 확인하지 못한 것
 
-- OCR 모델 가중치: `docengine fetch-ocr-models`(저장소의 `tools/fetch_ocr_models.py`도 같은 명령을 부른다)와 오프라인 묶음의 `--ocr-models`가 RapidOCR 모델 저장소(modelscope.cn RapidAI/RapidOCR v3.10.0)에서 PP-OCRv5 ONNX 파일 두 개를 받는다(`src/docengine/engines/image/models.py`). 저장소와 휠에는 넣지 않으며(오프라인 묶음은 `--ocr-models`를 줄 때만 넣는다), 가중치의 라이선스는 확인하지 못했다.
+- OCR 모델 가중치: `docengine fetch-ocr-models`(저장소의 `tools/fetch_ocr_models.py`도 같은 명령을 부른다)와 오프라인 묶음의 `--ocr-models`가 RapidOCR 모델 저장소(modelscope.cn RapidAI/RapidOCR v3.10.0)에서 PP-OCRv5 ONNX 파일 두 개를 받는다(`src/docengine/engines/image/models.py`). 저장소와 휠에는 넣지 않으며(오프라인 묶음은 `--ocr-models`를 줄 때만, 서버 컨테이너 이미지는 `INCLUDE_OCR_MODELS=1`일 때만 넣는다), 가중치의 라이선스는 확인하지 못했다.
 - VLM 모델 가중치: `src/docengine/engines/image/vlm.py`의 허용 모델별 라이선스 값은 정의서 후보 목록을 옮긴 것이고 모델 카드를 직접 확인하지 않았다. 모델은 사용자가 띄운 외부 서버에서 돌고 이 저장소는 가중치를 받지 않는다.
-- LibreOffice: 오피스 형식의 쪽 보기에 쓰는 외부 프로그램이다. 저장소와 휠에 넣지 않으며, 측정에 쓴 Docker 이미지(`docengine-lo:26.2.6`)에 든 구성 요소의 라이선스는 확인하지 못했다.
-- 글꼴: 쪽 보기는 위 표의 파생 글꼴 말고는 사용자 기계나 `DOCENGINE_FONT_DIR`의 글꼴을 쓴다. 그 글꼴의 라이선스는 사용자 환경에 따른다.
+- LibreOffice 및 컨테이너 기반·전이 패키지: 서버 컨테이너 이미지에 넣는 TDF LibreOffice 26.2.6.3의 주 라이선스(MPL-2.0)와 `NOTICE`, 직접 지정한 Debian 13 글꼴·런타임 라이브러리·`tini`의 `copyright`는 위 표 범위까지 확인했다. 다만 LibreOffice 배포본 내부에 포함된 수많은 서드파티 라이브러리·사전·글꼴의 개별 본문, `python:3.12-slim` 기반 이미지 기본 패키지 전체, 전이 의존 Debian 패키지 31개의 개별 본문, 그리고 측정 전용 이미지(`docengine-lo:26.2.6`)의 나머지 구성 요소 라이선스는 일일이 검토하지 못했다.
+- 사용자 환경 글꼴: 쪽 보기는 위 표의 파생 글꼴과 컨테이너 내장 글꼴 6종 말고는 사용자 기계나 `DOCENGINE_FONT_DIR`의 글꼴을 쓴다. 그 글꼴의 라이선스는 사용자 환경에 따른다.

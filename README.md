@@ -26,8 +26,10 @@
 - `src/docengine`: 엔진(파이썬 API와 명령줄 도구 `docengine`), 변환 서버, 점수판
 - `src/docparse`: 사내 라이브러리 docparse 0.4.0의 import 경로를 그대로 제공하는 호환 계층. 회사에서 docparse 0.4.0으로 뽑은 계약 JSON(2026-11-16) 기준으로 이름 30개의 시그니처·반환 형·예외 `code`·`frozen` 여부가 모두 맞는다. 3차 대조에서 회사가 docparse 소스를 읽고 알려 준 규칙으로 hwp 기본 출력의 선 없는 표 풀기, 머리말 안 표, 각주 줄 묶음, 칸 안 각주, 스타일 이름과 개조식 묶음에 따른 제목 판정, 표 서식(원본 칸·글자 모양 기록 값), `split_note_line`·`release_orphan_cell_pictures`·`Layout`을 맞췄다. 규칙이 정하지 않은 갈래는 추론으로 채웠고 [docs/compat/mapping.md](docs/compat/mapping.md)의 「회사에서 확인할 것」에 모았다. hwp 제목은 기본값에서 docparse처럼 스타일 이름과 개조식 묶음으로만 정하므로, 스타일 없이 만든 문서는 제목과 청크 절 경로가 비어 나온다. 환경 변수 `DOCPARSE_ENGINE_HEADINGS=1`을 주면 docparse 규칙으로 정한 제목은 그대로 두고 docengine 엔진이 제목으로 본 줄을 제목으로 더한다([docs/compat/mapping.md](docs/compat/mapping.md)의 「엔진 제목 선택지」). 칸 문단 모양처럼 docengine 정본에 없는 값은 빈 값으로 두고 경고를 남기며, 규칙을 모르는 호출(`HwpExtractor`의 메서드, `runs_for`, hwp 밖 형식의 `extractor_for`·`build_rea_layout` 등)은 경고를 남기고 오류를 낸다. docparse 0.4.0에 없는 docengine 확장으로, 이미 만든 정본 하나에서 OKF 문서·rea 서식·표 격자를 원본 기록 한 번 읽기로 조립하고 rea 글 층에 그림 OCR 글을 넣는 `docparse.assemble.hwp_views`가 있다([docs/compat/mapping.md](docs/compat/mapping.md)의 「hwp_views」). 이 배포물은 최상위 패키지 `docparse`를 함께 설치하므로 실제 docparse와 한 환경에 둘 수 없다. 대조 절차는 [docs/compat/README.md](docs/compat/README.md)에, 이름별 상태는 [docs/compat/mapping.md](docs/compat/mapping.md)에 있다
 - `viewer`: 브라우저 모듈과 기본 뷰어 화면
+- `deploy`: 변환 서버 오프라인 컨테이너 이미지(`Dockerfile`, `entrypoint.sh`, `healthcheck.py`, `compose.yaml`, `k8s-deployment.yaml`, `verify.sh`)
 - `docs/spec`: 요구사항 목록, 정본·청크·markdown·뷰 패키지 규격, HTTP API
 - `docs/api`: 파이썬 API와 명령줄 설명
+- `docs/ops`: 변환 서버 오프라인 빌드·메모리 산정·다중 인스턴스·관측·보안·업그레이드 운영 안내
 - `docs/mission`: 2026-11-12 기준선과 측정 기록
 - `corpus/manifest`: 평가 묶음의 파일 목록. 문서 원본은 저장소에 없다
 
@@ -98,6 +100,22 @@ python3.12 -m venv .venv
 | OCR 모델 폴더(`DOCENGINE_OCR_MODEL_DIR`) | 이미지 | `image` extras가 있어도 `MISSING_COMPONENT`로 실패한다. 모델은 `docengine fetch-ocr-models`나 묶음의 `--ocr-models`로 들여간다 |
 | OCR 모델 폴더 또는 `image` extras | hwp 안의 그림 | 변환은 성공하고, 그림 속 글을 읽지 못했다는 `TEXT_LOSS` 경고를 남긴다. 정본 그림 목록(`figures`)의 그림마다 사유 `no_model`이 남고, `image` extras가 없으면 화소 크기가 `null`이다. 개발 환경에서 낸 비교용 출력 해시도 이 변수 없이 낸 값이므로, 변수를 주면 그림이 있는 문서의 출력이 기준과 달라질 수 있다 |
 | 서버의 글꼴 파일 | hwp 쪽 보기 | 글꼴 폴더가 없는 컨테이너에서도 쪽 SVG를 낸다 |
+
+### 오프라인 컨테이너 이미지 배포와 운영
+
+인터넷이 막힌 리눅스 기계에서 변환 서버(`docengine serve`)를 컨테이너로 띄울 때는 `tools/build_offline_bundle.py --server-image`로 wheel·`tini`·LibreOffice 26.2.6.3(SHA-256 고정)·글꼴 6종·선택 OCR 모델(`--ocr-models`)·`deploy/` 빌드 파일을 한 묶음 폴더에 모은 뒤, 기반 이미지 `python:3.12-slim`과 묶음 폴더만으로 `docker build --network none`을 실행한다.
+
+```bash
+# (가) 준비: 인터넷이 되는 기계
+uv run --python 3.12 python tools/build_offline_bundle.py --out docengine-server-bundle --server-image --ocr-models
+
+# (나) 빌드: 인터넷이 막힌 기계(python:3.12-slim 사전 반입)
+(cd docengine-server-bundle && sha256sum -c SHA256SUMS)
+docker build --network none --build-arg INCLUDE_LIBREOFFICE=1 --build-arg INCLUDE_OCR_MODELS=1 \
+  -t docengine-server:0.0.2 docengine-server-bundle
+```
+
+컨테이너는 비루트(`10001:10001`), PID 1 `tini`, `/v1/ready` `HEALTHCHECK`, `STOPSIGNAL SIGTERM`, 읽기 전용 루트(`--read-only` + `/tmp` tmpfs)를 기본 지원하며, `INCLUDE_LIBREOFFICE=0`으로 빌드하면 LibreOffice·글꼴 층을 빼고 오피스 쪽 보기가 `RENDER_DEGRADED`로 동작한다. 한 명령 검증은 `deploy/verify.sh`, 메모리 산정식(4 vCPU·8 GiB, 8 vCPU·16 GiB 권장표와 기본 상한 vs 전역 상한 절충), 다중 인스턴스 `/v1/jobs` 라우팅 조건, `/metrics` 경보와 구조화 로그, 보안, 업그레이드·되돌리기 절차는 [docs/ops/README.md](docs/ops/README.md)에 있다.
 
 ## 검토 화면
 
