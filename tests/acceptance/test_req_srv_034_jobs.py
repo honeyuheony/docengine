@@ -73,6 +73,61 @@ def _descendant_pids(root_pid: int) -> set[int]:
         return set()
 
 
+class _PoolController:
+    def __init__(self, app: Any, *, hold_filenames: dict[str, threading.Event] | None = None) -> None:
+        self._pool = app.state.pool
+        self._holds: dict[str, threading.Event] = dict(hold_filenames or {})
+        self._orig_run = self._pool.run
+        self._lock = threading.Lock()
+        self._grants: list[str] = []
+        # 시작 배경 표본 점검이 작업자 풀 배정 순서·대기열 수에 끼어들지 않게 끈다.
+        app.state.readiness.start = lambda: None
+
+    def install(self) -> None:
+        orig_run = self._orig_run
+
+        def controlled_run(data: bytes, filename: str | None = None, *args: Any, **kwargs: Any) -> Any:
+            stop_event: threading.Event | None = kwargs.get("stop_event")
+            handle = orig_run(data, filename, *args, **kwargs)
+            name = filename or ""
+            with self._lock:
+                self._grants.append(name)
+                hold_event = self._holds.get(name)
+            if hold_event is not None:
+                self._wrap_handle(handle, hold_event, stop_event)
+            return handle
+
+        self._pool.run = controlled_run
+
+    def grant_order(self) -> list[str]:
+        with self._lock:
+            return list(self._grants)
+
+    def release_all(self) -> None:
+        for event in self._holds.values():
+            event.set()
+
+    @staticmethod
+    def _wrap_handle(handle: Any, hold_event: threading.Event, stop_event: threading.Event | None) -> None:
+        unblock = threading.Event()
+        orig_kill = handle.kill
+        orig_optional_result = handle.optional_result
+
+        def tracked_kill() -> None:
+            unblock.set()
+            orig_kill()
+
+        def held_optional_result() -> Any:
+            deadline = time.monotonic() + 20.0
+            while not (hold_event.is_set() or unblock.is_set() or (stop_event is not None and stop_event.is_set())):
+                assert time.monotonic() < deadline, "시험 작업자 보류 해제가 시간 안에 오지 않았다"
+                unblock.wait(timeout=0.01)
+            return orig_optional_result()
+
+        handle.kill = tracked_kill
+        handle.optional_result = held_optional_result
+
+
 @pytest.mark.corpus
 def test_req_srv_034_submit_poll_result_matches_convert_and_uses_unpredictable_id() -> None:
     app = create_app(ServerConfig(max_active=2, ready_interval_seconds=3600.0))
@@ -177,18 +232,25 @@ def test_req_srv_034_hmac_and_input_validation_match_convert() -> None:
 
 def test_req_srv_034_result_is_409_while_running_and_returns_error_when_failed() -> None:
     app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
-    slow_csv = _csv_bytes(25000)
+    release_slow = threading.Event()
+    controller = _PoolController(app, hold_filenames={"slow.txt": release_slow})
+    controller.install()
     with TestClient(app) as client:
-        submit = client.post("/v1/jobs", files={"file": ("slow.csv", slow_csv)}, data={"outputs": "markdown"})
-        assert submit.status_code == 202
-        urls = submit.json()
-        early = client.get(urls["result_url"])
-        assert early.status_code == 409
-        assert early.json()["status"] in ("queued", "running")
-        assert early.json()["job_id"] == urls["job_id"]
+        try:
+            submit = client.post("/v1/jobs", files={"file": ("slow.txt", b"slow job\n")}, data={"outputs": "markdown"})
+            assert submit.status_code == 202
+            urls = submit.json()
+            wait_until(lambda: client.get(urls["status_url"]).json()["status"] == "running")
+            early = client.get(urls["result_url"])
+            assert early.status_code == 409
+            assert early.json()["status"] == "running"
+            assert early.json()["job_id"] == urls["job_id"]
 
-        wait_until(lambda: client.get(urls["status_url"]).json()["status"] == "succeeded")
-        assert client.get(urls["result_url"]).status_code == 200
+            release_slow.set()
+            wait_until(lambda: client.get(urls["status_url"]).json()["status"] == "succeeded")
+            assert client.get(urls["result_url"]).status_code == 200
+        finally:
+            controller.release_all()
 
         bad = client.post(
             "/v1/jobs",
@@ -278,24 +340,29 @@ def test_req_srv_034_store_byte_limit_and_queue_limit_reject_with_503_and_retry_
             retry_after_seconds=6,
         )
     )
-    slow_csv = _csv_bytes(35000)
+    release_j1 = threading.Event()
+    q_controller = _PoolController(q_app, hold_filenames={"s1.txt": release_j1})
+    q_controller.install()
     with TestClient(q_app) as client:
-        j1 = client.post("/v1/jobs", files={"file": ("s1.csv", slow_csv)}, data={"outputs": "markdown"})
-        assert j1.status_code == 202
-        wait_until(lambda: client.get(j1.json()["status_url"]).json()["status"] == "running")
+        try:
+            j1 = client.post("/v1/jobs", files={"file": ("s1.txt", b"job-1\n")}, data={"outputs": "markdown"})
+            assert j1.status_code == 202
+            wait_until(lambda: client.get(j1.json()["status_url"]).json()["status"] == "running")
 
-        j2 = client.post("/v1/jobs", files={"file": ("s2.csv", slow_csv)}, data={"outputs": "markdown"})
-        assert j2.status_code == 202
+            j2 = client.post("/v1/jobs", files={"file": ("s2.txt", b"job-2\n")}, data={"outputs": "markdown"})
+            assert j2.status_code == 202
 
-        j3 = client.post("/v1/jobs", files={"file": ("s3.csv", slow_csv)}, data={"outputs": "markdown"})
-        assert j3.status_code == 503
-        assert j3.json()["error"] == "BUSY"
-        assert j3.headers["retry-after"] == "6"
+            j3 = client.post("/v1/jobs", files={"file": ("s3.txt", b"job-3\n")}, data={"outputs": "markdown"})
+            assert j3.status_code == 503
+            assert j3.json()["error"] == "BUSY"
+            assert j3.headers["retry-after"] == "6"
 
-        # 정리: 실행 중·대기 중 작업 취소 후 총량이 0으로 돌아온다.
-        client.delete(j2.json()["status_url"])
-        client.delete(j1.json()["status_url"])
-        wait_until(lambda: q_app.state.jobs.store_bytes == 0)
+            # 정리: 실행 중·대기 중 작업 취소 후 총량이 0으로 돌아온다.
+            client.delete(j2.json()["status_url"])
+            client.delete(j1.json()["status_url"])
+            wait_until(lambda: q_app.state.jobs.store_bytes == 0)
+        finally:
+            q_controller.release_all()
 
     # 3) 업로드가 상한 안이더라도 변환 결과가 job_store_max_bytes를 넘으면 저장하지 않고 failed로 두고 총량 0을 유지한다(O2).
     cap_app = create_app(
@@ -334,169 +401,205 @@ def test_req_srv_034_store_byte_limit_and_queue_limit_reject_with_503_and_retry_
 
 def test_req_srv_034_delete_cancels_queued_and_running_job_and_recycles_worker() -> None:
     app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
-    slow_csv = _csv_bytes(45000)
+    release_run = threading.Event()
+    controller = _PoolController(app, hold_filenames={"run.txt": release_run})
+    controller.install()
     with TestClient(app) as client:
-        wait_until(lambda: app.state.pool.snapshot().workers_idle == 1)
-        pid_before = app.state.pool.worker_pids()[0]
-        replacements_before = app.state.pool.snapshot().replacements
+        try:
+            wait_until(lambda: app.state.pool.snapshot().workers_idle == 1)
+            pid_before = app.state.pool.worker_pids()[0]
+            replacements_before = app.state.pool.snapshot().replacements
 
-        j1 = client.post("/v1/jobs", files={"file": ("run.csv", slow_csv)}, data={"outputs": "markdown"})
-        assert j1.status_code == 202
-        j1_urls = j1.json()
-        wait_until(lambda: client.get(j1_urls["status_url"]).json()["status"] == "running")
+            j1 = client.post("/v1/jobs", files={"file": ("run.txt", b"running job\n")}, data={"outputs": "markdown"})
+            assert j1.status_code == 202
+            j1_urls = j1.json()
+            wait_until(lambda: client.get(j1_urls["status_url"]).json()["status"] == "running")
 
-        j2 = client.post("/v1/jobs", files={"file": ("queued.txt", b"never run\n")}, data={"outputs": "markdown"})
-        assert j2.status_code == 202
-        j2_urls = j2.json()
-        assert client.get(j2_urls["status_url"]).json()["status"] == "queued"
+            j2 = client.post("/v1/jobs", files={"file": ("queued.txt", b"never run\n")}, data={"outputs": "markdown"})
+            assert j2.status_code == 202
+            j2_urls = j2.json()
+            assert client.get(j2_urls["status_url"]).json()["status"] == "queued"
 
-        # 대기 중 작업 취소: 큐에서 빠지고 cancelled 상태가 된다.
-        del_q = client.delete(j2_urls["status_url"])
-        assert del_q.status_code == 200
-        assert del_q.json()["status"] == "cancelled"
-        assert client.get(j2_urls["status_url"]).json()["status"] == "cancelled"
-        assert client.get(j2_urls["result_url"]).status_code == 409
+            # 대기 중 작업 취소: 큐에서 빠지고 cancelled 상태가 된다.
+            del_q = client.delete(j2_urls["status_url"])
+            assert del_q.status_code == 200
+            assert del_q.json()["status"] == "cancelled"
+            assert client.get(j2_urls["status_url"]).json()["status"] == "cancelled"
+            assert client.get(j2_urls["result_url"]).status_code == 409
 
-        # 실행 중 작업 취소: 작업자가 종료·교체되고 cancelled 상태가 된다.
-        del_r = client.delete(j1_urls["status_url"])
-        assert del_r.status_code == 200
-        assert del_r.json()["status"] == "cancelled"
-        assert client.get(j1_urls["result_url"]).status_code == 409
+            # 실행 중 작업 취소: 작업자가 종료·교체되고 cancelled 상태가 된다.
+            del_r = client.delete(j1_urls["status_url"])
+            assert del_r.status_code == 200
+            assert del_r.json()["status"] == "cancelled"
+            assert client.get(j1_urls["result_url"]).status_code == 409
 
-        wait_until(
-            lambda: (
-                app.state.pool.snapshot().replacements > replacements_before
-                and app.state.pool.snapshot().workers_idle == 1
+            wait_until(
+                lambda: (
+                    app.state.pool.snapshot().replacements > replacements_before
+                    and app.state.pool.snapshot().workers_idle == 1
+                )
             )
-        )
-        assert app.state.pool.worker_pids()[0] != pid_before
-        assert app.state.jobs.store_bytes == 0
-        assert "docengine_job_store_bytes 0\n" in client.get("/metrics").text
+            assert app.state.pool.worker_pids()[0] != pid_before
+            assert app.state.jobs.store_bytes == 0
+            assert "docengine_job_store_bytes 0\n" in client.get("/metrics").text
 
-        # 교체된 새 작업자에서 다음 작업이 정상 성공한다.
-        j3 = client.post("/v1/jobs", files={"file": ("after.txt", b"ok after cancel\n")}, data={"outputs": "markdown"})
-        assert j3.status_code == 202
-        wait_until(lambda: client.get(j3.json()["status_url"]).json()["status"] == "succeeded")
-        assert "ok after cancel" in client.get(j3.json()["result_url"]).text
+            # 교체된 새 작업자에서 다음 작업이 정상 성공한다.
+            j3 = client.post(
+                "/v1/jobs", files={"file": ("after.txt", b"ok after cancel\n")}, data={"outputs": "markdown"}
+            )
+            assert j3.status_code == 202
+            wait_until(lambda: client.get(j3.json()["status_url"]).json()["status"] == "succeeded")
+            assert "ok after cancel" in client.get(j3.json()["result_url"]).text
+        finally:
+            controller.release_all()
 
 
 def test_req_srv_034_timeout_fails_job_with_timeout_and_recycles_worker() -> None:
     app = create_app(ServerConfig(max_active=1, timeout_seconds=0.4, ready_interval_seconds=3600.0))
-    slow_csv = _csv_bytes(60000)
+    release_slow = threading.Event()
+    controller = _PoolController(app, hold_filenames={"slow.txt": release_slow})
+    controller.install()
     with TestClient(app) as client:
-        wait_until(lambda: app.state.pool.snapshot().workers_idle == 1)
-        replacements_before = app.state.pool.snapshot().replacements
+        try:
+            wait_until(lambda: app.state.pool.snapshot().workers_idle == 1)
+            replacements_before = app.state.pool.snapshot().replacements
 
-        submit = client.post("/v1/jobs", files={"file": ("slow.csv", slow_csv)}, data={"outputs": "markdown"})
-        assert submit.status_code == 202
-        urls = submit.json()
-
-        wait_until(lambda: client.get(urls["status_url"]).json()["status"] == "failed", timeout=15.0)
-        body = client.get(urls["status_url"]).json()
-        assert body["error"]["error"] == "TIMEOUT"
-        res = client.get(urls["result_url"])
-        assert res.status_code == 504
-        assert res.json()["error"] == "TIMEOUT"
-        assert app.state.jobs.store_bytes == 0
-        assert "docengine_job_store_bytes 0\n" in client.get("/metrics").text
-
-        wait_until(
-            lambda: (
-                app.state.pool.snapshot().replacements > replacements_before
-                and app.state.pool.snapshot().workers_idle == 1
+            submit = client.post(
+                "/v1/jobs", files={"file": ("slow.txt", b"timeout job\n")}, data={"outputs": "markdown"}
             )
-        )
-        ok = client.post("/v1/jobs", files={"file": ("fast.txt", b"recovered\n")}, data={"outputs": "markdown"})
-        assert ok.status_code == 202
-        wait_until(lambda: client.get(ok.json()["status_url"]).json()["status"] == "succeeded")
+            assert submit.status_code == 202
+            urls = submit.json()
+
+            wait_until(lambda: client.get(urls["status_url"]).json()["status"] == "failed", timeout=15.0)
+            body = client.get(urls["status_url"]).json()
+            assert body["error"]["error"] == "TIMEOUT"
+            res = client.get(urls["result_url"])
+            assert res.status_code == 504
+            assert res.json()["error"] == "TIMEOUT"
+            assert app.state.jobs.store_bytes == 0
+            assert "docengine_job_store_bytes 0\n" in client.get("/metrics").text
+
+            wait_until(
+                lambda: (
+                    app.state.pool.snapshot().replacements > replacements_before
+                    and app.state.pool.snapshot().workers_idle == 1
+                )
+            )
+            ok = client.post("/v1/jobs", files={"file": ("fast.txt", b"recovered\n")}, data={"outputs": "markdown"})
+            assert ok.status_code == 202
+            wait_until(lambda: client.get(ok.json()["status_url"]).json()["status"] == "succeeded")
+        finally:
+            controller.release_all()
 
 
 def test_req_srv_034_interactive_convert_gets_worker_while_jobs_fill_max_active_jobs() -> None:
-    # max_active=2이면 max_active_jobs 기본값은 1이므로, 작업이 3건 몰려도 대화형 /v1/convert가 즉시 작업자를 얻는다.
+    # max_active=2이면 max_active_jobs 기본값은 1이므로, 작업이 3건 몰려도 대화형 /v1/convert가 남은 작업자를 얻는다.
     app = create_app(ServerConfig(max_active=2, ready_interval_seconds=3600.0))
     assert app.state.config.effective_max_active_jobs == 1
-    slow_csv = _csv_bytes(45000)
+    release_job0 = threading.Event()
+    controller = _PoolController(app, hold_filenames={"slow0.txt": release_job0})
+    controller.install()
     with TestClient(app) as client:
-        wait_until(lambda: app.state.pool.snapshot().workers_idle == 2)
-        submitted = [
-            client.post("/v1/jobs", files={"file": (f"slow{i}.csv", slow_csv)}, data={"outputs": "markdown"}).json()
-            for i in range(3)
-        ]
-        wait_until(lambda: client.get(submitted[0]["status_url"]).json()["status"] == "running")
-        # max_active_jobs=1 상한으로 인해 두 번째·세 번째 작업은 queued 상태를 유지한다.
-        assert client.get(submitted[1]["status_url"]).json()["status"] == "queued"
-        assert client.get(submitted[2]["status_url"]).json()["status"] == "queued"
+        try:
+            wait_until(lambda: app.state.pool.snapshot().workers_idle == 2)
+            submitted = [
+                client.post(
+                    "/v1/jobs",
+                    files={"file": (f"slow{i}.txt", f"job-{i}\n".encode())},
+                    data={"outputs": "markdown"},
+                ).json()
+                for i in range(3)
+            ]
+            wait_until(lambda: client.get(submitted[0]["status_url"]).json()["status"] == "running")
+            assert client.get(submitted[1]["status_url"]).json()["status"] == "queued"
+            assert client.get(submitted[2]["status_url"]).json()["status"] == "queued"
 
-        # 대화형 /v1/convert는 남은 작업자 1개를 즉시 얻어 빠르게 성공한다.
-        t0 = time.monotonic()
-        interactive = client.post("/v1/convert", files={"file": ("small.txt", b"fast\n")}, data={"outputs": "markdown"})
-        elapsed = time.monotonic() - t0
-        assert interactive.status_code == 200
-        assert "fast" in interactive.text
-        assert elapsed < 1.5, f"대화형 요청이 작업 뒤에 밀렸다: {elapsed:.2f}s"
+            # slow0.txt가 작업자 1을 계속 붙든 상태에서 대화형 /v1/convert가 남은 작업자 1개로 완료된다.
+            interactive = client.post(
+                "/v1/convert", files={"file": ("small.txt", b"fast\n")}, data={"outputs": "markdown"}
+            )
+            assert interactive.status_code == 200
+            assert "fast" in interactive.text
+            assert client.get(submitted[0]["status_url"]).json()["status"] == "running"
+            assert client.get(submitted[1]["status_url"]).json()["status"] == "queued"
+            assert client.get(submitted[2]["status_url"]).json()["status"] == "queued"
+            assert controller.grant_order() == ["slow0.txt", "small.txt"]
 
-        for item in submitted:
-            client.delete(item["status_url"])
+            for item in submitted:
+                client.delete(item["status_url"])
+        finally:
+            controller.release_all()
 
 
 def test_req_srv_034_interactive_convert_preempts_waiting_job_on_same_worker_pool() -> None:
-    """작업이 먼저 WorkerPool 대기열에 들어가도 뒤늦은 대화형 /v1/convert가 작업자를 먼저 배정받는다(O3)."""
-    from datetime import datetime
-
     app = create_app(ServerConfig(max_active=2, max_active_jobs=2, max_waiting=4, ready_interval_seconds=3600.0))
-    long_blocker_csv = _csv_bytes(70000)
-    medium_job_csv = _csv_bytes(20000)
-    slow_job_csv = _csv_bytes(45000)
-    results: dict[str, tuple[int, datetime]] = {}
+    release_blocker = threading.Event()
+    release_j0 = threading.Event()
+    controller = _PoolController(app, hold_filenames={"blocker.txt": release_blocker, "j0.txt": release_j0})
+    controller.install()
+    results: dict[str, int] = {}
 
     with TestClient(app) as client:
-        wait_until(lambda: app.state.pool.snapshot().workers_idle == 2)
+        t_blocker: threading.Thread | None = None
+        t_interactive: threading.Thread | None = None
+        try:
+            wait_until(lambda: app.state.pool.snapshot().workers_idle == 2)
 
-        def run_blocker() -> None:
-            resp = client.post(
-                "/v1/convert", files={"file": ("blocker.csv", long_blocker_csv)}, data={"outputs": "markdown"}
+            def run_blocker() -> None:
+                resp = client.post(
+                    "/v1/convert", files={"file": ("blocker.txt", b"blocker\n")}, data={"outputs": "markdown"}
+                )
+                results["blocker"] = resp.status_code
+
+            def run_fast_interactive() -> None:
+                resp = client.post(
+                    "/v1/convert", files={"file": ("urgent.txt", b"interactive first\n")}, data={"outputs": "markdown"}
+                )
+                results["interactive"] = resp.status_code
+
+            # 작업자 1은 대화형 요청(Gate 1/2 점유), 작업자 2는 비동기 작업 j0이 해제 신호 전까지 붙든다.
+            t_blocker = threading.Thread(target=run_blocker, daemon=True)
+            t_blocker.start()
+            wait_until(
+                lambda: app.state.pool.snapshot().workers_busy == 1 and "blocker.txt" in controller.grant_order()
             )
-            results["blocker"] = (resp.status_code, datetime.now().astimezone())
 
-        def run_fast_interactive() -> None:
-            resp = client.post(
-                "/v1/convert", files={"file": ("urgent.txt", b"interactive first\n")}, data={"outputs": "markdown"}
+            j0 = client.post("/v1/jobs", files={"file": ("j0.txt", b"j0\n")}, data={"outputs": "markdown"}).json()
+            wait_until(lambda: app.state.pool.snapshot().workers_busy == 2 and "j0.txt" in controller.grant_order())
+
+            # 작업 j1이 먼저 WorkerPool 대기열에 들어간다(두 작업자가 모두 보류 중이라 대기열 진입이 보장된다).
+            j1 = client.post(
+                "/v1/jobs", files={"file": ("slow_job.txt", b"slow job\n")}, data={"outputs": "markdown"}
+            ).json()
+            wait_until(
+                lambda: len(app.state.jobs._acquiring) == 1 and sum(len(q) for q in app.state.pool._waiters) == 1
             )
-            results["interactive"] = (resp.status_code, datetime.now().astimezone())
 
-        # 작업자 1: 긴 대화형 요청(Gate 1/2 점유), 작업자 2: 중간 길이 비동기 작업 j0(Gate 0 점유)
-        t_blocker = threading.Thread(target=run_blocker, daemon=True)
-        t_blocker.start()
-        wait_until(lambda: app.state.pool.snapshot().workers_busy == 1)
+            # 뒤늦게 들어온 대화형 요청이 Gate 여유 슬롯을 통과해 같은 WorkerPool 대기열에 들어간다.
+            t_interactive = threading.Thread(target=run_fast_interactive, daemon=True)
+            t_interactive.start()
+            wait_until(lambda: sum(len(q) for q in app.state.pool._waiters) == 2)
 
-        j0 = client.post("/v1/jobs", files={"file": ("j0.csv", medium_job_csv)}, data={"outputs": "markdown"}).json()
-        wait_until(lambda: app.state.pool.snapshot().workers_busy == 2)
+            # blocker.txt는 계속 붙든 채 j0.txt만 놓아 작업자 1개만 비워 배정 순서를 결정적으로 관찰한다.
+            release_j0.set()
+            t_interactive.join(timeout=20.0)
+            assert not t_interactive.is_alive(), "대화형 요청 스레드가 시간 안에 끝나지 않았다"
+            wait_until(lambda: client.get(j1["status_url"]).json()["status"] == "succeeded", timeout=20.0)
+            wait_until(lambda: client.get(j0["status_url"]).json()["status"] == "succeeded", timeout=20.0)
 
-        # 작업 j1이 먼저 WorkerPool 대기열(PRIORITY_JOB)에 진입한다(max_active_jobs=2라 2번째 디스패처가 즉시 pool.run 진입).
-        j1 = client.post(
-            "/v1/jobs", files={"file": ("slow_job.csv", slow_job_csv)}, data={"outputs": "markdown"}
-        ).json()
-        wait_until(lambda: len(app.state.jobs._acquiring) == 1)
-        wait_until(lambda: sum(len(q) for q in app.state.pool._waiters) == 1)
+            release_blocker.set()
+            t_blocker.join(timeout=20.0)
+            assert not t_blocker.is_alive(), "차단 대화형 요청 스레드가 시간 안에 끝나지 않았다"
 
-        # 그 뒤에 들어온 대화형 요청(PRIORITY_INTERACTIVE)이 Gate 여유 슬롯을 통과해 WorkerPool 대기열에 들어간다.
-        t_interactive = threading.Thread(target=run_fast_interactive, daemon=True)
-        t_interactive.start()
-        wait_until(lambda: sum(len(q) for q in app.state.pool._waiters) == 2)
-
-        t_interactive.join(timeout=20.0)
-        wait_until(lambda: client.get(j1["status_url"]).json()["status"] == "succeeded", timeout=20.0)
-        t_blocker.join(timeout=20.0)
-        wait_until(lambda: client.get(j0["status_url"]).json()["status"] == "succeeded", timeout=20.0)
-
-        assert results["blocker"][0] == 200
-        assert results["interactive"][0] == 200
-        j1_started = datetime.fromisoformat(client.get(j1["status_url"]).json()["started_at"])
-        interactive_done = results["interactive"][1]
-        # j0이 먼저 끝날 때 대화형 요청이 j1보다 먼저 작업자를 얻어야 한다(PRIORITY_JOB=1 변이 시 j1이 먼저 시작해 실패).
-        assert (interactive_done - j1_started).total_seconds() < 0.2, (
-            f"대화형 요청이 대기 작업 j1보다 먼저 배정되지 않았다: interactive_done={interactive_done}, j1_started={j1_started}"
-        )
+            assert results["blocker"] == 200
+            assert results["interactive"] == 200
+            assert controller.grant_order() == ["blocker.txt", "j0.txt", "urgent.txt", "slow_job.txt"]
+        finally:
+            controller.release_all()
+            if t_interactive is not None:
+                t_interactive.join(timeout=5.0)
+            if t_blocker is not None:
+                t_blocker.join(timeout=5.0)
 
 
 def test_req_srv_034_queued_job_does_not_starve_under_continuous_interactive_traffic() -> None:
