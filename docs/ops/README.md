@@ -1,0 +1,366 @@
+# docengine 변환 서버 운영 안내
+
+이 문서는 인터넷이 막힌 리눅스 환경(대상: RHEL 9.4 호스트 위의 `python:3.12-slim` 컨테이너)에서 docengine 변환 서버를 오프라인으로 빌드·배포·운영하는 절차를 다룬다. 운영 담당자가 다른 설계 문서를 오가지 않고도 배포, 메모리 산정, 다중 인스턴스 구성, 관측, 보안, 업그레이드와 되돌리기를 수행할 수 있게 정리했다.
+
+## 1. 오프라인 이미지 빌드
+
+이미지는 **(가) 인터넷이 되는 기계에서 묶음 준비**와 **(나) 인터넷이 막힌 기계에서 `--network none` 빌드** 두 단계로 만든다.
+
+### 1.1 준비 단계(인터넷이 되는 기계)
+
+저장소 작업 폴더(checkout)에서 Python 3.12, `uv`, Docker가 설치된 환경으로 묶음 폴더를 만든다.
+
+```bash
+uv sync --all-extras --python 3.12
+uv run --python 3.12 python tools/build_offline_bundle.py \
+  --out docengine-server-bundle \
+  --server-image \
+  --ocr-models
+```
+
+| 옵션 | 역할 |
+|---|---|
+| `--server-image` | 서버 실행에 필요한 파이썬 extras(`hwp`, `md`, `pdf`, `image`, `server`)의 wheel(점수판 전용 `bench` 제외), `python:3.12-slim`(Debian 13) 기준 `tini`·LibreOffice 런타임 라이브러리·글꼴 6종 `.deb`, TDF 공식 LibreOffice 26.2.6.3 deb tarball(SHA-256 고정), `deploy/` 빌드 파일(`Dockerfile`, `entrypoint.sh`, `healthcheck.py`)을 한 폴더에 모은다 |
+| `--ocr-models` | 그림·이미지 글자 인식용 PP-OCRv5 ONNX 모델 두 파일을 `ocr-models/`에 함께 넣는다(고정 SHA-256 대조) |
+| `--skip-libreoffice` | `--server-image`에서 LibreOffice tarball과 런타임·글꼴 `.deb`를 뺀 소형 묶음을 만든다(`INCLUDE_LIBREOFFICE=0` 전용) |
+| `--base-image <이미지>` | `.deb`를 수집할 기반 이미지(기본값 `python:3.12-slim`). 운영 기계에 옮길 기반 이미지와 같은 판을 쓴다 |
+| `--libreoffice-tarball <경로>` | 이미 받아 둔 `LibreOffice_26.2.6.3_Linux_x86-64_deb.tar.gz`가 있으면 다시 받지 않고 고정 SHA-256(`fd0e8f8f2408dd2e5b90286e60f3f97cf566ba441cd48cfc5bcc68067303e0bc`)을 대조한 뒤 복사한다 |
+
+묶음 폴더에는 `wheelhouse/`, `requirements.txt`, `apt/init/`, `apt/libreoffice/`, `libreoffice/`, `ocr-models/`, `Dockerfile`, `entrypoint.sh`, `healthcheck.py`, `bundle.json`, `SHA256SUMS`, `INSTALL.md`, `compat_digest.py`가 생성된다. 모든 wheel 해시는 `uv.lock`에, LibreOffice 26.2.6.3 tarball과 OCR 모델 해시는 코드에 고정돼 있다.
+
+### 1.2 반입과 해시 확인(인터넷이 막힌 기계)
+
+운영 기계에는 기반 이미지 `python:3.12-slim`(`docker save`/`docker load` 등으로 사전 반입)과 위 묶음 폴더만 있으면 된다. 빌드 전에 묶음 파일이 온전한지 대조한다.
+
+```bash
+cd docengine-server-bundle
+sha256sum -c SHA256SUMS
+```
+
+모든 줄이 `OK`여야 한다. 하나라도 `FAILED`이면 반입 도중 파일이 손상된 것이므로 묶음을 다시 옮긴다.
+
+### 1.3 오프라인 빌드(`--network none`)와 빌드 인자
+
+`deploy/Dockerfile`은 원격 프론트엔드(`# syntax=`)나 `apt-get update`·`curl`을 쓰지 않고, 로컬 묶음 폴더만으로 빌드한다. 빌드 중 외부 네트워크 접근이 하나라도 일어나면 `--network none`에서 실패한다.
+
+```bash
+# 1) 전체 구성(LibreOffice 26.2.6.3 + 글꼴 6종 + OCR 모델 포함)
+docker build --network none \
+  --build-arg INCLUDE_LIBREOFFICE=1 \
+  --build-arg INCLUDE_OCR_MODELS=1 \
+  -t docengine-server:0.0.2-full \
+  docengine-server-bundle
+
+# 2) OCR 모델 제외(이미지 OCR 미사용 시)
+docker build --network none \
+  --build-arg INCLUDE_LIBREOFFICE=1 \
+  --build-arg INCLUDE_OCR_MODELS=0 \
+  -t docengine-server:0.0.2-no-ocr \
+  docengine-server-bundle
+
+# 3) LibreOffice 제외(오피스 쪽 보기 미사용 시, 흐름 보기 RENDER_DEGRADED로 동작)
+docker build --network none \
+  --build-arg INCLUDE_LIBREOFFICE=0 \
+  --build-arg INCLUDE_OCR_MODELS=1 \
+  -t docengine-server:0.0.2-no-lo \
+  docengine-server-bundle
+
+# 4) 최소 구성(LibreOffice·OCR 모델 모두 제외)
+docker build --network none \
+  --build-arg INCLUDE_LIBREOFFICE=0 \
+  --build-arg INCLUDE_OCR_MODELS=0 \
+  -t docengine-server:0.0.2-minimal \
+  docengine-server-bundle
+```
+
+| 빌드 조합(`INCLUDE_LIBREOFFICE` / `INCLUDE_OCR_MODELS`) | 이미지 크기(Docker 표시) | 오피스 쪽 보기 | 이미지 OCR |
+|---|---:|---|---|
+| `1` / `1` (전체) | 1.87 GB | 내장 `soffice` 26.2.6.3 직접 조판 | 내장 `/opt/docengine/ocr-models` 사용 |
+| `1` / `0` (OCR 제외) | 1.84 GB | 내장 `soffice` 26.2.6.3 직접 조판 | 이미지 요청 `501 MISSING_COMPONENT`(런타임 마운트로 추가 가능) |
+| `0` / `1` (LO 제외) | 513 MB | `200 OK` + `RENDER_DEGRADED` 경고 + 흐름 보기(`flow.html`) | 내장 `/opt/docengine/ocr-models` 사용 |
+| `0` / `0` (최소) | 482 MB | `200 OK` + `RENDER_DEGRADED` 경고 + 흐름 보기(`flow.html`) | `501 MISSING_COMPONENT` |
+
+한 명령으로 묶음 해시 대조 → `--network none` 빌드 → `--read-only` 기동 → `/v1/ready` 대기 → 짧은 동시 4 부하 및 `/v1/jobs` 왕복 → 정상 정지까지 확인하려면 저장소의 `deploy/verify.sh`를 실행한다.
+
+```bash
+deploy/verify.sh docengine-server-bundle docengine-server:verify
+```
+
+## 2. 실행
+
+### 2.1 컨테이너 기본 구성
+
+- **비루트 사용자**: UID/GID `10001:10001`(`docengine`)으로 실행한다.
+- **PID 1 init**: `/usr/bin/tini --`가 PID 1을 맡아 `SIGTERM`을 서버로 전달하고, `soffice`와 작업자 손자 프로세스의 좀비(끝났지만 부모가 회수하지 않은 프로세스)를 회수한다. `uvicorn`을 직접 PID 1로 두면 좀비가 쌓인다.
+- **헬스체크와 정상 종료**: `HEALTHCHECK`는 `/v1/health`가 아니라 `/v1/ready`를 호출해 작업자 풀과 필수 형식(`hwp5`·`pdf`)이 준비됐는지 확인한다(30초 주기, 시작 유예 45초). `STOPSIGNAL SIGTERM`을 사용하며, 서버는 `SIGTERM` 수신 시 즉시 `/v1/ready`와 새 요청을 `503`으로 돌리고 진행 중 요청과 실행 중 작업을 `DOCENGINE_SERVER_DRAIN_SECONDS`(기본값은 `timeout_seconds`인 300초) 동안 마무리한다. 따라서 **`docker stop -t`와 Kubernetes `terminationGracePeriodSeconds`는 반드시 `drain_seconds`보다 길게**(예: `drain_seconds=300`이면 330초 이상) 둔다.
+- **내장 LibreOffice와 OCR 경로**: `entrypoint.sh`는 운영자가 환경 변수를 따로 주지 않은 경우에만 `soffice`가 있을 때 `DOCENGINE_SOFFICE_COMMAND="timeout -k 5 {timeout} soffice"`를, `/opt/docengine/ocr-models`가 있을 때 `DOCENGINE_OCR_MODEL_DIR="/opt/docengine/ocr-models"`를 자동 설정한다. `INCLUDE_LIBREOFFICE=0` 이미지에서는 `DOCENGINE_SOFFICE_COMMAND`를 비워 두어 `RENDER_DEGRADED` 규칙이 그대로 동작한다.
+- **읽기 전용 루트 파일시스템(`--read-only`)**: 이미지는 `PYTHONDONTWRITEBYTECODE=1`, `HOME=/tmp`, `TMPDIR=/tmp`, `XDG_CACHE_HOME=/tmp/.cache`, `XDG_CONFIG_HOME=/tmp/.config`로 설정돼 있다. 쓰기가 필요한 경로는 `/tmp` 하나뿐(LibreOffice 임시 프로필·입력/PDF 출력과 fontconfig 사용자 캐시)이므로 `--read-only --tmpfs /tmp:rw,nosuid,size=2g`로 바로 실행된다. 서버와 작업 저장소는 요청 원본과 결과를 디스크에 쓰지 않는다(REQ-SRV-020).
+
+### 2.2 환경 변수
+
+별도로 주지 않으면 모든 서버 설정은 코드 기본값을 따른다.
+
+| 환경 변수 | 기본값 | 설명 |
+|---|---|---|
+| `DOCENGINE_HOST` / `DOCENGINE_PORT` | `0.0.0.0` / `8000` | 컨테이너 내부 수신 주소와 포트(`healthcheck.py`도 `DOCENGINE_PORT`를 읽음) |
+| `DOCENGINE_SERVER_MAX_ACTIVE` | `2` | 동시 변환 수이자 미리 띄우는 작업자 풀 크기 |
+| `DOCENGINE_SERVER_MAX_WAITING` | `8` | 대화형 요청(`/v1/convert`, `/v1/render`) 대기열 상한. 초과 시 `503 BUSY` |
+| `DOCENGINE_SERVER_TIMEOUT_SECONDS` | `300` | 요청·작업 처리 시간 상한(초) |
+| `DOCENGINE_SERVER_DRAIN_SECONDS` | `timeout_seconds`(300) | `SIGTERM` 수신 뒤 진행 중 요청·실행 중 작업을 기다리는 시간(초) |
+| `DOCENGINE_SERVER_MAX_JOBS_PER_WORKER` | `100` | 작업자 하나가 이 건수를 처리하면 교체 |
+| `DOCENGINE_SERVER_MAX_WORKER_RSS_MIB` | `1024` | 작업 종료 뒤 작업자 RSS가 이 값(MiB)을 넘으면 교체 |
+| `DOCENGINE_SERVER_READY_INTERVAL_SECONDS` | `60` | `/v1/ready` 배경 표본 점검 주기(초, `0`이면 시작 시 1회) |
+| `DOCENGINE_SERVER_JOB_RETENTION_SECONDS` | `600` | 완료된 `/v1/jobs` 결과를 메모리에 보관하는 시간(초) |
+| `DOCENGINE_SERVER_JOB_STORE_MAX_BYTES` | `1073741824` (1 GiB) | `/v1/jobs` 업로드·결과 메모리 보관 총량 상한(바이트) |
+| `DOCENGINE_SERVER_MAX_QUEUED_JOBS` | `64` | `/v1/jobs` 대기 작업 수 상한 |
+| `DOCENGINE_SERVER_MAX_ACTIVE_JOBS` | `max_active - 1` (`1`이면 `1`) | 동시에 실행하는 `/v1/jobs` 작업 수 상한 |
+| `DOCENGINE_MEMORY_LIMIT_MIB` | 미설정(형식별 기본값) | 양의 정수(MiB)를 주면 모든 형식의 작업자 `RLIMIT_AS` 상한을 이 값으로 통일 |
+| `DOCENGINE_OCR_MODEL_DIR` | 이미지 내장 시 `/opt/docengine/ocr-models` | OCR 모델 두 파일이 있는 폴더 경로 |
+| `DOCENGINE_SOFFICE_COMMAND` | LO 내장 시 `timeout -k 5 {timeout} soffice` | LibreOffice 실행 명령 틀(빈 문자열 `""`로 주면 LO 비활성화) |
+| `DOCENGINE_LOG_FORMAT` | `json` | 표준 오류 구조화 로그 형식(`json` 또는 `text`) |
+
+### 2.3 실행 예와 검증 상태
+
+- **`docker run` (확인함)**: 아래 명령과 같은 조건으로 실제 컨테이너 기동·부하·`--read-only`·`docker stop` 정상 종료를 확인했다.
+
+```bash
+# 예: 8 vCPU · 16 GiB 구성 (나) — 전역 작업자 상한 3,584 MiB, max_active=4
+docker run -d --name docengine-server \
+  --restart unless-stopped \
+  --cpus 8 \
+  --memory 16g --memory-swap 16g \
+  --read-only \
+  --tmpfs /tmp:rw,nosuid,size=2g \
+  --security-opt no-new-privileges:true \
+  --cap-drop ALL \
+  --stop-signal SIGTERM \
+  -p 127.0.0.1:8000:8000 \
+  -e DOCENGINE_SERVER_MAX_ACTIVE=4 \
+  -e DOCENGINE_SERVER_MAX_WAITING=32 \
+  -e DOCENGINE_SERVER_TIMEOUT_SECONDS=300 \
+  -e DOCENGINE_SERVER_DRAIN_SECONDS=300 \
+  -e DOCENGINE_SERVER_JOB_STORE_MAX_BYTES=1073741824 \
+  -e DOCENGINE_MEMORY_LIMIT_MIB=3584 \
+  -e DOCENGINE_LOG_FORMAT=json \
+  docengine-server:0.0.2-full
+
+# 정상 종료(유예 시간은 drain_seconds 300초보다 긴 330초로 지정)
+docker stop -t 330 docengine-server
+```
+
+- **Docker Compose (`deploy/compose.yaml`, 문법 `docker compose config`만 확인함 / 실제 `compose up` 운영은 확인하지 못함)**: `deploy/compose.yaml`에 내부 전용 네트워크(`internal: true`), `read_only: true`, `stop_grace_period: 330s`, `/v1/ready` 헬스체크가 정의돼 있다.
+- **Kubernetes (`deploy/k8s-deployment.yaml`, 확인하지 못함)**: Kubernetes 실기 클러스터에서 배포·실행해 검증하지 못했다. 매니페스트에는 `terminationGracePeriodSeconds: 330`, `readinessProbe`(`/v1/ready`), `livenessProbe`(`/v1/health`), `runAsNonRoot: true`, `readOnlyRootFilesystem: true`, `emptyDir`(Memory) `/tmp` 마운트가 포함돼 있다.
+
+## 3. 인스턴스 크기와 메모리 산정식
+
+### 3.1 산정식
+
+컨테이너 메모리 상한(`--memory`, `--memory-swap`도 같은 값으로 고정해 스왑 숨김 방지)은 다음 식으로 잡는다.
+
+```text
+컨테이너 메모리 상한
+  = 서버 본체(512 MiB)
+  + max_active × (받는 형식 중 작업자 RLIMIT_AS 상한 최댓값)
+  + 작업 보관 총량(job_store_max_bytes)
+  + 업로드 대기분(max_waiting × 예상 동시 업로드 크기, 기본 512 MiB ~ 1,024 MiB)
+```
+
+- **서버 본체(512 MiB) 근거**: `pool16` 2시간 연속 처리(동시 4, 10,833건)에서 서버 본체 RSS는 유휴 `131.8 MiB`, 최대 `431.5 MiB`였다(`docs/mission/pool16.md` 4.2절). 이번 컨테이너 5분 동시 4 부하(`load`·`jobs`)에서도 서버 본체 RSS(`/metrics` `docengine_server_rss_bytes`)는 시작 `62.0 MiB`, 최대 `269.5 MiB`, 유휴 `123.4~126.3 MiB`였다. `512 MiB`는 이 최댓값에 여유를 둔 값이다.
+- **형식별 작업자 `RLIMIT_AS` 상한 근거(`src/docengine/engines/limits.py`)**:
+
+| 형식 | 작업자 `RLIMIT_AS` 상한 | 근거(`limits.py`) | 이번 컨테이너 실측 최대치 |
+|---|---:|---|---|
+| `hwp5` | **6,144 MiB** | 16,384쪽 `sample_hwp__big_file.hwp` 엔진 VmPeak `4,174 MiB`의 약 1.5배 | 구성 (가) `sample_hwp__big_file.hwp` 16,384쪽 `200 OK`(`complete: true`, `134.4s`, cgroup `memory.peak` `3,893.55 MiB`, `oom_kill=0`) |
+| `docx` | **3,584 MiB** | 1,867쪽 `govuk__UKGT_1.27.docx` 엔진 VmPeak `3,090 MiB`(컨테이너 내장 `soffice` 포함 정상 200 확인, 작업자 RSS 약 `1,334 MiB`) | `govuk__UKGT_1.27.docx` 1,867쪽 `200 OK`(`complete: true`, `219.4s`, 컨테이너 메모리 최대 약 `1.71 GiB`) |
+| `image` | **3,072 MiB** | 10,000×15,000 PNG OCR 엔진 VmPeak `2,297 MiB`의 1.34배 | 8.33 MB 신문 PNG `200 OK`(`5.28s`, `OCR_USED`) |
+| 그 밖의 형식(기본: `pdf`, `pptx`, `xlsx`, `hwpx`, `odt` 등) | **2,048 MiB** | TH-61 단일 문서 RSS 2 GiB 기준(`StructuredRefs` 308쪽 xlsx `14.9s`·`numfmt.pptx` `0.61s`·`odt` `0.51s` 내장 `soffice` 정상 `200 OK`) | 동시 4 혼합 5분 `load` cgroup `memory.peak` `2,092.94 MiB`, `jobs` 5분 `2,366.68 MiB` |
+
+### 3.2 실측보다 상한 기준으로 잡아야 하는 이유
+
+정상 부하에서 컨테이너 cgroup `memory.peak`(내장 `soffice`·작업자·페이지 캐시 합계)는 동시 4 `load` 5분 `2,092.94 MiB`(상한 16,384 MiB의 12.8%), `jobs` 5분 `2,366.68 MiB`(14.4%)로 산정식의 상한 합보다 훨씬 작다. 그럼에도 컨테이너 메모리를 **실측이 아니라 상한 기준으로 잡아야 하는 이유**는 두 가지다.
+
+1. 깨졌거나 일부러 부풀린 입력 또는 초대형 정상 문서가 `max_active`개 동시에 들어오면 실제 RSS도 각 작업자의 `RLIMIT_AS` 상한 근처까지 올라갈 수 있다.
+2. 컨테이너 cgroup 메모리 상한이 작업자 `RLIMIT_AS` 합보다 작으면, 개별 작업자가 `RLIMIT_AS`에 걸려 `422 LIMIT_EXCEEDED`로 안전하게 끝나기 전에 커널 OOM 킬러가 작동해 작업자나 서버 본체(`uvicorn`)를 강제 종료(`OOMKilled=true`)시킨다. 서버 본체가 죽으면 진행 중이던 다른 정상 요청과 `/v1/jobs` 결과가 한꺼번에 사라진다.
+
+### 3.3 두 가지 운용 선택지: `(가)` 기본 상한 유지 vs `(나)` 전역 3,584 MiB
+
+`hwp5` 기본 상한(`6,144 MiB`)은 16,384쪽짜리 초대형 한글 문서(`sample_hwp__big_file.hwp`, 엔진 VmPeak `4,174 MiB`)까지 받기 위해 잡은 값이다. 반면 `DOCENGINE_MEMORY_LIMIT_MIB=3584`를 주면 **모든 형식(hwp5 포함)**의 상한이 `3,584 MiB`로 내려간다. 이 절충을 감추지 않고 두 선택지로 비교한다.
+
+- **선택지 (가) 형식별 기본 상한 유지(`DOCENGINE_MEMORY_LIMIT_MIB` 미설정)**:
+  - `hwp5` 상한이 `6,144 MiB`로 유지되므로 16,384쪽급 초대형 한글 문서도 정상 처리된다(실측: `sample_hwp__big_file.hwp` `outputs=package` `200 OK`, `complete: true`, 16,384쪽 559.9 MB, `134.4s`, cgroup `memory.peak` `3,893.55 MiB`, `oom_kill=0`).
+  - 16 GiB 컨테이너에서 상한 기준 OOM-free를 보장하는 `max_active`는 **`2`**(`0.5 + 2×6.0 + 1.0 + 1.0 = 14.5 GiB ≤ 16 GiB`)다.
+  - 같은 16 GiB 컨테이너에서 기본 상한을 유지한 채 `max_active=4`로 올리면 상한 합이 `26.0 GiB`로 컨테이너 상한을 `10 GiB` 넘는다. 평소 실측 cgroup `memory.peak`는 `2,093~2,367 MiB` 수준이라 일반 문서만 돌 때는 OOM이 나지 않지만, 3.8 GiB급 초대형 HWP(`big_file` 단독 peak `3,893.55 MiB`) 4건이 동시에 겹치면 합산 실사용량만 `15.6 GiB`를 넘어 cgroup OOM이 발생할 위험을 감수해야 한다.
+- **선택지 (나) 전역 상한 축소(`DOCENGINE_MEMORY_LIMIT_MIB=3584`)**:
+  - 모든 형식 작업자 상한이 `3,584 MiB`(3.5 GiB)로 통일되므로 16 GiB 컨테이너에서 **`max_active=4`**가 상한 기준으로 딱 들어간다(`0.5 + 4×3.5 + 1.0 + 0.5 = 16.0 GiB`).
+  - `docx`(1,867쪽 `govuk__UKGT_1.27.docx` 포함), `image`(OCR 포함), 일반 대형 HWP(`exam_kor.hwp` 10.4 MB, VmPeak `416 MiB` 등)는 모두 정상 처리된다.
+  - 대신 엔진 VmPeak가 `3,584 MiB`를 넘는 초대형 HWP(`sample_hwp__big_file.hwp`, 16,384쪽, 10.6 MB, VmPeak `4,174 MiB`)는 OOM 대신 `LIMIT_EXCEEDED`로 실패한다(실측: `outputs=package` 요청 시 첫 쪽 스트리밍 뒤 패키지 끝 `error.json`으로 `LIMIT_EXCEEDED`, `complete: false`, `133.1s`, cgroup `memory.peak` `3,991.11 MiB`, `oom_kill=0`·`OOMKilled=false`로 컨테이너와 풀은 정상 유지).
+
+### 3.4 호스트·컨테이너 크기별 권장 설정표
+
+| 자원 규격 | 운용 선택지 | `max_active` | `max_waiting` | `DOCENGINE_MEMORY_LIMIT_MIB` | `job_store_max_bytes` | 업로드 대기분 예산 | 상한 합(산정식) | 비고 |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| **4 vCPU · 8 GiB** | (가) 기본 상한 유지(초대형 HWP 포함) | `1` | `8` | 미설정(`hwp5` 6,144) | `512 MiB` | `512 MiB` | `7.5 GiB` (≤ 8 GiB) | 16,384쪽 HWP 허용, 동시성 1 |
+| **4 vCPU · 8 GiB** | (나) 전역 상한 축소(일반 문서·OCR) | `2` | `8` | `3072` (또는 `2560`) | `512 MiB` | `512 MiB` | `7.5 GiB` (`6.5 GiB`) | 1,867쪽급 초대형 docx·초대형 HWP 제외 시 동시성 2 확보 |
+| **8 vCPU · 16 GiB** | (가) 기본 상한 유지(초대형 HWP 포함) | `2` | `16` | 미설정(`hwp5` 6,144) | `1,024 MiB` | `1,024 MiB` | `14.5 GiB` (≤ 16 GiB) | 16,384쪽 HWP 포함 전 형식 OOM-free 보장 |
+| **8 vCPU · 16 GiB** | (나) 전역 상한 축소(높은 처리량) | `4` | `32` | `3584` | `1,024 MiB` | `512 MiB` | `16.0 GiB` (≤ 16 GiB) | 이번 5분 부하·hostile·jobs 검증 구성. 초대형 HWP(`big_file`)는 `422 LIMIT_EXCEEDED` |
+
+> [!NOTE]
+> `max_waiting`이 크고 100 MB에 가까운 대용량 파일이 동시에 몰리는 환경이라면 대기 요청 본문이 서버 메모리에 남으므로(요청 본문 상한 기본 `100 MB`), `max_waiting`을 줄이거나 큰 파일은 `/v1/jobs`(`job_store_max_bytes`로 총량 제한)로 보내도록 클라이언트를 분리한다.
+
+## 4. 여러 인스턴스 배포(부하 분산기 뒤)
+
+여러 컨테이너 인스턴스를 부하 분산기(로드 밸런서·리버스 프록시) 뒤에 둘 때는 엔드포인트별로 라우팅 조건이 다르다.
+
+| 경로 | 상태 유무 | 부하 분산 규칙 |
+|---|---|---|
+| `POST /v1/convert`, `POST /v1/render`, `POST /v1/locate` | 무상태(요청 종료 시 메모리 해제) | 라운드 로빈·최소 연결 등 **아무 인스턴스**로 보내도 된다 |
+| `GET /v1/ready`, `GET /v1/health`, `GET /metrics` | 인스턴스 개별 상태 | 부하 분산기 헬스체크 대상은 **`GET /v1/ready`**로 지정한다(`503`이면 즉시 트래픽에서 제외) |
+| `POST /v1/jobs`, `GET /v1/jobs/{job_id}`, `GET /v1/jobs/{job_id}/result`, `DELETE /v1/jobs/{job_id}` | **인스턴스 메모리에 묶임** | `POST /v1/jobs`를 처리한 **같은 인스턴스**로 뒤따르는 `GET`/`DELETE` 요청을 보내야 한다. 다른 인스턴스로 가면 `404`가 난다 |
+
+### `/v1/jobs` 다중 인스턴스 운영 방법
+
+서버는 원본과 결과를 디스크에 쓰지 않으므로(REQ-SRV-020) 인스턴스 간 작업 저장소를 공유하지 않으며, **인스턴스가 재시작되면 보관 중이던 모든 작업이 사라진다**. 다중 인스턴스에서 `/v1/jobs`를 쓰려면 아래 두 가지 중 하나를 고른다.
+
+1. **부하 분산기 고정 라우팅(스티키 세션)**: `/v1/jobs` 경로에 쿠키 기반 스티키 세션(예: nginx `sticky cookie`, HAProxy `cookie`, Kubernetes Ingress `nginx.ingress.kubernetes.io/affinity: cookie`)을 걸어 같은 클라이언트의 제출·조회·결과·삭제가 같은 인스턴스로 가게 한다. 프록시 뒤 단일 게이트웨이 클라이언트가 여러 작업을 동시에 보낼 때는 클라이언트 IP 고정이 한 인스턴스로 쏠릴 수 있으므로, 작업마다 인스턴스 쿠키를 따로 들고 다니거나 아래 2번 방식을 쓴다.
+2. **인스턴스 주소·식별자 전달**: 리버스 프록시가 `POST /v1/jobs` 응답에 인스턴스 식별 헤더(또는 쿠키)를 실어 주거나 내부 서비스가 인스턴스별 주소로 직접 제출한 뒤, 클라이언트가 그 `job_id`와 인스턴스 주소를 짝지어 조회·결과·삭제를 보낸다.
+3. **재시작·만료 대비**: 배포·장애로 인스턴스가 교체돼 `GET /v1/jobs/{job_id}`가 `404`를 돌려주면, 호출자는 작업을 새 인스턴스에 다시 제출하도록 재시도 로직을 둔다. 또한 결과를 받은 직후 `DELETE /v1/jobs/{job_id}`를 불러 `job_store_max_bytes` 메모리를 바로 비우는 편이 좋다.
+
+## 5. 관측: 지표(`/metrics`)와 구조화 로그
+
+### 5.1 Prometheus 지표(`GET /metrics`)
+
+| 지표 | 형식 | 라벨 | 설명 |
+|---|---|---|---|
+| `docengine_ready` | gauge | 없음 | `/v1/ready` 준비 상태(`1` 준비됨, `0` 준비 안 됨 또는 종료 중) |
+| `docengine_active` | gauge | 없음 | 현재 실행 중인 변환 수(대화형 + 비동기 작업) |
+| `docengine_waiting` | gauge | 없음 | 현재 대기 중인 변환 수(대화형 대기 + 비동기 대기) |
+| `docengine_queue_length` | gauge | 없음 | 호환용 전체 적체 수(`docengine_active + docengine_waiting`) |
+| `docengine_http_requests_total` | counter | `endpoint`, `format`, `status` | 엔드포인트·형식·HTTP 상태 코드별 요청 수 |
+| `docengine_errors_total` | counter | `endpoint`, `code` | 엔드포인트·오류 코드별 실패 수(`503` 거절도 `code="BUSY"`로 집계) |
+| `docengine_request_duration_seconds` | histogram | `endpoint`, `format`, `le` | 실제 변환 소요 시간(0.1~600초 13구간 + `+Inf`; 503·413·401·400·415·취소 제외) |
+| `docengine_jobs` | gauge | `state` | 상태별(`queued`·`running`·`succeeded`·`failed`·`cancelled`·`expired`·`deleted`) 비동기 작업 수 |
+| `docengine_job_store_bytes` | gauge | 없음 | 작업 저장소가 현재 메모리에 들고 있는 업로드·결과 바이트 합 |
+| `docengine_worker_recycles_total` | counter | `reason` | 사유별(`max_jobs`·`rss`·`vm_growth`·`limit_exceeded`·`killed`·`crash`·`idle_dead`) 작업자 교체 수 |
+| `docengine_worker_start_failures_total` | counter | 없음 | 작업자 시작 실패 누적 수 |
+| `docengine_server_rss_bytes` | gauge | 없음 | 서버 본체(`uvicorn`) 프로세스 RSS(바이트) |
+| `docengine_requests_total` | counter | `format` | 호환용 `/v1/convert` 형식별 성공 수 |
+| `docengine_failures_total` | counter | 없음 | 호환용 `/v1/convert` 실패 수 |
+| `docengine_duration_seconds` | summary | 없음 | 호환용 `/v1/convert` 처리 시간 합·건수 |
+
+### 5.2 PromQL 경보 예시
+
+아래 수식은 Prometheus 경보 규칙의 출발점이다(문턱값은 트래픽에 맞춰 조정한다).
+
+```yaml
+groups:
+  - name: docengine-server
+    rules:
+      # 1) 준비 상태가 2분 이상 0(필수 형식 점검 실패 또는 작업자 3회 연속 기동 실패)
+      - alert: DocengineNotReady
+        expr: docengine_ready == 0
+        for: 2m
+        labels: { severity: critical }
+
+      # 2) 엔진 크래시·타임아웃 오류 증가율
+      - alert: DocengineServerErrorsHigh
+        expr: sum by (instance, code) (rate(docengine_errors_total{code=~"ENGINE_CRASH|TIMEOUT"}[5m])) > 0.05
+        for: 5m
+        labels: { severity: warning }
+
+      # 3) 포화 거절(503 BUSY) 급증 — 인스턴스 증설 또는 max_active 조정 신호
+      - alert: DocengineBusyRateHigh
+        expr: sum by (instance) (rate(docengine_errors_total{code="BUSY"}[5m])) > 0.5
+        for: 5m
+        labels: { severity: warning }
+
+      # 4) 작업자 시작 실패 발생
+      - alert: DocengineWorkerStartFailure
+        expr: increase(docengine_worker_start_failures_total[5m]) > 0
+        for: 1m
+        labels: { severity: critical }
+
+      # 5) 서버 본체 RSS 1 GiB 초과(작업 저장소 1 GiB 설정 시 job_store_bytes를 뺀 순수 본체 추이 확인)
+      - alert: DocengineServerRssHigh
+        expr: (docengine_server_rss_bytes - docengine_job_store_bytes) > 1073741824
+        for: 10m
+        labels: { severity: warning }
+```
+
+컨테이너 전체 메모리는 cAdvisor/호스트 cgroup 지표(`container_memory_working_set_bytes / container_spec_memory_limit_bytes > 0.85`)로 함께 감시한다.
+
+### 5.3 구조화 로그(`stderr`, `DOCENGINE_LOG_FORMAT=json|text`)
+
+서버는 `uvicorn.access` 중복 로그를 끄고 모든 HTTP 요청 완료 시점과 비동기 작업 완료(`method="JOB"`) 시점에 표준 오류(`stderr`)로 한 줄씩 13개 필드를 출력한다.
+
+| 필드 | 자료형 | 설명 |
+|---|---|---|
+| `ts` | string | UTC ISO-8601 시각 |
+| `request_id` | string | 요청 `X-Request-Id`(영문·숫자·`-`·`_` 1~128자만 통과, 없거나 어긋나면 128비트 난수 생성) |
+| `method` | string | HTTP 메서드(`POST`·`GET`·`DELETE` 등) 또는 비동기 작업 완료 시 `"JOB"` |
+| `path` | string | 요청 경로(쿼리 문자열 제외, 작업 경로는 `job_id` 포함) |
+| `status` | integer | HTTP 상태 코드(작업 완료 로그는 성공 `200`, 실패는 오류 상태, 취소 `409`) |
+| `error_code` | string \| null | 오류 코드(정상 응답이면 `null`) |
+| `format` | string \| null | 판별된 문서 형식 |
+| `bytes_in` | integer | 요청·문서 입력 바이트 수 |
+| `duration_ms` | number | 총 처리 시간(밀리초) |
+| `ttfb_ms` | number \| null | 첫 응답 바이트까지 시간(밀리초, 작업 완료 로그는 `null`) |
+| `worker_pid` | integer \| null | 변환을 수행한 작업자 PID |
+| `shared` | boolean | 진행 중 결과 공유(`InFlight`) 또는 캐시 재사용 여부 |
+| `job_id` | string \| null | 비동기 작업 ID(관련 요청·완료 로그 외에는 `null`) |
+
+- **미기록 항목**: 문서 원본 내용, 파일 이름, 암호, HMAC 서명은 로그에 쓰지 않는다.
+- **로그 열람 권한 주의**: `GET`/`DELETE /v1/jobs/{job_id}*`는 HMAC 서명 없이 128비트 난수 `job_id`로 접근을 허용한다. `job_id`가 로그의 `path`와 `job_id` 필드에 남으므로, 로그 수집기·저장소의 열람 권한은 서비스 호출자와 같은 수준으로 제한해야 한다.
+
+## 6. 보안
+
+- **요청 서명(HMAC-SHA256)**: `ServerConfig.hmac_secret`을 설정하면 본문을 보내는 `POST /v1/convert`, `/v1/jobs`, `/v1/render`, `/v1/locate`에서 `X-Docengine-Signature` 헤더를 검증해 맞지 않는 요청을 `401 UNAUTHORIZED`로 거절한다. 다만 현재 `docengine serve` 명령줄과 환경 변수에는 `hmac_secret` 인자가 노출돼 있지 않으므로, HMAC 서명을 켜려면 `create_app(ServerConfig(hmac_secret=...))`를 직접 띄우는 진입 스크립트를 두거나 앞단 리버스 프록시/API 게이트웨이에서 인증을 수행한다.
+- **네트워크 격리**: docengine 컨테이너는 실행 중 외부 인터넷에 접속할 필요가 전혀 없다(OCR 모델·글꼴·LibreOffice 모두 내장, LibreOffice 프로필에 `BlockUntrustedRefererLinks=true`와 매크로 실행 금지 설정 포함). Docker 내부 전용 네트워크(`docker network create --internal`, `deploy/compose.yaml`의 `internal: true`)나 Kubernetes `NetworkPolicy`로 외부 egress를 차단하기를 권장한다.
+- **최소 권한·읽기 전용**: 기본 비루트 사용자(`10001:10001`)를 유지하고 `--read-only`, `--tmpfs /tmp:rw,nosuid,size=2g`, `--security-opt no-new-privileges:true`, `--cap-drop ALL`로 실행한다.
+- **샌드박스 런타임(선택, 확인하지 못함)**: 외부에서 들어오는 비신뢰 문서를 커널 수준에서 더 강하게 격리해야 하면 gVisor(`runsc`)나 Kata Containers 같은 샌드박스 런타임을 고려할 수 있다. 다만 이 저장소에서는 gVisor·Kata 환경에서 `RLIMIT_AS`와 LibreOffice 동작을 직접 확인하지 못했다.
+
+## 7. 업그레이드와 되돌리기
+
+### 7.1 이미지 태그 규칙
+
+- `:latest` 태그를 쓰지 않는다. `docengine-server:<패키지 판>-<커밋 단축 SHA>-<구성>`(예: `docengine-server:0.0.2-bc83c1c-full`, `docengine-server:0.0.2-bc83c1c-no-lo`)처럼 불변 태그를 붙인다.
+- 이전 운영 버전의 이미지는 되돌리기를 위해 사내 레지스트리와 호스트에 최소 직전 1~2판을 남겨 둔다.
+
+### 7.2 정본 스키마 버전 변경과 재처리 판단(`api.needs_reprocess`)
+
+현재 판은 `SCHEMA_VERSION = "1.1"`, `RESULT_VERSION = ResultVersion(document_model=1, page_model=1)`, `VIEW_OUTPUT_VERSION = 1`이다(`src/docengine/model/types.py`). 업그레이드 뒤 기존에 저장해 둔 정본 JSON이나 뷰 패키지를 다시 변환해야 하는지는 `docengine.api.needs_reprocess(canonical)` 또는 `docengine.model.versions.needs_reprocess(...)`로 판단한다.
+
+| 판 차이 | `versions.needs_reprocess` 수준 | `api.needs_reprocess` 반환 | 운영 조치 |
+|---|---|---|---|
+| 스키마 주 판(major)이 2판 이상 뒤처짐(예: 저장 `1.x` → 서버 `3.0`) | `Reprocess.REQUIRED` | `True` | 저장된 결과를 반드시 다시 변환한다 |
+| 스키마 주 판이 1판 뒤처지거나 부 판(minor)이 뒤처짐(예: `1.0` → `1.1`), 또는 `document_model`·`page_model`·`view_output` 판이 뒤처짐 | `Reprocess.RECOMMENDED` | `True` | 새 필드(예: 1.1의 `figures`)나 품질 개선이 필요하면 점진적으로 다시 변환한다 |
+| 저장 판이 같거나 더 새 판임(예: 되돌리기 직후 `1.1` 저장물을 `1.0`과 비교) | `Reprocess.NONE` | `False` | 다시 변환하지 않는다 |
+
+### 7.3 업그레이드와 되돌리기 절차
+
+1. **사전 검증**: 새 묶음의 `sha256sum -c SHA256SUMS` 통과 후 `--network none`으로 이미지를 빌드하고 `deploy/verify.sh`로 동작을 확인한다.
+2. **롤링 교체**: 새 태그 인스턴스를 띄우고 `/v1/ready`가 `200`이 된 뒤 부하 분산기에 편입한다. 기존 인스턴스에는 `SIGTERM`(`docker stop -t 330` 또는 k8s `terminationGracePeriodSeconds: 330`)을 보내 진행 중 요청이 끝난 뒤 내린다.
+3. **되돌리기(rollback) 시 확인할 것**:
+   - 이미지 태그를 직전 안정 태그로 바꿔 다시 띄운다.
+   - 새 판에서 새로 추가된 환경 변수나 옵션을 배포 설정에 넣었었다면, 이전 판이 그 값을 모르는지 확인하고 함께 원복한다(잘못된 CLI 옵션은 종료 코드 2로 시작을 막는다).
+   - 새 판이 저장한 정본을 이전 판이 읽는 경우, 이전 판 코드가 새 스키마의 필드를 무시하고 읽을 수 있는지 확인한다(`1.0` ↔ `1.1`처럼 부 판 변경은 하위 호환이나 주 판 변경은 사전 확인 필요).
+   - 업그레이드·되돌리기 모두 컨테이너가 재시작되므로 인스턴스 메모리에 있던 `/v1/jobs` 상태와 결과는 사라진다. 호출 클라이언트가 `404`를 받으면 재제출할 수 있게 공지·설계한다.
+
+## 8. 알려진 한계와 확인하지 못한 것
+
+### 8.1 호스트 운영체제와 메모리 상한(`RLIMIT_AS` vs cgroup)의 한계
+
+- **macOS·Windows 호스트**: `RLIMIT_AS`는 리눅스에서만 지켜진다(macOS는 무시, Windows는 미지원). macOS·Windows 개발 환경에서 띄울 때는 반드시 리눅스 컨테이너 메모리 상한으로 격리한다.
+- **`README.md` 「변환 메모리」 여섯 가지 한계 요약**:
+  1. 리눅스 전용(`RLIMIT_AS`는 리눅스 컨테이너 안에서만 유효).
+  2. 파이썬 API 직접 호출 시 `api.to_json`·`api.chunk` 후처리는 호출자 프로세스에서 상한 없이 돈다(변환 서버는 모든 출력 생성을 작업자 풀 안에서 처리하므로 해당 없음).
+  3. 작업자 풀은 시작·OCR 사전 적재 직후 가상 주소 공간(`VmSize`)을 기준값으로 고정하고, 작업 뒤 잔류 주소 공간이 기준보다 `256 MiB` 넘게 늘면 작업자를 교체한다. 작업 사이 복원을 위해 소프트 상한만 건다.
+  4. `retention_seconds > 0`이거나 `InFlight` 결과 공유가 일어나면 변환된 정본이 서버 본체 프로세스로 전달되므로 그만큼 서버 본체 메모리를 쓴다.
+  5. 이 컨테이너 이미지는 외부 docker가 아니라 **컨테이너 안 `soffice`를 직접 실행**하므로 `soffice`가 작업자의 `RLIMIT_AS`를 그대로 물려받는다(외부 docker LO 사용 시 cgroup과 `RLIMIT_AS`가 따로 걸려 상한의 2배까지 쓰던 문제가 줄어든다). 다만 `RLIMIT_AS`는 예약 가상 주소 공간(`VmPeak`)을 세고, 컨테이너 `--memory`는 커널 cgroup 실제 메모리(RSS + 페이지 캐시)를 센다.
+  6. `DOCENGINE_MEMORY_LIMIT_MIB`를 수백 MiB 수준으로 지나치게 낮추면 glibc·OpenBLAS·LibreOffice 네이티브 코드가 할당 실패로 `LIMIT_EXCEEDED` 대신 `ENGINE_CRASH`나 `RENDER_DEGRADED`로 끝날 수 있다.
+
+### 8.2 확인하지 못한 환경
+
+- **RHEL 9.4 호스트 실기**: 이번 빌드와 부하 검증은 Linux 7.0.0 x86_64 호스트(Docker Engine 29.10.1, cgroup v2)에서 수행했다. RHEL 9.4 실기의 Podman·SELinux(`:Z` 레이블 필요 여부) 환경에서는 실행하지 못했다.
+- **Kubernetes 실기 클러스터**: `deploy/k8s-deployment.yaml`은 작성만 했고 실제 클러스터에 적용해 확인하지 못했다.
+- **Docker Compose 실운영**: `deploy/compose.yaml`은 `docker compose config` 문법 검사만 통과시켰고 `docker compose up`으로 장시간 실행하지는 않았다.
+- **샌드박스 런타임(gVisor·Kata)**: 실행하지 못했다.
