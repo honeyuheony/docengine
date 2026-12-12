@@ -978,6 +978,24 @@ requirements:
   acceptance: [AT]
   th: []
   milestone: m1
+- id: REQ-SRV-034
+  section: '10.2'
+  summary: 변환 서버는 /v1/jobs(제출·상태·결과·취소·삭제) 비동기 작업 API를 제공하며, 업로드 본문과 결과는 디스크에 쓰지 않고(REQ-SRV-020) 정해진 보관 시간과 메모리 총량·대기 상한 안에서만 메모리에 둔다. 작업자 풀에서는 대화형 요청을 작업보다 먼저 배정하고 동시 실행 작업 수를 max_active_jobs로 제한하며, SIGTERM 시 새 제출을 503으로 거절하고 대기 작업은 failed(BUSY)로 전환한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-035
+  section: '10.2'
+  summary: GET /metrics는 기존 호환 지표를 유지하면서 엔드포인트·형식·상태별 요청 수, 오류 코드별 실패 수(503 BUSY 포함), 입장 전 거절을 제외한 지연 히스토그램(0.1~600초), 실행·대기 분리 수, 작업 상태별 수와 메모리 보관량, 작업자 교체 이유별 수·시작 실패 수·준비 상태·서버 RSS를 Prometheus 형식으로 내보낸다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-036
+  section: '10.2'
+  summary: 변환 서버는 요청 머리글 X-Request-Id(영문·숫자·-_ 1~128자)를 검증·생성해 응답 머리글로 돌려주고, 요청 끝과 작업 완료마다 표준 오류에 13개 필드 JSON/text 한 줄 로그(DOCENGINE_LOG_FORMAT)를 남기며 원본 내용·파일 이름·암호·HMAC 서명은 기록하지 않는다. openapi.yaml과 docs/api는 새 엔드포인트·지표·로그 형식과 일치한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
 - id: REQ-UI-001
   section: '11'
   summary: 기본 뷰어 화면은 서버 코드가 없는 정적 파일 묶음(HTML·JS·CSS)이다. 서비스가 자기 웹 서버에서 제공하거나 변환 서버의 /viewer/ 경로로 제공한다.

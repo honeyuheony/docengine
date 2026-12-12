@@ -98,6 +98,24 @@ _subprocess_pool_worker_main(inputs, Connection(result_fd, readable=False), life
 
 WorkerCommandFactory = Callable[[tuple[int, int, int, int]], list[str]]
 CanonicalNeeded = Callable[[str], bool]
+WorkerAcquiredCallback = Callable[[int | None], bool]
+
+#: 작업자 교체 사유 라벨 목록(Prometheus docengine_worker_recycles_total{reason}).
+RECYCLE_REASONS: tuple[str, ...] = ("max_jobs", "rss", "vm_growth", "limit_exceeded", "killed", "crash", "idle_dead")
+#: 작업자 배정 우선순위(낮은 숫자가 먼저 배정된다): 공유 출력(0) > 대화형 요청(1) > 비동기 작업(2).
+PRIORITY_SHARED = 0
+PRIORITY_INTERACTIVE = 1
+PRIORITY_JOB = 2
+#: 대기 중인 작업이 있을 때 대화형 요청에 연속으로 먼저 내주는 최대 횟수. 이후 1회는 작업에 배정해 기아를 막는다.
+MAX_INTERACTIVE_STREAK_WITH_WAITING_JOB = 4
+
+
+def _normalize_priority(priority: int | bool) -> int:
+    if isinstance(priority, bool):
+        return PRIORITY_SHARED if priority else PRIORITY_INTERACTIVE
+    if priority not in (PRIORITY_SHARED, PRIORITY_INTERACTIVE, PRIORITY_JOB):
+        raise ValueError(f"작업자 우선순위는 0·1·2 가운데 하나여야 한다: {priority!r}")
+    return priority
 
 
 def _default_worker_command(child_fds: tuple[int, int, int, int]) -> list[str]:
@@ -579,6 +597,8 @@ class PoolSnapshot:
     ocr_preloaded_workers: int
     canonical_delivered: int = 0
     canonical_skipped: int = 0
+    start_failures_total: int = 0
+    recycles_by_reason: tuple[tuple[str, int], ...] = ()
 
 
 class PooledEngineRun:
@@ -600,9 +620,12 @@ class PooledEngineRun:
         conditional_canonical: bool,
         on_need_canonical: CanonicalNeeded | None,
         stop_event: threading.Event | None = None,
+        priority: int = PRIORITY_INTERACTIVE,
     ) -> None:
         self._pool = pool
         self._worker = worker
+        self._priority = priority
+        self._deliver_canonical = deliver_canonical
         self._limits = limits
         self._warnings = warnings
         self._stream_pages = stream_pages
@@ -622,6 +645,7 @@ class PooledEngineRun:
         self._killed = False
         self._released = False
         self._tainted = False
+        self._taint_reason: str | None = None
         self._lock = threading.Lock()
 
         run_options = RunOptions(memory_limit_bytes(detection.format), warnings, finish, deliver_canonical)
@@ -648,7 +672,7 @@ class PooledEngineRun:
         while True:
             while index < len(self._pages):
                 page = self._pages[index]
-                if self._conditional_canonical:
+                if self._conditional_canonical or not self._deliver_canonical:
                     # 스트리밍만 필요한 경로에서는 내보낸 쪽 객체를 서버 힙에 쌓아 두지 않는다.
                     self._pages[index] = None  # type: ignore[call-overload]
                 yield page
@@ -683,11 +707,14 @@ class PooledEngineRun:
                 return
             self._killed = True
             self._tainted = True
+            if self._taint_reason is None:
+                self._taint_reason = "killed"
             worker = self._worker
         worker.kill()
 
     def close(self) -> None:
-        self._release_worker(tainted=self._tainted or not self._ended)
+        reason = self._taint_reason or ("killed" if not self._ended else "crash")
+        self._release_worker(tainted=self._tainted or not self._ended, reason=reason)
         self._pages.clear()
         self._result = None
         self.images = {}
@@ -704,17 +731,18 @@ class PooledEngineRun:
             payload = self._payload
         dead_worker.kill()
         self._sender.join(timeout=_JOIN_SECONDS)
-        self._pool._discard_busy(dead_worker)
+        self._pool._discard_busy(dead_worker, reason="crash")
         try:
             fresh = self._pool._acquire(
                 self._stop_event,
+                priority=self._priority,
                 acquire_timeout=max(0.0, self._deadline - time.monotonic()),
             )
         except ParseError:
             return False
         with self._lock:
             if self._killed or self._released:
-                self._pool._discard_busy(fresh)
+                self._pool._discard_busy(fresh, reason="killed")
                 return False
             self._worker = fresh
         self._send_errors = []
@@ -724,23 +752,24 @@ class PooledEngineRun:
         self._sender.start()
         return True
 
-    def _release_worker(self, tainted: bool) -> None:
+    def _release_worker(self, tainted: bool, reason: str = "crash") -> None:
         with self._lock:
             if self._released:
                 return
             self._released = True
             was_killed = self._killed
             discard = tainted or was_killed
+            final_reason = self._taint_reason or ("killed" if was_killed else reason)
         if discard:
             self._worker.kill()
         self._sender.join(timeout=_JOIN_SECONDS)
         if discard:
-            self._pool._discard_busy(self._worker)
+            self._pool._discard_busy(self._worker, reason=final_reason)
             return
         # 정상 완료 뒤 작업자가 gc+malloc_trim 후 보내는 idle(rss, vm) 신호를 받아 수명·RSS·VmSize를 판정한다.
         stats = _receive_idle_stats(self._worker)
         if stats is None:
-            self._pool._discard_busy(self._worker)
+            self._pool._discard_busy(self._worker, reason="crash")
         else:
             self._pool._return_busy(self._worker, stats[0], stats[1])
 
@@ -750,6 +779,7 @@ class PooledEngineRun:
         remaining = self._deadline - time.monotonic()
         if remaining <= 0 or not self._worker.reader.poll(remaining):
             self._tainted = True
+            self._taint_reason = self._taint_reason or "limit_exceeded"
             self._fail(limit_exceeded_by_time(self._limits))
         try:
             message = self._worker.reader.recv()
@@ -757,6 +787,7 @@ class PooledEngineRun:
             if self._retry_with_fresh_worker():
                 return
             self._tainted = True
+            self._taint_reason = self._taint_reason or "crash"
             self._worker.terminate_and_reap(graceful=False)
             self._fail(_crashed(self._worker.exitcode, True))
         kind = message[0]
@@ -777,6 +808,7 @@ class PooledEngineRun:
                 self._finished = self._worker.reader.recv_bytes()
             except _CHANNEL_CLOSED:
                 self._tainted = True
+                self._taint_reason = self._taint_reason or "crash"
                 self._worker.terminate_and_reap(graceful=False)
                 self._fail(_crashed(self._worker.exitcode, True))
         elif kind == "need_canonical":
@@ -787,6 +819,7 @@ class PooledEngineRun:
                 self._worker.inputs.send_bytes(b"\x01" if want else b"\x00")
             except OSError:
                 self._tainted = True
+                self._taint_reason = self._taint_reason or "crash"
                 self._worker.terminate_and_reap(graceful=False)
                 self._fail(_crashed(self._worker.exitcode, True))
         elif kind == "done_full":
@@ -809,17 +842,22 @@ class PooledEngineRun:
             self._release_worker(tainted=False)
         elif kind == "error":
             code = ErrorCode(message[1])
-            if code in (ErrorCode.LIMIT_EXCEEDED, ErrorCode.ENGINE_CRASH):
+            if code is ErrorCode.LIMIT_EXCEEDED:
                 self._tainted = True
+                self._taint_reason = self._taint_reason or "limit_exceeded"
+            elif code is ErrorCode.ENGINE_CRASH:
+                self._tainted = True
+                self._taint_reason = self._taint_reason or "crash"
             self._fail(ParseError(code, message[2]))
         else:
             self._tainted = True
+            self._taint_reason = self._taint_reason or "crash"
             self._fail(ParseError(ErrorCode.ENGINE_CRASH, f"작업자가 알 수 없는 응답을 보냈다: {kind!r}"))
 
     def _fail(self, error: ParseError) -> None:
         self._error = error
         self._ended = True
-        self._release_worker(tainted=self._tainted)
+        self._release_worker(tainted=self._tainted, reason=self._taint_reason or "crash")
         raise error
 
 
@@ -844,6 +882,7 @@ class PooledCall:
         self._retried_pre_start = False
         self._killed = False
         self._tainted = False
+        self._taint_reason: str | None = None
         self._released = False
         self._done = False
         self._lock = threading.Lock()
@@ -854,6 +893,10 @@ class PooledCall:
         )
         self._sender.start()
         self._deadline = time.monotonic() + self._limits.max_seconds + _KILL_GRACE_SECONDS
+
+    @property
+    def worker_pid(self) -> int | None:
+        return self._worker.pid
 
     def _retry_with_fresh_worker(self) -> bool:
         with self._lock:
@@ -891,6 +934,7 @@ class PooledCall:
                 remaining = self._deadline - time.monotonic()
                 if remaining <= 0 or not self._worker.reader.poll(remaining):
                     self._tainted = True
+                    self._taint_reason = self._taint_reason or "limit_exceeded"
                     raise limit_exceeded_by_time(self._limits)
                 try:
                     message = self._worker.reader.recv()
@@ -898,6 +942,7 @@ class PooledCall:
                     if self._retry_with_fresh_worker():
                         continue
                     self._tainted = True
+                    self._taint_reason = self._taint_reason or "crash"
                     self._worker.terminate_and_reap(graceful=False)
                     raise _crashed(self._worker.exitcode, True) from None
                 kind = message[0]
@@ -910,10 +955,15 @@ class PooledCall:
                     return message[1]
                 if kind == "error":
                     code = ErrorCode(message[1])
-                    if code in (ErrorCode.LIMIT_EXCEEDED, ErrorCode.ENGINE_CRASH):
+                    if code is ErrorCode.LIMIT_EXCEEDED:
                         self._tainted = True
+                        self._taint_reason = self._taint_reason or "limit_exceeded"
+                    elif code is ErrorCode.ENGINE_CRASH:
+                        self._tainted = True
+                        self._taint_reason = self._taint_reason or "crash"
                     raise ParseError(code, message[2])
                 self._tainted = True
+                self._taint_reason = self._taint_reason or "crash"
                 raise ParseError(ErrorCode.ENGINE_CRASH, f"작업자가 알 수 없는 응답을 보냈다: {kind!r}")
         finally:
             self.close()
@@ -924,6 +974,8 @@ class PooledCall:
                 return
             self._killed = True
             self._tainted = True
+            if self._taint_reason is None:
+                self._taint_reason = "killed"
             worker = self._worker
         worker.kill()
 
@@ -934,15 +986,16 @@ class PooledCall:
             self._released = True
             self._payload = None
             discard = self._tainted or self._killed or not self._done
+            final_reason = self._taint_reason or ("killed" if self._killed or not self._done else "crash")
         if discard:
             self._worker.kill()
         self._sender.join(timeout=_JOIN_SECONDS)
         if discard:
-            self._pool._discard_busy(self._worker)
+            self._pool._discard_busy(self._worker, reason=final_reason)
             return
         stats = _receive_idle_stats(self._worker)
         if stats is None:
-            self._pool._discard_busy(self._worker)
+            self._pool._discard_busy(self._worker, reason="crash")
         else:
             self._pool._return_busy(self._worker, stats[0], stats[1])
 
@@ -1002,8 +1055,12 @@ class WorkerPool:
         self._wake_supervisor = threading.Event()
         self._idle: deque[_WorkerProcess] = deque()
         self._busy: set[_WorkerProcess] = set()
-        self._high_waiters: deque[threading.Event] = deque()
-        self._normal_waiters: deque[threading.Event] = deque()
+        self._waiters: tuple[deque[threading.Event], deque[threading.Event], deque[threading.Event]] = (
+            deque(),
+            deque(),
+            deque(),
+        )
+        self._interactive_streak = 0
         self._retiring = 0
         self._lingering_retiring: list[_WorkerProcess] = []
         self._spawning = 0
@@ -1012,7 +1069,9 @@ class WorkerPool:
         self._closed = False
         self._pool_ready = True
         self._consecutive_start_failures = 0
+        self._start_failures_total = 0
         self._replacements = 0
+        self._recycles_by_reason: dict[str, int] = {reason: 0 for reason in RECYCLE_REASONS}
         self._canonical_delivered = 0
         self._canonical_skipped = 0
         self._supervisor: threading.Thread | None = None
@@ -1058,6 +1117,10 @@ class WorkerPool:
                 ocr_preloaded_workers=sum(1 for w in all_live if w.ocr_preloaded),
                 canonical_delivered=self._canonical_delivered,
                 canonical_skipped=self._canonical_skipped,
+                start_failures_total=self._start_failures_total,
+                recycles_by_reason=tuple(
+                    (reason, self._recycles_by_reason.get(reason, 0)) for reason in RECYCLE_REASONS
+                ),
             )
 
     def worker_pids(self) -> list[int]:
@@ -1093,26 +1156,50 @@ class WorkerPool:
                 self._available.wait(timeout=min(remaining, _WAIT_POLL_SECONDS))
         return False
 
-    def _wake_next_waiter_locked(self) -> None:
-        if self._high_waiters:
-            self._high_waiters[0].set()
-        elif self._normal_waiters:
-            self._normal_waiters[0].set()
+    def _job_due_locked(self) -> bool:
+        return bool(self._waiters[PRIORITY_JOB]) and (
+            self._interactive_streak >= MAX_INTERACTIVE_STREAK_WITH_WAITING_JOB
+        )
 
-    def _is_next_waiter_locked(self, ticket: threading.Event, priority: bool) -> bool:
-        if priority:
-            return bool(self._high_waiters) and self._high_waiters[0] is ticket
-        return not self._high_waiters and bool(self._normal_waiters) and self._normal_waiters[0] is ticket
+    def _record_grant_locked(self, level: int) -> None:
+        if level == PRIORITY_JOB or not self._waiters[PRIORITY_JOB]:
+            self._interactive_streak = 0
+        elif level == PRIORITY_INTERACTIVE:
+            self._interactive_streak += 1
+
+    def _next_priority_locked(self) -> int | None:
+        if self._waiters[PRIORITY_SHARED]:
+            return PRIORITY_SHARED
+        if self._job_due_locked():
+            return PRIORITY_JOB
+        if self._waiters[PRIORITY_INTERACTIVE]:
+            return PRIORITY_INTERACTIVE
+        if self._waiters[PRIORITY_JOB]:
+            return PRIORITY_JOB
+        return None
+
+    def _wake_next_waiter_locked(self) -> None:
+        nxt = self._next_priority_locked()
+        if nxt is not None:
+            self._waiters[nxt][0].set()
+
+    def _is_next_waiter_locked(self, ticket: threading.Event, level: int) -> bool:
+        nxt = self._next_priority_locked()
+        if nxt != level:
+            return False
+        queue = self._waiters[level]
+        return bool(queue) and queue[0] is ticket
 
     def _acquire(
         self,
         stop_event: threading.Event | None = None,
         *,
-        priority: bool = False,
+        priority: int | bool = PRIORITY_INTERACTIVE,
         acquire_timeout: float | None = None,
     ) -> _WorkerProcess:
         self.ensure_started()
-        queue = self._high_waiters if priority else self._normal_waiters
+        level = _normalize_priority(priority)
+        queue = self._waiters[level]
         ticket: threading.Event | None = None
         deadline = None if acquire_timeout is None else time.monotonic() + acquire_timeout
         try:
@@ -1127,28 +1214,34 @@ class WorkerPool:
                     if deadline is not None and time.monotonic() >= deadline:
                         raise ParseError(ErrorCode.BUSY, "작업자 풀 슬롯 대기 시간을 넘었다")
                     if ticket is None:
-                        can_take_now = not self._high_waiters and (priority or not self._normal_waiters)
+                        blocked_by_due_job = level == PRIORITY_INTERACTIVE and self._job_due_locked()
+                        can_take_now = (not blocked_by_due_job) and all(
+                            not self._waiters[idx] for idx in range(level + 1)
+                        )
                         if can_take_now and self._idle:
                             candidate = self._idle.popleft()
                             if candidate.is_alive():
                                 self._busy.add(candidate)
+                                self._record_grant_locked(level)
                                 return candidate
                             dead_worker = candidate
                             self._retiring += 1
                             self._replacements += 1
+                            self._recycles_by_reason["idle_dead"] += 1
                         else:
                             ticket = threading.Event()
                             queue.append(ticket)
-                            if self._idle and self._is_next_waiter_locked(ticket, priority):
+                            if self._idle and self._is_next_waiter_locked(ticket, level):
                                 ticket.set()
                             wait_ticket = ticket
                     else:
-                        if self._idle and self._is_next_waiter_locked(ticket, priority):
+                        if self._idle and self._is_next_waiter_locked(ticket, level):
                             candidate = self._idle.popleft()
                             if candidate.is_alive():
                                 queue.popleft()
                                 ticket = None
                                 self._busy.add(candidate)
+                                self._record_grant_locked(level)
                                 if self._idle:
                                     self._wake_next_waiter_locked()
                                 return candidate
@@ -1156,9 +1249,10 @@ class WorkerPool:
                             dead_worker = candidate
                             self._retiring += 1
                             self._replacements += 1
+                            self._recycles_by_reason["idle_dead"] += 1
                         else:
                             ticket.clear()
-                            if self._idle and self._is_next_waiter_locked(ticket, priority):
+                            if self._idle and self._is_next_waiter_locked(ticket, level):
                                 ticket.set()
                             wait_ticket = ticket
                 if dead_worker is not None:
@@ -1176,8 +1270,30 @@ class WorkerPool:
                         queue.remove(ticket)
                     except ValueError:
                         pass
+                    if not self._waiters[PRIORITY_JOB]:
+                        self._interactive_streak = 0
                     if self._idle:
                         self._wake_next_waiter_locked()
+
+    def _return_unused_busy(self, worker: _WorkerProcess) -> None:
+        """작업을 시작하기 전에 취소된 경우 건강한 작업자를 폐기하지 않고 유휴 풀로 되돌린다."""
+        retire_now = False
+        with self._available:
+            if worker not in self._busy:
+                return
+            self._busy.discard(worker)
+            if self._closed or not worker.is_alive():
+                self._retiring += 1
+                if not self._closed:
+                    self._replacements += 1
+                    self._recycles_by_reason["crash"] += 1
+                retire_now = True
+            else:
+                self._idle.append(worker)
+                self._wake_next_waiter_locked()
+                self._available.notify()
+        if retire_now:
+            self._finish_retire(worker, graceful=False)
 
     def run(
         self,
@@ -1193,9 +1309,20 @@ class WorkerPool:
         on_need_canonical: CanonicalNeeded | None = None,
         stop_event: threading.Event | None = None,
         acquire_timeout: float | None = None,
+        priority: int = PRIORITY_INTERACTIVE,
+        on_acquired: WorkerAcquiredCallback | None = None,
     ) -> PooledEngineRun:
         prepared = prepare_run(data, filename, options, registry)
-        worker = self._acquire(stop_event, acquire_timeout=acquire_timeout)
+        worker = self._acquire(stop_event, priority=priority, acquire_timeout=acquire_timeout)
+        if on_acquired is not None:
+            try:
+                proceed = on_acquired(worker.pid)
+            except BaseException:
+                self._return_unused_busy(worker)
+                raise
+            if not proceed:
+                self._return_unused_busy(worker)
+                raise ParseError(ErrorCode.BUSY, "작업자 슬롯 대기 중 취소됐다")
         try:
             return PooledEngineRun(
                 self,
@@ -1212,6 +1339,7 @@ class WorkerPool:
                 conditional_canonical,
                 on_need_canonical,
                 stop_event=stop_event,
+                priority=priority,
             )
         except BaseException:
             self._discard_busy(worker)
@@ -1226,7 +1354,7 @@ class WorkerPool:
         stop_event: threading.Event | None = None,
     ) -> PooledCall:
         # 공유·보관 결과의 짧은 출력 생성은 새 변환 대기자보다 우선 배정해 꼬리 지연을 줄인다.
-        worker = self._acquire(stop_event, priority=True)
+        worker = self._acquire(stop_event, priority=PRIORITY_SHARED)
         try:
             return PooledCall(self, worker, task, arguments, fmt, stop_event=stop_event)
         except BaseException:
@@ -1244,19 +1372,23 @@ class WorkerPool:
         worker.jobs_done += 1
         worker.rss_bytes = rss_bytes
         worker.vm_bytes = vm_bytes
-        should_recycle = (
-            worker.jobs_done >= self._max_jobs
-            or (rss_bytes > 0 and rss_bytes > self._max_rss_bytes)
-            or self._vm_drifted(worker, vm_bytes)
-            or not worker.is_alive()
-        )
+        recycle_reason: str | None = None
+        if not worker.is_alive():
+            recycle_reason = "crash"
+        elif worker.jobs_done >= self._max_jobs:
+            recycle_reason = "max_jobs"
+        elif rss_bytes > 0 and rss_bytes > self._max_rss_bytes:
+            recycle_reason = "rss"
+        elif self._vm_drifted(worker, vm_bytes):
+            recycle_reason = "vm_growth"
         retire_now = False
         with self._available:
             self._busy.discard(worker)
-            if self._closed or should_recycle:
+            if self._closed or recycle_reason is not None:
                 self._retiring += 1
-                if not self._closed:
+                if not self._closed and recycle_reason is not None:
                     self._replacements += 1
+                    self._recycles_by_reason[recycle_reason] = self._recycles_by_reason.get(recycle_reason, 0) + 1
                 retire_now = True
             else:
                 self._idle.append(worker)
@@ -1265,7 +1397,7 @@ class WorkerPool:
         if retire_now:
             self._finish_retire(worker, graceful=True)
 
-    def _discard_busy(self, worker: _WorkerProcess) -> None:
+    def _discard_busy(self, worker: _WorkerProcess, *, reason: str = "crash") -> None:
         with self._available:
             if worker not in self._busy:
                 return
@@ -1273,6 +1405,8 @@ class WorkerPool:
             self._retiring += 1
             if not self._closed:
                 self._replacements += 1
+                key = reason if reason in self._recycles_by_reason else "crash"
+                self._recycles_by_reason[key] += 1
         self._finish_retire(worker, graceful=False)
 
     def _finish_retire(self, worker: _WorkerProcess, *, graceful: bool) -> None:
@@ -1322,6 +1456,7 @@ class WorkerPool:
                     dead.append(worker)
                     self._retiring += 1
                     self._replacements += 1
+                    self._recycles_by_reason["idle_dead"] += 1
             self._idle = kept
         for worker in dead:
             self._finish_retire(worker, graceful=False)
@@ -1365,6 +1500,7 @@ class WorkerPool:
                 else:
                     if not self._closed:
                         self._consecutive_start_failures += 1
+                        self._start_failures_total += 1
                         if self._consecutive_start_failures >= MAX_CONSECUTIVE_START_FAILURES:
                             self._pool_ready = False
                         exponent = self._consecutive_start_failures - 1
@@ -1386,8 +1522,9 @@ class WorkerPool:
             busy_workers = list(self._busy)
             self._busy.clear()
             supervisor = self._supervisor
-            for waiter in (*self._high_waiters, *self._normal_waiters):
-                waiter.set()
+            for queue in self._waiters:
+                for waiter in queue:
+                    waiter.set()
             self._available.notify_all()
         self._wake_supervisor.set()
         for worker in idle_workers:
