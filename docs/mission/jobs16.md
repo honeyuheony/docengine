@@ -2,8 +2,8 @@
 
 `mission-10` 노드 **jobs16**의 설계, 구현, 시험, 기준선 도구(`tools/stress`) 측정 비교 결과를 정리한 기록이다. 이 노드는 `docs/mission/baseline16.md` 6절의 실패·위험 목록 가운데 **B-11(동기 단일 경로의 대형 문서 점유로 인한 소형 문서 꼬리 지연)**과 **B-12(운영 진단용 지표·구조화 로그 부족)**를 맡는다. 출발 커밋은 `154e789`(`develop`, `baseline16`·`harden16`·`pool16` 병합 커밋), 작업 브랜치는 `mission/jobs16`, 본 측정 대상 커밋은 **`5c03068`**이다.
 
-- **유지한 범위 밖 계약**: `/v1/convert`의 동작·응답·기본값(`max_active=2`, `max_waiting=8`, `timeout_seconds=300`), 형식 엔진(`src/docengine/engines/`), 공개 오류 코드 표(`src/docengine/errors.py`), 정본 출력 바이트, 기존 Prometheus 호환 지표 이름과 라벨 구성(`docengine_queue_length`, `docengine_requests_total{format}`, `docengine_failures_total`, `docengine_duration_seconds`)은 바꾸지 않았다.
-- **디스크 미기록 원칙(REQ-SRV-020)**: `/v1/jobs`의 업로드 본문·진행 중 작업 상태·완료 결과는 모두 서버 프로세스 메모리에만 두고 임시 파일이나 스풀 파일을 만들지 않는다. 작업은 서버 인스턴스 메모리에 묶이므로 서버를 재시작하면 모든 작업이 사라지고, 모르는 `job_id` 조회는 `404`를 돌려준다.
+- **유지한 범위 밖 계약**: `/v1/convert`의 동작·응답·기본값(`max_active=2`, `max_waiting=8`, `timeout_seconds=300`), 형식 엔진(`src/docengine/engines/`), 공개 오류 코드 표(`src/docengine/errors.py`), 정본 출력 바이트, 기존 Prometheus 호환 지표 이름·라벨·집계 기준(`docengine_queue_length`, `docengine_requests_total{format}`, `docengine_failures_total`, `docengine_duration_seconds`)은 바꾸지 않았다.
+- **디스크 미기록 원칙(REQ-SRV-020)**: 서버·작업 저장소 계층은 `/v1/jobs`의 업로드 본문·진행 중 작업 상태·완료 결과를 모두 서버 프로세스 메모리에만 두고 임시 파일이나 스풀 파일을 만들지 않는다(다만 LibreOffice 백엔드를 거치는 `docx`·`xlsx`·`pptx`·`odt`는 `/v1/convert`와 마찬가지로 기존 엔진 경로 `src/docengine/engines/render/backends.py`가 `TMPDIR`에 잠깐 파일을 두었다가 바로 지운다). 작업은 서버 인스턴스 메모리에 묶이므로 서버를 재시작하면 모든 작업이 사라지고, 모르는 `job_id` 조회는 `404`를 돌려준다.
 
 ---
 
@@ -26,6 +26,7 @@
 | `/v1/jobs/{job_id}/result` | `GET` | `succeeded`면 `/v1/convert`와 같은 본문·`Content-Type`으로 `200`을 돌려준다. `queued`·`running`·`cancelled`면 `409`, `expired`·`deleted`면 `410`과 작업 상태 본문(`JobStateNotice`), `failed`면 변환 오류의 HTTP 상태와 기존 `ErrorCode` 기반 `{"error", "message"}`를 돌려준다 |
 | `/v1/jobs/{job_id}` | `DELETE` | `queued`면 대기열에서 빼고 입력 바이트를 해제한 뒤 `cancelled`로 둔다. `running`이면 해당 작업자를 강제 종료(`handle.kill()`, `pool16` 규칙에 따라 작업자는 교체됨)하고 `cancelled`로 둔다. `succeeded`면 결과를 메모리에서 즉시 지우고 `deleted`로 바꾼다 |
 
+- **조회·삭제 접근 권한과 HMAC 범위**: HMAC 서명 검증은 본문을 보내는 `POST /v1/jobs`에만 적용하고, `GET /v1/jobs/{job_id}`·`GET /v1/jobs/{job_id}/result`·`DELETE /v1/jobs/{job_id}`는 서명하지 않는다. 추측할 수 없는 128비트 난수 `job_id` 자체가 보관 기간 동안 조회·삭제 권한 역할을 하며, `job_id`는 구조화 로그의 `path`·`job_id` 필드에 남으므로 로그를 읽을 수 있는 주체는 보관 시간(`job_retention_seconds`) 동안 변환 결과를 받거나 작업을 삭제할 수 있다. 따라서 표준 오류 로그 열람 권한을 서비스 호출자와 같은 수준으로 제한해야 한다.
 - **상태 목록에 `deleted`를 둔 이유**: 지휘자 검토 의견에 따라, 보관 시간(`job_retention_seconds`) 만료로 자동 정리된 상태(`expired`)와 호출자가 `DELETE /v1/jobs/{job_id}`로 결과를 수동 삭제한 상태(`deleted`)를 운영자가 구별할 수 있도록 분리했다. 또한 `src/docengine/errors.py`의 공개 오류 코드 계약(정의서 12.4절)을 지키기 위해 `JOB_NOT_READY`·`NOT_FOUND` 같은 새 오류 코드를 만들지 않고, 작업 상태에 따른 `404`·`409`·`410` 응답은 별도 OpenAPI 스키마 `JobStateNotice` (`{"job_id", "status", "message"}`)로 표현했다.
 - **상태 전이**:
   - `queued -> running`: 작업 실행 스레드가 `WorkerPool`에서 실제 작업자를 배정받는 시점(`on_acquired`)에 전이하고 `started_at`·`worker_pid`·`timeout_seconds` 타이머를 시작한다. 배정 직전 취소·종료가 끼어들면 건강한 작업자를 폐기하지 않고 `_return_unused_busy`로 유휴 풀에 되돌린다.
@@ -38,8 +39,8 @@
 
 ### 1.3 메모리 보관·총량 규칙
 
-- **총량 계산(`docengine_job_store_bytes`)**: `queued`·`running` 작업이 들고 있는 업로드 본문 바이트와 만료·삭제 전 `succeeded` 작업이 들고 있는 결과 바이트의 합으로 계산한다. 작업이 성공하면 입력 바이트 참조를 버리고 결과 바이트 크기로 갱신하며, `failed`·`cancelled`·`expired`·`deleted` 전이 즉시 바이트 참조를 `None`으로 비우고 `trim_server_heap`을 호출한다.
-- **거절 기준**: 새 `POST /v1/jobs`가 들어오면 먼저 만료 결과를 정리한 뒤, 대기 작업 수(`queued`)가 `max_queued_jobs` 이상이거나 현재 보관 총량에 새 업로드 크기를 더한 값이 `job_store_max_bytes`를 넘으면(또는 이미 상한 이상이면) `503 BUSY`와 `Retry-After` 머리글로 거절한다.
+- **총량 계산(`docengine_job_store_bytes`)**: `queued`·`running` 작업이 들고 있는 업로드 본문 바이트와 만료·삭제 전 `succeeded` 작업이 들고 있는 결과 바이트의 합으로 계산한다. 작업이 끝나면(`succeeded`·`failed`·`cancelled`·`expired`·`deleted`) 입력 바이트뿐 아니라 민감 입력(`password`·`package_key`·`filename`)도 즉시 비우며, 비성공 종료·만료·삭제 시에는 결과 바이트 참조도 `None`으로 비우고 `trim_server_heap`을 호출한다.
+- **제출·완료 양쪽 상한 검사**: 새 `POST /v1/jobs`가 들어오면 먼저 만료 결과를 정리한 뒤, 대기 작업 수(`queued`)가 `max_queued_jobs` 이상이거나 현재 보관 총량에 새 업로드 크기를 더한 값이 `job_store_max_bytes`를 넘으면(또는 이미 상한 이상이면) `503 BUSY`와 `Retry-After` 머리글로 거절한다. 또한 패키지 tar 조립 중과 완료 결과 저장 직전에도 만료 정리 후 `job_store_max_bytes`를 검사해 저장소 총량이 한순간도 상한을 넘지 않게 막는다. 계산을 마친 결과가 단건으로 상한을 넘으면 `failed`(`LIMIT_EXCEEDED`, HTTP `422`), 다른 작업과 합쳐 상한을 넘으면 `failed`(`BUSY`, HTTP `503`)로 전환하고 버퍼와 바이트를 즉시 해제한다.
 - **메타데이터 상한**: 바이트가 해제된 종료 상태 메타데이터는 장기 운영 시 무한 누적을 막기 위해 최근 10,000건(`_MAX_TERMINAL_HISTORY`)까지만 유지한다.
 
 ### 1.4 작업자 풀 배정 우선순위와 기아 방지(`src/docengine/server/pool.py`)
@@ -55,7 +56,7 @@
 
 1. `SIGTERM`이 도착하면 신호 처리기는 잠금 없이 `drain.begin_drain()`만 켜고 이벤트 루프에 `drain_and_signal()`을 예약한다(신호 처리기 교착 방지). 즉시 `/v1/ready`는 `503`, 새 `POST /v1/convert`·`POST /v1/render`·`POST /v1/jobs`는 `503`(`BUSY`, `Retry-After`)이 된다.
 2. `drain_and_signal()`이 `jobs.begin_drain()`을 호출해 대기 중(`queued`) 작업과 작업자 배정 대기 중(`_acquiring`) 작업을 모두 `failed`(`BUSY`, 서버 종료 메시지)로 전환하고 입력 바이트를 해제한다.
-3. 이미 실행 중인(`running`) 작업 수는 `on_running_change`로 `_DrainState`에 반영돼, 진행 중 동기 요청과 실행 중 작업이 모두 `0`이 될 때까지 `effective_drain_seconds`(기본 `timeout_seconds`) 안에서 기다린다. 시간이 지나면 남은 요청과 실행 중 작업을 모두 중단(`stop_active`)하고 풀을 닫아 자손 프로세스를 `0`으로 남긴다.
+3. 이미 실행 중인(`running`) 작업 수는 `on_running_change`로 `_DrainState`에 반영돼, 진행 중 동기 요청과 실행 중 작업이 모두 `0`이 될 때까지 `effective_drain_seconds`(기본 `timeout_seconds`) 안에서 기다린다. 시간이 지나면 남은 요청과 실행 중 작업을 모두 중단(`stop_active`)하고 풀을 닫아 자손 프로세스를 `0`으로 남긴다. 다만 실행 중이던 작업이 `drain` 시간 안에서 정상 완료되더라도 진행 중 요청·작업 수가 `0`이 되자마자 서버가 종료하므로 그 결과는 받아 갈 수 없으며(작업은 인스턴스 메모리에 묶임), 호출자는 새 인스턴스에 다시 제출해야 한다.
 
 ---
 
@@ -77,17 +78,17 @@
 
 ### 3.1 Prometheus 지표 표(`GET /metrics`)
 
-기존 대시보드·경보 호환을 위해 `docengine_queue_length`, `docengine_requests_total{format}`, `docengine_failures_total`, `docengine_duration_seconds`는 기존 이름과 라벨 구성을 유지했다. `docengine_duration_seconds`와 새 히스토그램은 모두 입장 전 거절(`503`·`413`·`401`)을 넣지 않고 실제 변환(성공·실패)만 기록한다(baseline16 B-12 (3)).
+기존 대시보드·경보 호환을 위해 `docengine_requests_total{format}`, `docengine_failures_total`, `docengine_duration_seconds`는 `154e789`의 `/v1/convert` 기준 이름·라벨·집계 뜻(`/v1/jobs` 미포함)을 그대로 유지했고, `docengine_queue_length`는 대화형·작업의 합(`docengine_active + docengine_waiting`)으로 둔다. 새 히스토그램 `docengine_request_duration_seconds`만 입장 전 거절(`503`·`413`·`401`), 입력 검증 실패(`400`·`415`), 실행 중 취소된 작업을 빼고 실제 수행된 변환(성공·실패)만 기록한다(baseline16 B-12 (3)).
 
 | 지표 이름 | 형식 | 라벨 | 구분 | 뜻 |
 |---|---|---|---|---|
-| `docengine_queue_length` | gauge | 없음 | 호환 유지 | 전체 적체 수(`docengine_active + docengine_waiting`) |
-| `docengine_requests_total` | counter | `format` | 호환 유지 | 형식별 성공 변환 수 |
-| `docengine_failures_total` | counter | 없음 | 호환 유지 | 전체 실패 수 |
-| `docengine_duration_seconds` | summary | 없음 | 호환 유지 | `/v1/convert` 실제 변환 시간 합·건수(입장 전 거절 제외) |
+| `docengine_queue_length` | gauge | 없음 | 호환 유지 | 전체 적체 수(`docengine_active + docengine_waiting`, 대화형 + 비동기 작업 합) |
+| `docengine_requests_total` | counter | `format` | 호환 유지 | `/v1/convert` 형식별 성공 변환 수(`/v1/jobs` 제외) |
+| `docengine_failures_total` | counter | 없음 | 호환 유지 | `/v1/convert` 실패 수(`/v1/jobs` 제외) |
+| `docengine_duration_seconds` | summary | 없음 | 호환 유지 | `/v1/convert` 요청 처리 시간 합·건수(`drain` 진입 전 503 제외, `try` 진입 요청 전체, `/v1/jobs` 제외) |
 | `docengine_http_requests_total` | counter | `endpoint`, `format`, `status` | 신규 | 엔드포인트·형식·HTTP 상태 코드별 요청 수 |
 | `docengine_errors_total` | counter | `endpoint`, `code` | 신규 | 엔드포인트·오류 코드별 실패 수(`503` 거절도 `code="BUSY"`로 집계) |
-| `docengine_request_duration_seconds` | histogram | `endpoint`, `format`, `le` | 신규 | 실제 변환 소요 시간 히스토그램(성공·실패 변환만, 503·413·401 입장 전 거절 제외) |
+| `docengine_request_duration_seconds` | histogram | `endpoint`, `format`, `le` | 신규 | 실제 변환 소요 시간 히스토그램(성공·실패 변환만, 503·413·401 입장 전 거절·400·415 입력 검증·취소 작업 제외) |
 | `docengine_active` | gauge | 없음 | 신규 | 현재 실행 중인 변환 수(대화형 + 비동기 실행 작업) |
 | `docengine_waiting` | gauge | 없음 | 신규 | 현재 대기 중인 변환 수(대화형 대기 + 비동기 대기 작업) |
 | `docengine_jobs` | gauge | `state` | 신규 | 상태별(`queued`·`running`·`succeeded`·`failed`·`cancelled`·`expired`·`deleted`) 작업 수 |
@@ -104,6 +105,7 @@
 - `X-Request-Id` 검증 규칙: 요청 머리글이 `^[A-Za-z0-9_-]{1,128}$`에 맞으면 그대로 쓰고, 없거나 어긋나면 128비트 난수(`secrets.token_hex(16)`)를 새로 만들어 응답 머리글 `X-Request-Id`로 돌려준다.
 - 출력 시점: 모든 HTTP 요청 종료 시 1줄, 비동기 작업은 제출(`POST /v1/jobs`)과 완료(`JOB /v1/jobs/{job_id}`) 시점에 같은 `request_id`·`job_id`로 각각 1줄을 표준 오류에 쓴다.
 - `uvicorn` 접근 로그 중복 방지: 앱 `lifespan`이 시작할 때 `logging.getLogger("uvicorn.access").disabled = True`로 끄고 종료 시 복원한다. 따라서 `docengine serve`와 직접 `uvicorn` 실행 모두에서 기본 접근 로그가 겹치지 않는다.
+- `text` 형식 줄바꿈·제어문자 이스케이프와 `job_id` 정제: `DOCENGINE_LOG_FORMAT=text`에서는 `\n`·`\r`·`\t`·공백·제어문자를 이스케이프해 `%0A` 등이 담긴 경로로 가짜 로그 줄을 주입하지 못하게 막는다. 또한 작업 조회·삭제 경로의 `job_id` 로그 필드는 실제로 존재하는 작업이거나 32자리 16진 형식(`^[0-9a-f]{32}$`)일 때만 채워 임의 사용자 입력이 `job_id`를 오염시키지 않게 한다.
 - **금지 필드**: 원본 내용·파일 이름·암호·HMAC 서명은 로그에 기록하지 않는다.
 
 | 필드 | 자료형 | 설명 |
@@ -130,9 +132,9 @@
 
 | 파일 | 검증 항목 | 건수 |
 |---|---|---:|
-| `tests/acceptance/test_req_srv_034_jobs.py` | 제출·상태·결과·패키지 암호화·128비트 난수 ID·재시작 후 404, HMAC·크기·필드 검증, 실행 중 409·실패 오류 본문, 보관 만료 `expired`와 메모리 해제, 총량·대기 상한 초과 503(`BUSY`·`Retry-After`) 및 `DELETE` 해제, 대기·실행 중 취소 뒤 작업자 교체와 복구, `timeout_seconds` 초과 `TIMEOUT`과 교체, 대화형 우선 배정(`max_active_jobs`), 연속 대화형 부하 속 작업 기아 방지, 실제 `docengine serve` SIGTERM 시 대기 작업 `failed`·실행 작업 drain·자손 0, 작업 중 `TMPDIR`·작업 폴더 무파일·무스풀(REQ-SRV-020) | 11 |
-| `tests/acceptance/test_req_srv_035_metrics.py` | 401·413·503 입장 전 거절의 `docengine_errors_total` 집계 및 히스토그램 미포함, 호환 지표 유지, 히스토그램 버킷 단조성, `docengine_active`·`waiting`·`queue_length`·`jobs{state}`·`job_store_bytes`·`ready`·`server_rss_bytes`, 작업자 교체 사유(`max_jobs`·`idle_dead`)와 시작 실패(`docengine_worker_start_failures_total`) | 3 |
-| `tests/acceptance/test_req_srv_036_logging.py` | `X-Request-Id` 유효 왕복·누락 생성·부정확 헤더 교체, 13개 JSON 필드와 금지 필드(파일 이름·문서 본문·암호·HMAC 서명) 미노출, 작업 제출·완료 2줄 로그 및 동일 `request_id`, `DOCENGINE_LOG_FORMAT=text`와 실제 `uvicorn` 중복 접근 로그 없음, OpenAPI 경로·메서드·`JobCreated`/`JobStatus`/`JobStateNotice`/`Error` 스키마·`/metrics` 전 지표·13개 로그 필드·`docs/api/README.md` 일치 계약 시험 | 5 |
+| `tests/acceptance/test_req_srv_034_jobs.py` | 제출·상태·결과·패키지 암호화·128비트 난수 ID·재시작 후 404·완료 후 민감 입력 제거, HMAC·크기·필드 검증, 실행 중 409·실패 오류 본문·총량 0 복구, 보관 만료 `expired`와 메모리 해제, 총량·대기 상한 초과 503(`BUSY`·`Retry-After`)·`DELETE` 해제·결과 크기 상한 초과 `failed`(`LIMIT_EXCEEDED`), 대기·실행 중 취소 뒤 작업자 교체·총량 0 복구, `timeout_seconds` 초과 `TIMEOUT`·총량 0 복구, 대화형 우선 배정(`max_active_jobs` 및 동일 풀 대기열 선점), 연속 대화형 부하 속 작업 기아 방지, 실제 `docengine serve` SIGTERM 시 대기 작업 `failed(BUSY)`·실행 작업 drain 200 완료 로그·자손 0, 작업 중 `TMPDIR`·작업 폴더 무파일·무스풀(REQ-SRV-020) | 12 |
+| `tests/acceptance/test_req_srv_035_metrics.py` | 401·413·503 입장 전 거절의 `docengine_errors_total` 집계 및 히스토그램 미포함, 호환 지표 유지, 히스토그램 버킷 단조성, `docengine_active`·`waiting`·`queue_length`·`jobs{state}`·`job_store_bytes`·`ready`·`server_rss_bytes`, 작업자 교체 사유(`max_jobs`·`idle_dead`)와 시작 실패(`docengine_worker_start_failures_total`), `154e789` 호환 `docengine_duration_seconds`·`requests_total`·`failures_total` 정밀 개수 대조 및 실행 중 취소 작업 히스토그램 제외 | 4 |
+| `tests/acceptance/test_req_srv_036_logging.py` | `X-Request-Id` 유효 왕복·누락 생성·부정확 헤더 교체, 13개 JSON 필드와 금지 필드(파일 이름·문서 본문·암호·HMAC 서명) 미노출, 작업 제출·완료 2줄 로그 및 동일 `request_id`, `DOCENGINE_LOG_FORMAT=text`·줄바꿈 이스케이프·미등록 `job_id` 미오염·실제 `uvicorn` 중복 접근 로그 없음, OpenAPI 경로·메서드·`JobCreated`/`JobStatus`/`JobStateNotice`/`Error` 스키마·`/metrics` 전 지표·13개 로그 필드·`docs/api/README.md` 일치 계약 시험 | 5 |
 | `tests/unit/server/test_jobs.py` | `WorkerPool` 3단계 우선순위(`shared > interactive > job`)와 연속 4회 뒤 기아 방지 | 2 |
 | `tests/unit/server/test_observability.py` | `MetricsRegistry` 히스토그램 버킷·라벨·전체 사유/상태 출력, `resolve_request_id` 경계값 검증 | 2 |
 | `tests/unit/server/test_config.py` | 새 작업·로그 설정 기본값·CLI/환경 변수 우선순위·잘못된 값 거부(종료 코드 2) 확장 | 41 |
@@ -145,9 +147,16 @@
 - **2단계(`test_req_srv_035_metrics.py`, 구현 전 `80f1da7`)**: `3 failed in 4.19s` — `KeyError: 'docengine_errors_total{code="UNAUTHORIZED",endpoint="/v1/convert"}'`, `KeyError: 'docengine_ready'`, `KeyError: 'docengine_worker_recycles_total{reason="max_jobs"}'`.
 - **3단계(`test_req_srv_036_logging.py`, 구현 전 `a419740`)**: `4 failed in 1.48s` — `KeyError: 'x-request-id'`(3건), `AssertionError: assert ''`(표준 오류 구조화 로그 미출력, 1건).
 - **4단계(계약 시험, 문서 갱신 전 `2a732a3`)**: `1 failed in 0.83s` — `AssertionError: openapi.yaml에 지표 docengine_job_store_bytes이 없다`.
-- **변이(mutation) 검출 확인**: 구현 통과 뒤 핵심 불변식 2가지를 런타임에서 깨고 시험을 돌려 검출됨을 확인했다.
+- **변이(mutation) 검출 및 라운드 1 검토 보강 확인**:
   - `WorkerPool._job_due_locked = lambda self: False`(기아 방지 무력화) → `test_pool_prevents_job_starvation_after_interactive_streak_limit`가 `AssertionError: assert 7 <= 4`로 실패.
   - `REQUEST_ID_PATTERN = re.compile(r".*")`(헤더 검증 무력화) → `test_resolve_request_id_accepts_valid_and_replaces_invalid`가 `AssertionError: assert '' != ''`로 실패.
+  - **S1 `legacy_metrics.py` 대조(`154e789` vs 수정 후)**: 같은 `/v1/convert` 6건(`[200, 400, 415, 413, 401, 415]`)에서 두 판 모두 `docengine_queue_length 0`, `docengine_requests_total{format="txt"} 1`, `docengine_failures_total 3`, `docengine_duration_seconds_count 6`으로 4줄이 완전히 일치했다.
+  - **S1 신규 `035` 시험 RED(`9e24469`)**: `test_req_srv_035_legacy_duration_matches_154e789_and_cancelled_job_excluded_from_histogram`을 `9e24469` 코드에서 돌리면 `AssertionError: assert 2.0 == 7.0`(`1 failed in 0.63s`)으로 실패한다.
+  - **O3 검토자 실행 중 덮어쓰기 4종(`data/check-review/mut/sitecustomize.py`, 원자료 `data/bench/jobs16/r1_mut_results.txt`)**:
+    - `REVIEW_MUT=job_as_interactive`: `test_req_srv_034_interactive_convert_preempts_waiting_job_on_same_worker_pool` → `AssertionError: 대화형 요청이 대기 작업 j1보다 먼저 배정되지 않았다` (`1 failed in 4.20s`).
+    - `REVIEW_MUT=leak_failed`: `test_req_srv_034_result_is_409_while_running_and_returns_error_when_failed` → `AssertionError: assert 21 == 0` (`app.state.jobs.store_bytes`, `1 failed in 1.59s`).
+    - `REVIEW_MUT=leak_cancelled`: `test_req_srv_034_delete_cancels_queued_and_running_job_and_recycles_worker` → `AssertionError: assert 585018 == 0` (`app.state.jobs.store_bytes`, `1 failed in 1.34s`).
+    - `REVIEW_MUT=drain_ignores_jobs`: `test_req_srv_034_sigterm_fails_queued_jobs_and_drains_running_jobs` → `AssertionError: assert 503 == 200` (`job_events[j1["job_id"]]["status"]`, `1 failed in 1.46s`).
 
 ---
 
@@ -165,7 +174,7 @@
 | `pdf` (작은 문서 `/v1/convert`) | 1.452 / 5.272 / 19.547 / **32.09** | 2,454 (실패 0, 503 0) / **0.543 / 1.888 / 2.424 / 3.519** | **-64.2% / -87.6% / -89.0%** |
 | 큰 문서(상위 5% 8종, `/v1/jobs` c=4) | (동기 `/v1/convert`에 혼재) | **183건 제출·183건 성공(실패 0, 503 0)**, `18.13 문서/분`, 제출 p50 `0.022s`·p95 `0.079s`, 완료 p50 `14.93s`·p95 `28.00s`·max `33.39s` | 연속 대화형 3,860건 중 기아 0건 |
 
-- **비교 조건 차이(명시)**: 기준선 `expanded_c16`은 37건 전체 표본(대형·소형 혼재)을 동기 `/v1/convert` 단일 경로에 동시 16으로 보낸 값이고, 이번 `jobs` 시나리오는 같은 `max_active=4, max_waiting=32` 조건에서 크기 상위 5% 대형 문서 8건은 `/v1/jobs`(동시 4, `max_active_jobs=3`)로 분리하고 작은 `hwpx`·`pdf` 11건은 `/v1/convert`(동시 4)로 보낸 값이다(작업 완료 뒤 결과를 `DELETE`로 회수).
+- **비교 조건 차이(명시)**: 기준선 `expanded_c16`은 37건 전체 표본(대형·소형 혼재)을 동기 `/v1/convert` 단일 경로에 동시 16으로 보낸 값이고, 이번 `jobs` 시나리오는 같은 `max_active=4, max_waiting=32` 조건에서 크기 상위 5% 대형 문서 8건은 `/v1/jobs`(동시 4, `max_active_jobs=3`)로 분리하고 작은 `hwpx`·`pdf` 11건은 `/v1/convert`(동시 4)로 보낸 값이다(작업 완료 뒤 결과를 `DELETE`로 회수). 또한 `jobs-5c03068` 측정은 `unique_filenames=False`로 돌아 작은 문서 요청 3,860건 가운데 1,227건(`31.8%`)이 `InFlight` 결과 공유로 처리됐고, 출발 커밋 `154e789`에서 같은 `c4+c4` 조합을 모두 `/v1/convert`로 보낸 대조 측정은 수행하지 않아 동시 수 차이(`16 → 8`)와 작업 API 분리 효과를 따로 갈라내지는 못했다.
 - **자원·지표·로그 검증(`jobs-5c03068`)**:
   - 서버 RSS 시작 `55.49MiB` → 최대 `166.47MiB` → 30초 안정화 후 **`86.41MiB`**, 전체 RSS 최대 `2,173.6MiB`(기준선 `4,735.4MiB` 대비 `-54.1%`).
   - 안정화 시점 잔류: 유휴 풀 작업자 `4`, 좀비 `0`, `soffice` `0`, Docker LO 증분 `0`, `docengine_job_store_bytes=0`, `docengine_active=0`, `docengine_waiting=0`, `docengine_ready=1`, `docengine_worker_start_failures_total=0`, `docengine_worker_recycles_total` `max_jobs=35`·`vm_growth=7`·`crash=0`·`killed=0`·`limit_exceeded=0`.

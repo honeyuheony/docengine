@@ -51,8 +51,13 @@ paths:
     post:
       summary: 비동기 변환 작업을 제출하고 즉시 job_id와 조회 주소를 돌려준다(REQ-SRV-034)
       description: >-
-        업로드 본문·진행 중 작업·완료 결과는 서버 프로세스 메모리에만 두고 디스크에 쓰지 않는다(REQ-SRV-020).
+        서버·작업 계층은 업로드 본문·진행 중 작업·완료 결과를 서버 프로세스 메모리에만 두고 디스크에 쓰지 않는다(REQ-SRV-020;
+        LibreOffice 백엔드 형식만 /v1/convert와 같이 기존 엔진 경로가 TMPDIR을 잠깐 썼다 지운다).
         서버를 재시작하면 모든 작업은 사라진다.
+        job_store_max_bytes 상한은 제출 시 업로드 크기뿐 아니라 패키지 조립 중과 완료 결과 저장 직전에도 검사하며,
+        계산을 마친 결과가 상한을 넘으면 저장하지 않고 failed(단건 초과 LIMIT_EXCEEDED, 합계 초과 BUSY)로 전환하고 메모리를 비운다.
+        HMAC 서명 검증은 POST /v1/jobs에만 적용하며 조회·삭제(GET·DELETE /v1/jobs/{job_id}*)는 서명하지 않는다.
+        추측할 수 없는 128비트 job_id가 곧 조회·삭제 권한이며 구조화 로그에도 남는다.
       requestBody:
         required: true
         content:
@@ -89,6 +94,7 @@ paths:
         schema: {type: string}
     get:
       summary: 비동기 작업의 현재 상태와 시각·실패 오류를 조회한다(REQ-SRV-034)
+      description: "HMAC 서명을 확인하지 않으며 job_id 자체가 보관 기간 동안의 조회 권한이다(job_id는 구조화 로그에도 남는다)."
       responses:
         "200":
           description: 작업 상태
@@ -102,6 +108,7 @@ paths:
               schema: {$ref: "#/components/schemas/JobStateNotice"}
     delete:
       summary: 대기·실행 중 작업을 취소하거나 끝난 작업의 결과를 메모리에서 삭제한다(REQ-SRV-034)
+      description: "HMAC 서명을 확인하지 않으며 job_id 자체가 보관 기간 동안의 삭제·취소 권한이다(job_id는 구조화 로그에도 남는다)."
       responses:
         "200":
           description: 취소 또는 삭제 뒤 작업 상태
@@ -121,6 +128,7 @@ paths:
         schema: {type: string}
     get:
       summary: 성공한 비동기 작업의 변환 결과를 /v1/convert와 같은 본문·Content-Type으로 받는다(REQ-SRV-034)
+      description: "HMAC 서명을 확인하지 않으며 job_id 자체가 보관 기간 동안의 결과 조회 권한이다(job_id는 구조화 로그에도 남는다)."
       responses:
         "200":
           description: 변환 결과(패키지 tar, 정본 JSON, markdown, 청크 JSON 배열, 또는 복합 JSON)
@@ -208,10 +216,11 @@ paths:
     get:
       summary: Prometheus 형식 운영 지표(REQ-SRV-027·035)
       description: >-
-        기존 호환 지표(이름과 라벨 구성을 유지): docengine_queue_length(docengine_active + docengine_waiting 합),
-        docengine_requests_total{format}, docengine_failures_total, docengine_duration_seconds(_sum·_count, 입장 전 거절 제외).
+        기존 호환 지표(이름과 라벨·집계 기준을 유지): docengine_queue_length(docengine_active + docengine_waiting 합, 대화형+작업),
+        docengine_requests_total{format}(/v1/convert 성공만), docengine_failures_total(/v1/convert 실패만),
+        docengine_duration_seconds(_sum·_count, drain 진입 전 503을 제외한 /v1/convert 요청 전체, /v1/jobs 제외).
         신규 운영 지표: docengine_http_requests_total{endpoint,format,status}, docengine_errors_total{endpoint,code}(503 BUSY 포함),
-        docengine_request_duration_seconds 히스토그램(endpoint·format 라벨, 버킷 0.1~600초, 성공·실패 변환만 기록하고 503·413·401 입장 전 거절 제외),
+        docengine_request_duration_seconds 히스토그램(endpoint·format 라벨, 버킷 0.1~600초, 성공·실패 변환만 기록하고 503·413·401 입장 전 거절·400·415 입력 검증·취소 작업 제외),
         docengine_active, docengine_waiting, docengine_jobs{state}, docengine_job_store_bytes,
         docengine_worker_recycles_total{reason}, docengine_worker_start_failures_total, docengine_ready(0/1),
         docengine_server_rss_bytes.
