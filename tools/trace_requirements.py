@@ -16,8 +16,9 @@ import yaml  # type: ignore[import-untyped]  # dev 의존에 types-PyYAML이 없
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_REQUIREMENTS = REPO_ROOT / "docs" / "spec" / "requirements.yaml"
 DEFAULT_ACCEPTANCE_DIR = REPO_ROOT / "tests" / "acceptance"
-# 요구사항 정의서 rev135의 요구사항 ID 수
-EXPECTED_REQUIREMENT_COUNT = 239
+# 요구사항 정의서 rev135(239건) + 이후 추가된 서버 안정성 요구사항(REQ-SRV-031~033, 3건)
+EXPECTED_REQUIREMENT_COUNT = 242
+POST_REV135_REQUIREMENTS = frozenset({"REQ-SRV-031", "REQ-SRV-032", "REQ-SRV-033"})
 MILESTONES = ("m0", "m1", "m2", "m3", "m4")
 REQ_ID = re.compile(r"REQ-([A-Z]+)-(\d{3})")
 SOURCE_ID_LINE = re.compile(r"^REQ-[A-Z]+-\d{3}$", re.MULTILINE)
@@ -142,14 +143,18 @@ def run_check(
 
     if source_ids is not None:
         only_in_source = sorted(source_ids - set(yaml_ids))
-        only_in_yaml = sorted(set(yaml_ids) - source_ids)
+        only_in_yaml = sorted(set(yaml_ids) - source_ids - POST_REV135_REQUIREMENTS)
         if only_in_source or only_in_yaml:
             print("정의서 ID 집합과 다릅니다.")
             print_id_list("정의서에만 있는 ID", only_in_source)
             print_id_list("requirements.yaml에만 있는 ID", only_in_yaml)
             defect_found = True
         else:
-            print(f"정의서 ID 집합과 같습니다({len(source_ids)}개).")
+            extra = sorted((set(yaml_ids) - source_ids) & POST_REV135_REQUIREMENTS)
+            if extra:
+                print(f"정의서 ID 집합({len(source_ids)}개)을 모두 포함하고 이후 추가 항목 {len(extra)}개가 있습니다.")
+            else:
+                print(f"정의서 ID 집합과 같습니다({len(source_ids)}개).")
 
     if not acceptance_dir.exists():
         print(f"{acceptance_dir} 폴더가 없어 적합성 시험을 0개로 셉니다.")

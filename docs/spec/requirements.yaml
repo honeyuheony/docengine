@@ -960,6 +960,24 @@ requirements:
   acceptance: [AT]
   th: []
   milestone: m1
+- id: REQ-SRV-031
+  section: '10.2'
+  summary: 변환 서버는 max_active 수만큼 미리 띄운 엔진 작업자 풀(OCR 모델이 있으면 시작 시 사전 적재)로 변환과 출력 생성을 처리하며, 작업마다 형식별 메모리·시간 상한을 지키고, 처리 건수·상한 초과·강제 중단·비정상 종료·RSS 증가에 따라 작업자를 교체하며, 연속 3회 시작 실패 시 준비 상태를 거짓으로 전환하고 재시도한다. docengine serve는 동시 처리·대기열·시간·작업자 교체 상한을 옵션과 환경 변수로 받고 잘못된 값은 시작 시 거부한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-032
+  section: '10.2'
+  summary: GET /v1/ready는 시작 시와 주기마다 배경에서 설치된 형식의 극소 표본(LibreOffice 형식은 docx 하나)을 풀 작업자로 실제 변환해 저장한 준비 상태를 돌려준다. 풀이 준비 안 됨이거나 필수 형식(hwp5·pdf) 점검이 실패했거나 종료 중이면 503, 아니면 200을 돌려준다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-033
+  section: '10.2'
+  summary: 변환 서버는 SIGTERM을 받으면 /v1/ready를 즉시 503으로 전환하고 새 /v1/convert·/v1/render 요청을 503(BUSY, Retry-After)으로 거절하며, 진행 중인 요청을 drain_seconds 안에서 끝까지 보낸 뒤 풀 작업자를 모두 종료해 자손 프로세스를 0으로 남긴다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
 - id: REQ-UI-001
   section: '11'
   summary: 기본 뷰어 화면은 서버 코드가 없는 정적 파일 묶음(HTML·JS·CSS)이다. 서비스가 자기 웹 서버에서 제공하거나 변환 서버의 /viewer/ 경로로 제공한다.

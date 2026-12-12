@@ -38,7 +38,7 @@ paths:
         "422": {description: ENCRYPTED·CORRUPT·LIMIT_EXCEEDED, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "501": {description: MISSING_COMPONENT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "503":
-          description: BUSY(대기열 상한). Retry-After 머리글을 붙인다
+          description: BUSY(대기열 상한 또는 정상 종료 중). Retry-After 머리글을 붙인다
           headers: {Retry-After: {schema: {type: integer}}}
           content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
         "504": {description: TIMEOUT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
@@ -67,6 +67,10 @@ paths:
         "413": {description: TOO_LARGE, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "422": {description: PACKAGE_CORRUPT·CORRUPT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "501": {description: png는 래스터 백엔드가 필요하다, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "503":
+          description: BUSY(정상 종료 중). Retry-After 머리글을 붙인다
+          headers: {Retry-After: {schema: {type: integer}}}
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
   /v1/locate:
     post:
       summary: 정본이나 패키지로 연결 조회를 한다(REQ-SRV-030, REQ-LINK-001~004)
@@ -90,6 +94,12 @@ paths:
       summary: 엔진 판, 스키마 판, 설치된 형식 코드, 조판 백엔드와 VLM 상태(REQ-SRV-027)
       responses:
         "200": {description: 상태, content: {application/json: {schema: {$ref: "#/components/schemas/Health"}}}}
+  /v1/ready:
+    get:
+      summary: 작업자 풀과 설치된 형식별 극소 표본 변환의 마지막 준비 상태(REQ-SRV-032)
+      responses:
+        "200": {description: 준비됨, content: {application/json: {schema: {$ref: "#/components/schemas/Ready"}}}}
+        "503": {description: 준비 안 됨·필수 형식 실패·종료 중, content: {application/json: {schema: {$ref: "#/components/schemas/Ready"}}}}
   /metrics:
     get:
       summary: Prometheus 형식 지표(대기열 길이, 처리 시간, 실패 수, 형식별 건수)
@@ -128,3 +138,27 @@ components:
       required: [results]
       properties:
         results: {type: array, items: {type: array}}
+    FormatProbe:
+      type: object
+      required: [ok, duration_ms]
+      additionalProperties: false
+      properties:
+        ok: {type: boolean}
+        duration_ms: {type: number}
+        error: {type: string}
+    Ready:
+      type: object
+      required: [ready, draining, pool_ready, workers, workers_target, replacements, consecutive_start_failures, checked_at, formats]
+      additionalProperties: false
+      properties:
+        ready: {type: boolean}
+        draining: {type: boolean}
+        pool_ready: {type: boolean}
+        workers: {type: integer}
+        workers_target: {type: integer}
+        replacements: {type: integer}
+        consecutive_start_failures: {type: integer}
+        checked_at: {type: [string, "null"]}
+        formats:
+          type: object
+          additionalProperties: {$ref: "#/components/schemas/FormatProbe"}

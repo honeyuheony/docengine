@@ -1,6 +1,7 @@
 """형식 엔진 공통 계약: 서명 판별, 상한, 암호 확인, 별도 프로세스 실행(REQ-ENG-001~007)."""
 
 import importlib.util
+from dataclasses import dataclass
 
 from docengine.engines.base import REGISTRY, Engine, EngineContext, EngineOptions, EngineRegistry, interface_problems
 from docengine.engines.detect import (
@@ -31,14 +32,45 @@ __all__ = [
     "Finish",
     "LimitGuard",
     "Limits",
+    "PreparedRun",
     "TextEncoding",
     "decode_text",
     "detect",
     "detect_encoding",
     "interface_problems",
+    "prepare_run",
     "require_password",
     "run",
 ]
+
+
+@dataclass(frozen=True)
+class PreparedRun:
+    engine: Engine
+    data: bytes
+    options: EngineOptions
+    limits: Limits
+    detection: Detection
+    warnings: tuple[WarningRecord, ...]
+
+
+def prepare_run(
+    data: bytes,
+    filename: str | None = None,
+    options: EngineOptions | None = None,
+    registry: EngineRegistry = REGISTRY,
+) -> PreparedRun:
+    """서명 판별·암호 확인·주 엔진과 상한 조회를 묶는다."""
+    resolved = options or EngineOptions()
+    detection = detect(data, filename)
+    require_password(detection, resolved.password)
+    engine = registry.main_engine(detection.format)
+    limits = resolved.limits or DEFAULT_LIMITS[detection.format]
+    warnings: tuple[WarningRecord, ...] = ()
+    if detection.extension_mismatch:
+        message = f"파일 이름 {filename}의 확장자와 달리 서명은 {detection.format} 형식이라 서명을 따른다"
+        warnings = (WarningRecord(WarningCode.EXTENSION_MISMATCH, message),)
+    return PreparedRun(engine, data, resolved, limits, detection, warnings)
 
 
 def run(
@@ -50,16 +82,17 @@ def run(
     deliver_canonical: bool = True,
 ) -> EngineRun:
     """finish를 주면 엔진 프로세스가 정본을 만든 뒤 같은 메모리 상한 아래에서 finish(정본, 그림 표)까지 돌린다."""
-    options = options or EngineOptions()
-    detection = detect(data, filename)
-    require_password(detection, options.password)
-    engine = registry.main_engine(detection.format)
-    limits = options.limits or DEFAULT_LIMITS[detection.format]
-    warnings: tuple[WarningRecord, ...] = ()
-    if detection.extension_mismatch:
-        message = f"파일 이름 {filename}의 확장자와 달리 서명은 {detection.format} 형식이라 서명을 따른다"
-        warnings = (WarningRecord(WarningCode.EXTENSION_MISMATCH, message),)
-    return EngineRun(engine, data, options, limits, detection, warnings, finish, deliver_canonical)
+    prepared = prepare_run(data, filename, options, registry)
+    return EngineRun(
+        prepared.engine,
+        prepared.data,
+        prepared.options,
+        prepared.limits,
+        prepared.detection,
+        prepared.warnings,
+        finish,
+        deliver_canonical,
+    )
 
 
 def _image_extra_installed() -> bool:

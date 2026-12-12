@@ -258,9 +258,19 @@ def _breakage_report(args: argparse.Namespace) -> int:
 def _serve(args: argparse.Namespace) -> int:
     import uvicorn
 
-    from docengine.server import create_app
+    from docengine.server import ServerConfig, create_app
 
-    uvicorn.run(create_app(), host=args.host, port=args.port)
+    try:
+        config = ServerConfig.from_cli_and_env(
+            max_active=args.max_active,
+            max_waiting=args.max_waiting,
+            timeout_seconds=args.timeout_seconds,
+            max_jobs_per_worker=args.max_jobs_per_worker,
+        )
+    except ValueError as error:
+        print(f"변환 서버 설정이 잘못됐다: {error}", file=sys.stderr)
+        return 2
+    uvicorn.run(create_app(config), host=args.host, port=args.port)
     return 0
 
 
@@ -402,6 +412,27 @@ def _parser() -> argparse.ArgumentParser:
     serve = commands.add_parser("serve", help="저장하지 않는 변환 서버를 띄운다")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
+    serve.add_argument(
+        "--max-active",
+        type=int,
+        default=None,
+        help="동시 변환 작업자 수(환경 변수 DOCENGINE_SERVER_MAX_ACTIVE, 기본 2)",
+    )
+    serve.add_argument(
+        "--max-waiting", type=int, default=None, help="대기열 상한(환경 변수 DOCENGINE_SERVER_MAX_WAITING, 기본 8)"
+    )
+    serve.add_argument(
+        "--timeout-seconds",
+        type=float,
+        default=None,
+        help="요청 처리 시간 상한 초(환경 변수 DOCENGINE_SERVER_TIMEOUT_SECONDS, 기본 300)",
+    )
+    serve.add_argument(
+        "--max-jobs-per-worker",
+        type=int,
+        default=None,
+        help="작업자 교체 기준 처리 건수(환경 변수 DOCENGINE_SERVER_MAX_JOBS_PER_WORKER, 기본 100)",
+    )
     review = commands.add_parser("review", help="폴더 안 문서의 쪽 보기와 파싱 결과를 나란히 보는 검토 화면(127.0.0.1)")
     review.add_argument("folder", type=Path)
     review.add_argument("--port", type=int, default=8010)
