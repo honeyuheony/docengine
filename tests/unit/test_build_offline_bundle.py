@@ -269,3 +269,135 @@ def test_install_guide_with_ocr_models_sets_docengine_ocr_model_dir_to_the_bundl
 
 def test_install_guide_without_ocr_models_says_nothing_about_them() -> None:
     assert "OCR" not in bundle.install_guide(("hwp",), "2.28")
+
+
+def test_skip_libreoffice_without_server_image_is_rejected(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "bundle"
+    code, err = run_main(capsys, "--out", str(out), "--skip-libreoffice")
+    assert code == bundle.EXIT_BAD_INPUT
+    assert "--server-image" in err
+    assert not out.exists()
+
+
+def test_libreoffice_tarball_without_server_image_or_with_skip_is_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tarball = tmp_path / "lo.tar.gz"
+    tarball.write_bytes(b"abc")
+    out1 = tmp_path / "b1"
+    code1, err1 = run_main(capsys, "--out", str(out1), "--libreoffice-tarball", str(tarball))
+    assert code1 == bundle.EXIT_BAD_INPUT
+    assert "--server-image" in err1
+    assert not out1.exists()
+
+    out2 = tmp_path / "b2"
+    code2, err2 = run_main(
+        capsys, "--out", str(out2), "--server-image", "--skip-libreoffice", "--libreoffice-tarball", str(tarball)
+    )
+    assert code2 == bundle.EXIT_BAD_INPUT
+    assert "--skip-libreoffice" in err2
+    assert not out2.exists()
+
+
+def test_server_image_option_adds_server_extras_and_validates_glibc_before_creating_out(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "bundle"
+    code, err = run_main(capsys, "--out", str(out), "--server-image", "--glibc", "2.17")
+    assert code == bundle.EXIT_FAILED
+    assert err.split(": ", 1)[1].split(" ")[0] in {"numpy", "onnxruntime", "pillow"} and "--glibc" in err
+    assert not out.exists()
+
+
+def test_stage_libreoffice_tarball_accepts_local_file_with_matching_sha256(tmp_path: Path) -> None:
+    source = tmp_path / "lo-src.tar.gz"
+    source.write_bytes(b"abc")
+    out = tmp_path / "bundle"
+    out.mkdir()
+    info = bundle.stage_libreoffice_tarball(out, local_tarball=source, expected_sha256=SHA256_ABC)
+    staged = out / info["file"]
+    assert staged.is_file()
+    assert staged.read_bytes() == b"abc"
+    assert info["sha256"] == SHA256_ABC
+    assert info["bytes"] == 3
+
+
+def test_stage_libreoffice_tarball_rejects_mismatched_sha256_and_leaves_nothing(tmp_path: Path) -> None:
+    source = tmp_path / "lo-src.tar.gz"
+    source.write_bytes(b"abc")
+    out = tmp_path / "bundle"
+    out.mkdir()
+    with pytest.raises(bundle.BundleFailed, match=SHA256_ABC):
+        bundle.stage_libreoffice_tarball(out, local_tarball=source, expected_sha256=SHA256_EMPTY)
+    assert not list((out / "libreoffice").glob("*"))
+
+
+def test_stage_libreoffice_tarball_downloads_from_url_and_verifies_sha256(tmp_path: Path) -> None:
+    source = tmp_path / "served.tar.gz"
+    source.write_bytes(b"abc")
+    out = tmp_path / "bundle"
+    out.mkdir()
+    info = bundle.stage_libreoffice_tarball(out, url=source.as_uri(), expected_sha256=SHA256_ABC)
+    assert (out / info["file"]).read_bytes() == b"abc"
+    assert info["sha256"] == SHA256_ABC
+
+    out_bad = tmp_path / "bundle-bad"
+    out_bad.mkdir()
+    with pytest.raises(bundle.BundleFailed, match=SHA256_ABC):
+        bundle.stage_libreoffice_tarball(out_bad, url=source.as_uri(), expected_sha256=SHA256_EMPTY)
+    assert not list((out_bad / "libreoffice").glob("*"))
+
+
+def test_download_apt_packages_invokes_docker_and_hashes_downloaded_debs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded: list[list[str]] = []
+
+    def fake_run(command: list[str], cwd: Path) -> str:
+        recorded.append(list(command))
+        mount_arg = command[command.index("-v") + 1]
+        host_dir = Path(mount_arg.split(":", 1)[0])
+        (host_dir / "tini_0.19.0_amd64.deb").write_bytes(b"abc")
+        return ""
+
+    monkeypatch.setattr(bundle, "run_checked", fake_run)
+    dest = tmp_path / "apt" / "init"
+    entries = bundle.download_apt_packages(("tini",), dest, out_root=tmp_path, base_image="python:3.12-slim")
+
+    assert len(recorded) == 1
+    cmd = recorded[0]
+    assert cmd[:3] == ["docker", "run", "--rm"]
+    assert "python:3.12-slim" in cmd
+    assert "--download-only" in cmd[-1] and "--no-install-recommends" in cmd[-1] and "tini" in cmd[-1]
+    assert entries == [{"file": "apt/init/tini_0.19.0_amd64.deb", "sha256": SHA256_ABC, "bytes": 3}]
+
+
+def test_download_apt_packages_fails_when_no_deb_files_are_produced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bundle, "run_checked", lambda command, cwd: "")
+    with pytest.raises(bundle.BundleFailed, match="deb"):
+        bundle.download_apt_packages(("tini",), tmp_path / "apt" / "init", out_root=tmp_path)
+
+
+def test_copy_deploy_files_copies_dockerfile_entrypoint_and_healthcheck(tmp_path: Path) -> None:
+    out = tmp_path / "bundle"
+    out.mkdir()
+    copied = bundle.copy_deploy_files(out)
+    assert copied == ["Dockerfile", "entrypoint.sh", "healthcheck.py"]
+    for name in copied:
+        assert (out / name).is_file()
+
+
+def test_install_guide_for_server_image_documents_offline_docker_build() -> None:
+    guide = bundle.install_guide(
+        bundle.SERVER_IMAGE_EXTRAS,
+        "2.28",
+        with_ocr_models=True,
+        server_image=True,
+        include_libreoffice=True,
+    )
+    assert "docker build --network none" in guide
+    assert "INCLUDE_LIBREOFFICE" in guide
+    assert "INCLUDE_OCR_MODELS" in guide
+    assert f"sha256sum -c {bundle.HASH_LIST_NAME}" in guide

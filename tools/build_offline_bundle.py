@@ -7,14 +7,18 @@ import argparse
 import hashlib
 import io
 import json
+import os
 import re
 import runpy
+import shlex
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
+import urllib.error
 import urllib.request
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -49,6 +53,48 @@ OCR_EXTRA = "image"
 OCR_MODELS_SOURCE = Path("src/docengine/engines/image/models.py")
 #: 검증 안 됨: 응답이 멈췄을 때 끝내려는 값이다. 느린 망에서 잰 적은 없다
 DOWNLOAD_TIMEOUT_SECONDS = 120
+#: --server-image 묶음에 늘 넣는 extras(점수판 전용 bench 제외)
+SERVER_IMAGE_EXTRAS = ("hwp", "md", "pdf", "image", "server")
+#: 오프라인 컨테이너 이미지의 기본 기반 이미지(Debian 13, glibc 2.41)
+DEFAULT_BASE_IMAGE = "python:3.12-slim"
+#: PID 1 init 패키지(신호 전달·좀비 회수)
+INIT_APT_PACKAGES = ("tini",)
+#: TDF 공식 LibreOffice 26.2.6.3 deb tarball(tools/m0/libreoffice/Dockerfile과 같은 출처·판)
+LIBREOFFICE_VERSION = "26.2.6.3"
+LIBREOFFICE_TARBALL_NAME = f"LibreOffice_{LIBREOFFICE_VERSION}_Linux_x86-64_deb.tar.gz"
+LIBREOFFICE_URL = (
+    f"https://downloadarchive.documentfoundation.org/libreoffice/old/"
+    f"{LIBREOFFICE_VERSION}/deb/x86_64/{LIBREOFFICE_TARBALL_NAME}"
+)
+LIBREOFFICE_SHA256 = "fd0e8f8f2408dd2e5b90286e60f3f97cf566ba441cd48cfc5bcc68067303e0bc"
+#: Debian 13(python:3.12-slim)에서 LibreOffice 26.2.6.3 실행에 필요한 공유 라이브러리
+LIBREOFFICE_APT_PACKAGES = (
+    "fontconfig",
+    "libxinerama1",
+    "libdbus-1-3",
+    "libcairo2",
+    "libcups2t64",
+    "libsm6",
+    "libice6",
+    "libxrender1",
+    "libxext6",
+    "libx11-xcb1",
+    "libnss3",
+    "libglib2.0-0t64",
+    "libxml2",
+)
+#: tools/m0/libreoffice/Dockerfile과 같은 글꼴 패키지 목록
+FONT_APT_PACKAGES = (
+    "fonts-noto-cjk",
+    "fonts-nanum",
+    "fonts-liberation2",
+    "fonts-crosextra-carlito",
+    "fonts-crosextra-caladea",
+    "fonts-dejavu-core",
+)
+DEPLOY_DIR = REPO_ROOT / "deploy"
+DEPLOY_BUILD_FILES = ("Dockerfile", "entrypoint.sh", "healthcheck.py")
+LIBREOFFICE_DOWNLOAD_RETRIES = 4
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -277,6 +323,100 @@ def bundle_ocr_models(models: Sequence[OcrModelFile], out: Path) -> list[dict[st
     ]
 
 
+def stage_libreoffice_tarball(
+    out: Path,
+    *,
+    local_tarball: Path | None = None,
+    url: str = LIBREOFFICE_URL,
+    expected_sha256: str = LIBREOFFICE_SHA256,
+) -> dict[str, Any]:
+    """LibreOffice 26.2.6.3 deb tarball을 준비하고 고정 SHA-256과 대조한다."""
+    lo_dir = out / "libreoffice"
+    lo_dir.mkdir(parents=True, exist_ok=True)
+    destination = lo_dir / LIBREOFFICE_TARBALL_NAME
+    if local_tarball is not None:
+        partial = destination.with_name(destination.name + ".part")
+        shutil.copyfile(local_tarball, partial)
+        actual = sha256_of(partial)
+        if actual != expected_sha256:
+            partial.unlink()
+            raise BundleFailed(
+                f"{local_tarball}의 SHA-256 {actual}이 고정된 LibreOffice 해시 {expected_sha256}과 다르다"
+            )
+        partial.replace(destination)
+        origin = f"local {local_tarball.name}"
+    else:
+        last_error: Exception | None = None
+        for attempt in range(1, LIBREOFFICE_DOWNLOAD_RETRIES + 1):
+            try:
+                fetch_wheel(url, expected_sha256, destination)
+                last_error = None
+                break
+            except (urllib.error.URLError, OSError) as error:
+                last_error = error
+                partial = destination.with_name(destination.name + ".part")
+                if partial.exists():
+                    partial.unlink()
+                if attempt < LIBREOFFICE_DOWNLOAD_RETRIES:
+                    time.sleep(min(5 * attempt, 15))
+        if last_error is not None:
+            raise BundleFailed(f"{url} 받기가 {LIBREOFFICE_DOWNLOAD_RETRIES}회 실패했다: {last_error}") from last_error
+        origin = url
+    return {
+        "file": destination.relative_to(out).as_posix(),
+        "version": LIBREOFFICE_VERSION,
+        "sha256": expected_sha256,
+        "bytes": destination.stat().st_size,
+        "origin": origin,
+    }
+
+
+def download_apt_packages(
+    packages: Sequence[str],
+    destination: Path,
+    *,
+    out_root: Path,
+    base_image: str = DEFAULT_BASE_IMAGE,
+) -> list[dict[str, Any]]:
+    """기반 이미지(python:3.12-slim)와 같은 Debian 판의 .deb와 전이 의존을 받는다."""
+    destination.mkdir(parents=True, exist_ok=True)
+    pkg_args = " ".join(shlex.quote(pkg) for pkg in packages)
+    chown_clause = f" && chown -R {os.getuid()}:{os.getgid()} /out" if hasattr(os, "getuid") else ""
+    script = (
+        "set -eu; apt-get update -qq "
+        f"&& apt-get install -y --download-only --no-install-recommends -o Dir::Cache::archives=/out {pkg_args} "
+        f"&& rm -rf /out/partial /out/lock{chown_clause}"
+    )
+    run_checked(
+        ["docker", "run", "--rm", "-v", f"{destination.resolve()}:/out", base_image, "sh", "-c", script],
+        cwd=REPO_ROOT,
+    )
+    debs = sorted(destination.glob("*.deb"))
+    if not debs:
+        raise BundleFailed(f"{base_image}에서 {packages}용 .deb 파일을 받지 못했다")
+    return [
+        {
+            "file": path.relative_to(out_root).as_posix(),
+            "sha256": sha256_of(path),
+            "bytes": path.stat().st_size,
+        }
+        for path in debs
+    ]
+
+
+def copy_deploy_files(out: Path, deploy_dir: Path = DEPLOY_DIR) -> list[str]:
+    copied: list[str] = []
+    for name in DEPLOY_BUILD_FILES:
+        source = deploy_dir / name
+        if not source.is_file():
+            raise BundleFailed(f"배포 빌드 파일이 없다: {source}")
+        target = out / name
+        shutil.copyfile(source, target)
+        shutil.copymode(source, target)
+        copied.append(name)
+    return copied
+
+
 def requirements_text(project: BundledWheel, extras: Sequence[str], dependencies: Sequence[BundledWheel]) -> str:
     lines = [f"{project.name}[{','.join(extras)}]=={project.version} --hash=sha256:{project.sha256}"]
     lines += [f"{wheel.name}=={wheel.version} --hash=sha256:{wheel.sha256}" for wheel in dependencies]
@@ -293,7 +433,14 @@ def write_hash_list(bundle: Path) -> Path:
     return hash_list
 
 
-def install_guide(extras: Sequence[str], glibc: str, with_ocr_models: bool = False) -> str:
+def install_guide(
+    extras: Sequence[str],
+    glibc: str,
+    with_ocr_models: bool = False,
+    *,
+    server_image: bool = False,
+    include_libreoffice: bool = False,
+) -> str:
     return f"""# docengine 오프라인 설치 묶음
 
 대상: CPython 3.12, 리눅스 x86_64, glibc {glibc} 이상. 넣은 extras: {", ".join(extras)}.
@@ -308,7 +455,7 @@ def install_guide(extras: Sequence[str], glibc: str, with_ocr_models: bool = Fal
 
 3. 호환 계층을 확인한다: `.venv/bin/python compat_digest.py <hwp 파일>`
    build_document·read_table_grid·chunk_document 출력의 SHA-256을 낸다. 같은 문서를 개발 환경에서 돌린 값과 같아야 한다.
-{ocr_guide() if with_ocr_models else ""}
+{ocr_guide() if with_ocr_models else ""}{server_image_guide(with_ocr_models, include_libreoffice) if server_image else ""}
 버전·해시와 만든 커밋은 bundle.json에 있다.
 """
 
@@ -326,7 +473,38 @@ def ocr_guide() -> str:
 """
 
 
-def build_bundle(out: Path, extras: Sequence[str], glibc: str, ref: str, with_ocr_models: bool) -> dict[str, Any]:
+def server_image_guide(with_ocr_models: bool, include_libreoffice: bool) -> str:
+    lo_arg = "1" if include_libreoffice else "0"
+    ocr_arg = "1" if with_ocr_models else "0"
+    return f"""
+## 오프라인 컨테이너 이미지 빌드
+
+기반 이미지(`{DEFAULT_BASE_IMAGE}`)가 적재된 인터넷 없는 기계에서 이 폴더만으로 빌드한다.
+
+```bash
+sha256sum -c {HASH_LIST_NAME}
+docker build --network none \\
+  --build-arg INCLUDE_LIBREOFFICE={lo_arg} \\
+  --build-arg INCLUDE_OCR_MODELS={ocr_arg} \\
+  -t docengine-server:local .
+```
+
+- `INCLUDE_LIBREOFFICE=0`으로 빌드하면 LibreOffice와 글꼴 층을 빼고(오피스 쪽 보기는 `RENDER_DEGRADED`), `INCLUDE_OCR_MODELS=0`으로 빌드하면 OCR 모델 층을 뺀다.
+"""
+
+
+def build_bundle(
+    out: Path,
+    extras: Sequence[str],
+    glibc: str,
+    ref: str,
+    with_ocr_models: bool,
+    *,
+    server_image: bool = False,
+    skip_libreoffice: bool = False,
+    base_image: str = DEFAULT_BASE_IMAGE,
+    libreoffice_tarball: Path | None = None,
+) -> dict[str, Any]:
     tags = target_tags(glibc_minor(glibc))
     packages = packages_for_target(export_lock(extras))
     # 맞는 wheel이 없는 패키지는 아무것도 받기 전에 알린다. 출력 폴더에 반쯤 받은 묶음이 남지 않는다.
@@ -351,8 +529,47 @@ def build_bundle(out: Path, extras: Sequence[str], glibc: str, ref: str, with_oc
     project = BundledWheel(PROJECT_NAME, project_version, project_path, sha256_of(project_path), f"git {commit}")
     (out / "requirements.txt").write_text(requirements_text(project, extras, dependencies), encoding="utf-8")
     shutil.copyfile(DIGEST_SCRIPT, out / DIGEST_SCRIPT.name)
-    (out / "INSTALL.md").write_text(install_guide(extras, glibc, with_ocr_models), encoding="utf-8")
-    manifest = {
+    include_libreoffice = server_image and not skip_libreoffice
+    server_manifest: dict[str, Any] | None = None
+    if server_image:
+        init_debs = download_apt_packages(INIT_APT_PACKAGES, out / "apt" / "init", out_root=out, base_image=base_image)
+        lo_info: dict[str, Any]
+        if include_libreoffice:
+            lo_debs = download_apt_packages(
+                (*LIBREOFFICE_APT_PACKAGES, *FONT_APT_PACKAGES),
+                out / "apt" / "libreoffice",
+                out_root=out,
+                base_image=base_image,
+            )
+            tarball_info = stage_libreoffice_tarball(out, local_tarball=libreoffice_tarball)
+            lo_info = {
+                "included": True,
+                "version": LIBREOFFICE_VERSION,
+                "tarball": tarball_info,
+                "debs": lo_debs,
+                "fonts": list(FONT_APT_PACKAGES),
+            }
+        else:
+            lo_info = {"included": False}
+        deploy_files = copy_deploy_files(out)
+        server_manifest = {
+            "base_image": base_image,
+            "init_packages": list(INIT_APT_PACKAGES),
+            "init_debs": init_debs,
+            "libreoffice": lo_info,
+            "deploy_files": deploy_files,
+        }
+    (out / "INSTALL.md").write_text(
+        install_guide(
+            extras,
+            glibc,
+            with_ocr_models,
+            server_image=server_image,
+            include_libreoffice=include_libreoffice,
+        ),
+        encoding="utf-8",
+    )
+    manifest: dict[str, Any] = {
         "target": {"python": "3.12", "platform": "linux x86_64", "glibc_max": glibc},
         "extras": list(extras),
         "uv_lock_sha256": sha256_of(REPO_ROOT / "uv.lock"),
@@ -370,6 +587,8 @@ def build_bundle(out: Path, extras: Sequence[str], glibc: str, ref: str, with_oc
     }
     if with_ocr_models:
         manifest["ocr_models"] = {"folder": OCR_MODEL_FOLDER, "env": MODEL_DIR_ENV, "files": ocr_models}
+    if server_manifest is not None:
+        manifest["server_image"] = server_manifest
     (out / "bundle.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     write_hash_list(out)
     return manifest
@@ -386,13 +605,46 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         action="store_true",
         help=f"OCR 모델 두 파일을 받아 {OCR_MODEL_FOLDER}/에 넣고 {OCR_EXTRA} extras를 함께 넣는다(기본은 넣지 않는다)",
     )
+    parser.add_argument(
+        "--server-image",
+        action="store_true",
+        help="오프라인 서버 컨테이너 빌드 묶음(서버 extras·tini·LibreOffice 26.2.6.3·글꼴 deb·Dockerfile)을 함께 만든다",
+    )
+    parser.add_argument(
+        "--skip-libreoffice",
+        action="store_true",
+        help="--server-image에서 LibreOffice tarball과 런타임·글꼴 deb를 뺀다",
+    )
+    parser.add_argument(
+        "--base-image",
+        default=DEFAULT_BASE_IMAGE,
+        help=f"--server-image의 Debian .deb를 받을 기반 이미지(기본 {DEFAULT_BASE_IMAGE})",
+    )
+    parser.add_argument(
+        "--libreoffice-tarball",
+        type=Path,
+        default=None,
+        help="--server-image에서 이미 받아 둔 LibreOffice 26.2.6.3 deb tarball 경로(SHA-256 대조)",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        requested = [*args.extra, OCR_EXTRA] if args.ocr_models else args.extra
+        if args.skip_libreoffice and not args.server_image:
+            raise BadInput("--skip-libreoffice는 --server-image와 함께 써야 한다")
+        if args.libreoffice_tarball is not None and not args.server_image:
+            raise BadInput("--libreoffice-tarball은 --server-image와 함께 써야 한다")
+        if args.libreoffice_tarball is not None and args.skip_libreoffice:
+            raise BadInput("--libreoffice-tarball은 --skip-libreoffice와 함께 쓸 수 없다")
+        if args.libreoffice_tarball is not None and not args.libreoffice_tarball.is_file():
+            raise BadInput(f"--libreoffice-tarball 파일이 없다: {args.libreoffice_tarball}")
+        requested = list(args.extra)
+        if args.server_image:
+            requested.extend(SERVER_IMAGE_EXTRAS)
+        if args.ocr_models:
+            requested.append(OCR_EXTRA)
         extras = chosen_extras(requested, optional_extras(REPO_ROOT / "pyproject.toml"))
         glibc_minor(args.glibc)
         out: Path = args.out.resolve()
@@ -402,14 +654,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"잘못된 입력: {error}", file=sys.stderr)
         return EXIT_BAD_INPUT
     try:
-        manifest = build_bundle(out, extras, args.glibc, args.ref, args.ocr_models)
+        manifest = build_bundle(
+            out,
+            extras,
+            args.glibc,
+            args.ref,
+            args.ocr_models,
+            server_image=args.server_image,
+            skip_libreoffice=args.skip_libreoffice,
+            base_image=args.base_image,
+            libreoffice_tarball=args.libreoffice_tarball,
+        )
     except BundleFailed as error:
         print(f"묶음을 만들지 못했다: {error}", file=sys.stderr)
         return EXIT_FAILED
     total = sum(wheel["bytes"] for wheel in manifest["wheels"])
     models = manifest.get("ocr_models", {}).get("files", [])
     models_note = f", OCR 모델 {len(models)}개 {sum(model['bytes'] for model in models)} 바이트" if models else ""
-    print(f"{out}: wheel {len(manifest['wheels'])}개, {total} 바이트, extras {','.join(extras)}{models_note}")
+    server_note = ""
+    if "server_image" in manifest:
+        lo_state = f"LO {LIBREOFFICE_VERSION}" if manifest["server_image"]["libreoffice"]["included"] else "LO 제외"
+        server_note = f", 서버 이미지({lo_state})"
+    print(
+        f"{out}: wheel {len(manifest['wheels'])}개, {total} 바이트, extras {','.join(extras)}{models_note}{server_note}"
+    )
     return EXIT_OK
 
 
