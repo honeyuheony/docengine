@@ -407,16 +407,64 @@ def test_b03_detect_rejects_truncated_docx_with_embedded_xlsx_as_corrupt() -> No
         assert err.value.code is ErrorCode.CORRUPT
 
 
-def test_b03_detect_rejects_zip_with_trailing_or_leading_garbage() -> None:
+def test_b03_detect_rejects_zip_with_leading_garbage() -> None:
     valid_docx = _zip_bytes(_docx_scaffold(_MINIMAL_DOCX_XML))
-
-    with pytest.raises(ParseError) as trailing_err:
-        detect(valid_docx + b"\x00trailing-bytes", "trailing.docx")
-    assert trailing_err.value.code is ErrorCode.CORRUPT
 
     with pytest.raises(ParseError) as leading_err:
         detect(b"PK\x03\x04" + b"\x00" * 32 + valid_docx, "leading.docx")
     assert leading_err.value.code is ErrorCode.CORRUPT
+
+
+@pytest.mark.parametrize("trailing", [b"\n", b"\x00" * 4096], ids=["1B", "4KB"])
+def test_b03_detect_and_engines_accept_valid_zip_with_trailing_bytes(
+    trailing: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DOCENGINE_SOFFICE_COMMAND", "/nonexistent/soffice")
+    docx_payload = _zip_bytes(_docx_scaffold(_MINIMAL_DOCX_XML)) + trailing
+    assert detect(docx_payload, "trailing.docx") == Detection(FormatCode.DOCX)
+    docx_doc = DocxEngine().parse(docx_payload, EngineOptions(), _ctx(FormatCode.DOCX))
+    assert any(child.text == "ok" for section in docx_doc.document.body for child in section.children)
+
+    pptx_slide = (
+        b'<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="'
+        + _P_NS
+        + b'" xmlns:a="'
+        + _A_NS
+        + b'"><p:cSld><p:spTree><p:sp><p:txBody><a:bodyPr/><a:p><a:r><a:t>ok</a:t></a:r></a:p></p:txBody></p:sp>'
+        b"</p:spTree></p:cSld></p:sld>"
+    )
+    pptx_payload = _zip_bytes(_pptx_scaffold(pptx_slide)) + trailing
+    assert detect(pptx_payload, "trailing.pptx") == Detection(FormatCode.PPTX)
+    pptx_doc = PptxEngine().parse(pptx_payload, EngineOptions(), _ctx(FormatCode.PPTX))
+    assert any(child.text == "ok" for section in pptx_doc.document.body for child in section.children)
+
+
+def test_b03_detect_accepts_valid_zip_with_comment_and_trailing_bytes() -> None:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for name, content in _docx_scaffold(_MINIMAL_DOCX_XML):
+            zf.writestr(name, content)
+        zf.comment = b"archive-comment"
+    payload = buf.getvalue() + b"\n" * 64
+    assert detect(payload, "comment-trailing.docx") == Detection(FormatCode.DOCX)
+
+
+@pytest.mark.parametrize("trailing", [b"\n", b"\x00" * 4096], ids=["1B", "4KB"])
+def test_b03_detect_rejects_truncated_outer_zip_with_inner_zip_and_trailing_bytes(trailing: bytes) -> None:
+    inner_xlsx = _zip_bytes(_xlsx_scaffold(_MINIMAL_XLSX_XML))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as outer:
+        for name, content in _docx_scaffold(_MINIMAL_DOCX_XML):
+            outer.writestr(name, content, compress_type=zipfile.ZIP_DEFLATED)
+        outer.writestr("word/embeddings/chart1.xlsx", inner_xlsx, compress_type=zipfile.ZIP_STORED)
+        outer.writestr("word/media/tail.bin", b"\x55" * 1024, compress_type=zipfile.ZIP_STORED)
+    full = buf.getvalue()
+    inner_end = full.index(inner_xlsx) + len(inner_xlsx)
+    truncated_with_trailing = full[:inner_end] + trailing
+    with pytest.raises(ParseError) as err:
+        detect(truncated_with_trailing, "trunc-trailing.docx")
+    assert err.value.code is ErrorCode.CORRUPT
 
 
 # --- B-04: XML 깊이 상한 ---
