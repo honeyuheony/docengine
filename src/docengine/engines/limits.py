@@ -20,6 +20,7 @@ _EOCD64_LOCATOR_SIG = b"PK\x06\x07"
 _EOCD_MIN_LEN = 22
 _EOCD64_LOCATOR_LEN = 20
 _EOCD64_MIN_LEN = 56
+_ZIP_MAX_COMMENT = (1 << 16) - 1
 
 #: 측정함(2026-12-12, o-office.csv ZIP 88건·REA_HWP_CORPUS .hwpx 46건 합계 134건, 확장 공개 말뭉치 625건 동일):
 #: 멤버 수 최댓값은 1,714(lo-core__fdo76316.docx)이며 상한은 그 약 11.7배다.
@@ -208,15 +209,26 @@ class LimitGuard:
         return b"".join(chunks)
 
 
+def _find_eocd_offset(data: bytes) -> int:
+    size = len(data)
+    if size < _EOCD_MIN_LEN:
+        raise ParseError(ErrorCode.CORRUPT, "ZIP 끝 디렉터리(EOCD)를 찾을 수 없다")
+    tail_pos = size - _EOCD_MIN_LEN
+    if data[tail_pos : tail_pos + 4] == _EOCD_SIG and data[size - 2 :] == b"\x00\x00":
+        return tail_pos
+    search_start = max(size - _ZIP_MAX_COMMENT - _EOCD_MIN_LEN, 0)
+    eocd_pos = data.rfind(_EOCD_SIG, search_start)
+    if eocd_pos < 0 or eocd_pos + _EOCD_MIN_LEN > size:
+        raise ParseError(ErrorCode.CORRUPT, "ZIP 끝 디렉터리(EOCD)를 찾을 수 없다")
+    return eocd_pos
+
+
 def check_zip_bounds(data: bytes, archive: zipfile.ZipFile) -> None:
-    """첫 로컬 헤더가 0바이트이고 중앙 디렉터리와 끝 디렉터리(주석 포함)가 파일 끝과 맞는지 검사한다."""
-    comment_len = len(archive.comment)
-    eocd_pos = len(data) - _EOCD_MIN_LEN - comment_len
-    if eocd_pos < 0 or data[eocd_pos : eocd_pos + 4] != _EOCD_SIG:
-        raise ParseError(ErrorCode.CORRUPT, "ZIP 끝 디렉터리(EOCD)가 파일 끝과 맞지 않는다")
+    """zipfile과 같은 방식으로 EOCD를 찾아 첫 로컬 헤더 0바이트와 중앙 디렉터리 경계·개수 정합을 검사한다."""
+    eocd_pos = _find_eocd_offset(data)
     declared_comment_len = struct.unpack_from("<H", data, eocd_pos + 20)[0]
-    if declared_comment_len != comment_len:
-        raise ParseError(ErrorCode.CORRUPT, "ZIP 끝 디렉터리 주석 길이가 파일 끝과 맞지 않는다")
+    if eocd_pos + _EOCD_MIN_LEN + declared_comment_len > len(data) or declared_comment_len != len(archive.comment):
+        raise ParseError(ErrorCode.CORRUPT, "ZIP 끝 디렉터리 주석 길이가 파일 범위와 맞지 않는다")
     locator_pos = eocd_pos - _EOCD64_LOCATOR_LEN
     if locator_pos >= 0 and data[locator_pos : locator_pos + 4] == _EOCD64_LOCATOR_SIG:
         eocd64_offset = struct.unpack_from("<Q", data, locator_pos + 8)[0]
@@ -225,14 +237,16 @@ def check_zip_bounds(data: bytes, archive: zipfile.ZipFile) -> None:
         eocd64_size = struct.unpack_from("<Q", data, eocd64_offset + 4)[0]
         if eocd64_offset + 12 + eocd64_size != locator_pos:
             raise ParseError(ErrorCode.CORRUPT, "ZIP64 끝 디렉터리 크기가 어긋났다")
-        cd_size, cd_offset = struct.unpack_from("<QQ", data, eocd64_offset + 40)
+        entries_disk, entries_total, cd_size, cd_offset = struct.unpack_from("<QQQQ", data, eocd64_offset + 24)
         cd_end_expected = eocd64_offset
     else:
-        cd_size, cd_offset = struct.unpack_from("<II", data, eocd_pos + 12)
+        entries_disk, entries_total, cd_size, cd_offset = struct.unpack_from("<HHII", data, eocd_pos + 8)
         cd_end_expected = eocd_pos
     if cd_offset + cd_size != cd_end_expected:
         raise ParseError(ErrorCode.CORRUPT, "ZIP 중앙 디렉터리 끝이 끝 디렉터리 위치와 맞지 않는다")
     infolist = archive.infolist()
+    if entries_disk != len(infolist) or entries_total != len(infolist):
+        raise ParseError(ErrorCode.CORRUPT, "ZIP 끝 디렉터리 항목 수가 중앙 디렉터리와 맞지 않는다")
     first_offset = min((info.header_offset for info in infolist), default=cd_offset)
     if first_offset != 0:
         raise ParseError(ErrorCode.CORRUPT, f"ZIP 첫 로컬 헤더 위치({first_offset})가 파일 시작(0)이 아니다")

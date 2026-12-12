@@ -251,3 +251,68 @@ uv run --python 3.12 python tools/stress/run.py hostile \
   - `viewer` 프런트엔드 미빌드(`viewer/dist/app` 없음)로 인한 20건(`test_review_browser.py` 16 errors, `test_review_server.py` 3 failed, `tests/bench/test_perf.py::test_perf_command_writes_all_eight_thresholds`의 TH-51 unmeasured 1 failed)을 제외한 모든 엔진·서버·호환·스트레스 시험에서 실패한 3건(`test_req_eng_040_odf_xml_nesting_limit`, `test_req_eng_040_pptx_xml_nesting_limit`, `tests/unit/stress/test_hostile.py::test_overlapping_zip_bomb_is_under_1mib_and_declares_multi_gib`)은 `DEFAULT_MAX_XML_DEPTH=384` 조정(`1cada53`)과 `test_hostile.py` 조정으로 모두 해소해 통과를 확인했다.
   - 1라운드 검토 수정 뒤(`a765239`): `tests/unit/engines/` 전체 **414 passed**, `tests/unit/engines/test_hostile_hardening.py` **46 passed**(2.48초), 관련 인수·스트레스 시험 7개 파일(`test_req_eng_004_limits.py`, `test_req_eng_013_hwpx_engine.py`, `test_req_eng_041_render_backend.py`, `test_req_font_001_layout_replacements.py`, `test_req_eng_040_odf.py`, `test_req_eng_040_pptx.py`, `tests/unit/stress/test_hostile.py`) **179 passed**(138.32초).
 - 마지막 커밋에서 공통 확인 명령(`test_req_srv_020_server.py`, `test_req_srv_023_streaming.py`, `test_req_srv_025_result_keys.py`, `test_req_eng_004_memory_limit.py`)과 `tests/unit/engines/test_hostile_hardening.py`를 다시 돌려 `check` 줄과 완료 보고에 남긴다.
+
+## 9. 합친 뒤 고친 경계 검사
+
+`develop`(`220bec7`)에 합친 뒤 `together16`이 `parse-gold` 평가에서 찾은 결함 1건(`d1`)을 고쳤다.
+
+### 원인과 영향
+
+`src/docengine/engines/limits.py`의 `check_zip_bounds`(B-03)가 끝 디렉터리(EOCD, `PK\x05\x06`)를 `len(data) - 22 - len(archive.comment)` 위치에서만 찾았다. 그 결과 EOCD(주석 길이 0) 뒤에 여분 바이트가 덧붙은 정상 문서가 `CORRUPT`로 거부됐다.
+
+`parse-gold` 입력의 Apache POI 슬라이드 3건이 이 조건에 걸렸다.
+
+- `au.asn.aes.www_conferences_2011_presentations_Fri_20Room4Level4_20930_20Maloney.pptx` (536,086B, EOCD 뒤 1바이트 `b"\n"`)
+- `bug62513.pptx` (384,775B, EOCD 뒤 1바이트 `b"\n"`)
+- `ca.ubc.cs.people_~emhill_presentations_HowWeRefactor.pptx` (2,059,644B, EOCD 뒤 1바이트 `b"\n"`)
+
+셋 모두 파이썬 `zipfile.ZipFile`과 `testzip()`이 오류 없이 읽고, 첫 로컬 헤더가 0바이트이며 중앙 디렉터리가 EOCD 바로 앞에서 끝나는 정상 ZIP이다. 이 오차단 때문에 `parse-gold`의 `pptx` 오류가 1건에서 4건으로 늘고 제목 F1(PQ-01)이 `0.951515`에서 `0.843911`로 떨어졌다.
+
+### 고친 내용과 기존 시험 조정
+
+- **EOCD 탐색 방식 변경(`792977f`, `src/docengine/engines/limits.py`)**: `_find_eocd_offset`을 추가해 파이썬 표준 라이브러리 `zipfile._EndRecData`와 같은 규칙(끝 22바이트에 주석 길이 0인 EOCD가 있으면 즉시 사용하고, 아니면 파일 끝에서 최대 `65,535 + 22`바이트 구간을 뒤에서부터 `rfind`로 탐색)으로 EOCD를 찾고, 찾은 EOCD 뒤 덧붙은 바이트를 허용한다. 대신 B-03의 핵심 조건은 모두 유지하고 항목 수 정합을 더했다.
+  1. 선언한 주석 길이가 파일 범위 안에 들고 `len(archive.comment)`와 일치한다.
+  2. ZIP64 locator(`PK\x06\x07`)가 있으면 ZIP64 EOCD 위치·크기가 맞고, 중앙 디렉터리가 EOCD(또는 ZIP64 EOCD) 바로 앞에서 끝난다(`cd_offset + cd_size == cd_end_expected`).
+  3. EOCD(또는 ZIP64 EOCD)의 항목 수(`entries_disk`·`entries_total`)가 `len(archive.infolist())`와 같다.
+  4. 첫 로컬 헤더 위치가 파일 시작(`0`바이트)이다.
+- **기존 시험 단언 조정 및 새 시험(`4eef9f9`·`260d7db`, `tests/unit/engines/test_hostile_hardening.py`)**:
+  - 기존 `test_b03_detect_rejects_zip_with_trailing_or_leading_garbage`는 정상 docx 뒤 덧붙은 바이트를 `CORRUPT`로 단언해 실제 공개 말뭉치(`parse-gold` pptx 3건)의 정상 파일 동작과 충돌했다. 지휘자 승인 아래 앞쪽 쓰레기 바이트 `CORRUPT` 단언만 남기고(`test_b03_detect_rejects_zip_with_leading_garbage`), 뒤쪽 단언을 아래 새 시험으로 바꿨다.
+  - `test_b03_detect_and_engines_accept_valid_zip_with_trailing_bytes[1B|4KB]`: EOCD 뒤 1바이트(`b"\n"`)와 4KiB가 덧붙은 정상 docx·pptx가 `detect()`와 엔진 `parse()`를 통과해 본문 텍스트(`ok`)를 읽는지 확인한다.
+  - `test_b03_detect_accepts_valid_zip_with_comment_and_trailing_bytes`: ZIP 주석 뒤에 덧붙은 바이트가 있는 정상 docx가 통과하는지 확인한다.
+  - `test_b03_detect_rejects_truncated_outer_zip_with_inner_zip_and_trailing_bytes[1B|4KB]`: 잘린 바깥 docx 끝에 비압축 내장 xlsx가 오고 그 뒤에 1바이트·4KiB가 덧붙어도 여전히 `CORRUPT`인지 확인해, 덧붙은 바이트 허용으로 B-03이 다시 뚫리지 않음을 보인다.
+  - **RED→GREEN**: 수정 전(`220bec7`)에서는 새 덧붙은 바이트 허용 시험 3건이 모두 `ParseError(CORRUPT)`로 실패(`3 failed, 48 passed`, 원자료 `data/bench/harden16-d1/red_pytest.txt`)했고, 수정 후(`792977f`) 51건 모두 통과했다.
+
+### 검증 결과
+
+1. **공개 ZIP 852개 전수 검사(`data/bench/harden16-d1/zip-bounds-scan-792977f.tsv`, `src-792977f` 사본)**:
+   - 결과: `checked=852, not_zip=17, rejected=1`. `parse-gold` pptx 3건은 모두 통과했다.
+   - 유일하게 거부된 1건은 Apache POI 퍼징 결함 파일 `clusterfuzz-testcase-minimized-POIFuzzer-5040805309710336.xlsx`(5,145B)다. 이 파일은 EOCD 뒤 덧붙은 바이트가 0바이트이고, 중앙 디렉터리 끝(`4269 + 635 = 4904`)이 EOCD 위치(`5123`)와 어긋나며 첫 로컬 헤더 위치도 `219`바이트(`zipfile.testzip() == '_rels/.rels'`)로 실제로 깨진 파일이다. 덧붙은 바이트를 허용한 뒤에도 `check_zip_bounds`를 통과하지 못하고 `CORRUPT: ZIP 중앙 디렉터리 끝이 끝 디렉터리 위치와 맞지 않는다`(종료 코드 3)로 즉시 차단된다. 참고로 `check_zip_bounds` 도입 전 커밋 `76b8d0d`에서도 이 파일은 엔진이 `_rels/.rels` 압축 해제 중 `CORRUPT` (`Bad magic number for file header`, 종료 코드 3)로 끝냈다.
+2. **parse-gold pptx 3건 정본 JSON 바이트 비교(`76b8d0d` 대 `792977f` `git archive` 사본)**:
+   - `docengine parse` 출력 원자료(`data/bench/harden16-d1/pptx3-76b8d0d/`, `data/bench/harden16-d1/pptx3-792977f/`)가 3건 모두 **바이트 완전 일치(3/3)**했다.
+   - `au.asn.aes...Maloney.pptx`: 222,655B, SHA-256 `9d041288e4d89afe8b4c997a5bbcaa7e232276e8d5d0145a6b8ad8d948929287`
+   - `bug62513.pptx`: 79,153B, SHA-256 `f2bfd033c030840e0b2ac0b26263f57f280dc050c2c7334131ad6132849021df`
+   - `ca.ubc.cs...HowWeRefactor.pptx`: 418,343B, SHA-256 `6e5932bd1a5b0dba799413741f47959be1fc61c14f5cff1175f5b0e13fa2c03a`
+3. **악성 입력 54건(`hostile`, 포트 `18161`, 시드 `16`, `src-792977f` 사본, 원자료 `data/bench/harden16-d1/hostile-792977f-run2/summary.json`)**:
+   - 54건 전부 이전 `harden16`(`77a187b`)과 HTTP 상태·오류 코드가 완전히 일치했다(차이 0건). `trunc10_docx`·`trunc50_docx` 모두 `422 CORRUPT`(0.001초)를 유지했고, B-01~B-06 차단 10건과 `zipbomb_hwpx` 모두 그대로다.
+   - 서버 생존 54/54, 직후 정상 카나리 54/54, XXE 노출 0건. 30초 안정화 뒤(`after_settle`) `server_alive=true`, `zombie_count=0`, `soffice_proc_count=0`, `docker_lo_delta=0`이며, `descendant_count=2`(`python: 2`)는 `develop`에 합쳐진 작업자 풀(`pool16`)의 기본 상주 작업자 프로세스다.
+4. **시험과 정적 검사**:
+   - `tests/unit/engines/test_hostile_hardening.py`와 공통 확인 4개 파일(`test_req_srv_020_server.py`, `test_req_srv_023_streaming.py`, `test_req_srv_025_result_keys.py`, `test_req_eng_004_memory_limit.py`) 합계 **135 passed**(755.78초, 원자료 `data/bench/harden16-d1/check_pytest.txt`).
+   - `uv run --python 3.12 ruff check src tests tools`, `uv run --python 3.12 ruff format --check src tests tools`(418개 파일), `uv run --python 3.12 mypy src`(162개 소스 파일) 모두 오류 없이 통과했다.
+
+### 검토 지적 반영: 세 정합 조건 단독 위반 시험과 변이 확인
+
+`d1` 검토에서 B-03 우회나 정상 파일 거부는 없었으나, `check_zip_bounds`의 세 정합 조건(첫 로컬 헤더 0바이트·중앙 디렉터리 끝 일치·EOCD 항목 수 일치)을 각각 지우는 변이를 적용해도 기존 `test_hostile_hardening.py` 51건이 모두 통과하는 시험 공백이 지적됐다. 소스(`src/`)는 고치지 않고 `tests/unit/engines/test_hostile_hardening.py`(커밋 `e1d877a`)에 다른 두 조건을 정상으로 유지한 채 각 조건만 어기는 바이트 입력 `CORRUPT` 시험 8건(4개 함수)을 추가했다.
+
+- **조건 (1) 첫 로컬 헤더 0바이트 위반** — `test_b03_rejects_zip_when_first_local_header_offset_is_nonzero_only[leading-bytes-absolute-offsets|nonzero-first-entry-offset-no-prefix]`: 앞에 36바이트를 붙이고 중앙 디렉터리·로컬 헤더 오프셋을 절대 위치(+36)로 옮긴 docx와, 앞 바이트 없이 첫 비핵심 항목(`word/unused.txt`)의 로컬 헤더 오프셋만 16으로 바꾼 docx가 `detect()`·`DocxEngine.parse()`에서 `CORRUPT`인지 확인한다.
+- **조건 (2) 중앙 디렉터리 끝과 EOCD 불일치** — `test_b03_rejects_zip_when_central_directory_end_exceeds_eocd_only`, `test_b03_rejects_zip_with_gap_between_central_directory_and_eocd_only`: `cd_offset`과 각 중앙 디렉터리 오프셋을 16씩 올려 파이썬 `zipfile`의 `concat=-16` 보정 뒤에도 `first_offset == 0`·항목 수 일치를 유지한 채 `cd_offset + cd_size != eocd_pos`만 어기는 docx와, 빈 ZIP(`cd_offset=0, cd_size=0, entries=0`)에서 중앙 디렉터리 끝과 EOCD 사이에 16바이트를 끼운 입력이 `CORRUPT`인지 확인한다.
+- **조건 (3) EOCD 항목 수 불일치** — `test_b03_rejects_zip_when_eocd_entry_count_mismatches_central_directory_only[larger|smaller|disk-only-mismatch|total-only-mismatch]`: 정상 docx의 EOCD 항목 수(`entries_disk`·`entries_total`)만 실제보다 크게·작게·한쪽만 어긋나게 바꾼 입력 4종이 `CORRUPT`인지 확인한다.
+
+실행 중 `sitecustomize.py`로 `docengine.engines.limits.check_zip_bounds`에서 세 조건을 하나씩 제거한 변이 3종을 돌려(원자료 `data/bench/harden16-tests/mut-*.txt`), 각 변이가 대응하는 새 시험만 `Failed: DID NOT RAISE ParseError`로 실패시킴을 확인했다.
+
+| 변이(제거한 조건) | pytest 결과 (`test_hostile_hardening.py`) | 실패한 시험 | 원자료 |
+|---|---|---|---|
+| `no_first_offset` (조건 1 제거) | 2 failed, 57 passed (1.90s) | `test_b03_rejects_zip_when_first_local_header_offset_is_nonzero_only[leading-bytes-absolute-offsets]`, `[nonzero-first-entry-offset-no-prefix]` | `data/bench/harden16-tests/mut-no_first_offset.txt` |
+| `no_cd_end` (조건 2 제거) | 2 failed, 57 passed (1.92s) | `test_b03_rejects_zip_when_central_directory_end_exceeds_eocd_only`, `test_b03_rejects_zip_with_gap_between_central_directory_and_eocd_only` | `data/bench/harden16-tests/mut-no_cd_end.txt` |
+| `no_entries` (조건 3 제거) | 4 failed, 55 passed (1.93s) | `test_b03_rejects_zip_when_eocd_entry_count_mismatches_central_directory_only[larger\|smaller\|disk-only-mismatch\|total-only-mismatch]` | `data/bench/harden16-tests/mut-no_entries.txt` |
+
+보강 뒤 `tests/unit/engines/test_hostile_hardening.py` **59 passed**, `uv run --python 3.12 ruff check tests`·`uv run --python 3.12 ruff format --check tests` 모두 오류 없이 통과했다.
