@@ -9,8 +9,13 @@ import pytest
 from docengine import cli
 from docengine.server import (
     ENV_DRAIN_SECONDS,
+    ENV_JOB_RETENTION_SECONDS,
+    ENV_JOB_STORE_MAX_BYTES,
+    ENV_LOG_FORMAT,
     ENV_MAX_ACTIVE,
+    ENV_MAX_ACTIVE_JOBS,
     ENV_MAX_JOBS_PER_WORKER,
+    ENV_MAX_QUEUED_JOBS,
     ENV_MAX_WAITING,
     ENV_MAX_WORKER_RSS_MIB,
     ENV_READY_INTERVAL_SECONDS,
@@ -24,6 +29,13 @@ def test_server_config_keeps_default_max_active_and_max_waiting() -> None:
     assert (config.max_active, config.max_waiting, config.timeout_seconds) == (2, 8, 300.0)
     assert config.max_jobs_per_worker == 100
     assert config.effective_drain_seconds == 300.0
+    assert config.job_retention_seconds == 600.0
+    assert config.job_store_max_bytes == 1024 * 1024 * 1024
+    assert config.max_queued_jobs == 64
+    assert config.effective_max_active_jobs == 1
+    assert config.log_format == "json"
+    assert ServerConfig(max_active=4).effective_max_active_jobs == 3
+    assert ServerConfig(max_active=1).effective_max_active_jobs == 1
 
 
 def test_server_config_reads_environment_variables_and_prefers_cli_flags() -> None:
@@ -35,17 +47,45 @@ def test_server_config_reads_environment_variables_and_prefers_cli_flags() -> No
         ENV_MAX_WORKER_RSS_MIB: "768",
         ENV_READY_INTERVAL_SECONDS: "30",
         ENV_DRAIN_SECONDS: "45",
+        ENV_JOB_RETENTION_SECONDS: "120",
+        ENV_JOB_STORE_MAX_BYTES: "4194304",
+        ENV_MAX_QUEUED_JOBS: "16",
+        ENV_MAX_ACTIVE_JOBS: "2",
+        ENV_LOG_FORMAT: "text",
     }
     from_env = ServerConfig.from_cli_and_env(env=env)
     assert (from_env.max_active, from_env.max_waiting, from_env.timeout_seconds) == (4, 32, 120.5)
     assert (from_env.max_jobs_per_worker, from_env.max_worker_rss_mib) == (50, 768)
     assert (from_env.ready_interval_seconds, from_env.effective_drain_seconds) == (30.0, 45.0)
+    assert (
+        from_env.job_retention_seconds,
+        from_env.job_store_max_bytes,
+        from_env.max_queued_jobs,
+        from_env.effective_max_active_jobs,
+        from_env.log_format,
+    ) == (120.0, 4194304, 16, 2, "text")
 
     overridden = ServerConfig.from_cli_and_env(
-        max_active=6, max_waiting=16, timeout_seconds=90.0, max_jobs_per_worker=25, env=env
+        max_active=6,
+        max_waiting=16,
+        timeout_seconds=90.0,
+        max_jobs_per_worker=25,
+        job_retention_seconds=30.0,
+        job_store_max_bytes=1024,
+        max_queued_jobs=8,
+        max_active_jobs=4,
+        log_format="json",
+        env=env,
     )
     assert (overridden.max_active, overridden.max_waiting, overridden.timeout_seconds) == (6, 16, 90.0)
     assert overridden.max_jobs_per_worker == 25
+    assert (
+        overridden.job_retention_seconds,
+        overridden.job_store_max_bytes,
+        overridden.max_queued_jobs,
+        overridden.effective_max_active_jobs,
+        overridden.log_format,
+    ) == (30.0, 1024, 8, 4, "json")
 
 
 @pytest.mark.parametrize(
@@ -62,6 +102,13 @@ def test_server_config_reads_environment_variables_and_prefers_cli_flags() -> No
         {"max_worker_rss_mib": 0},
         {"ready_interval_seconds": -1.0},
         {"drain_seconds": -0.5},
+        {"job_retention_seconds": 0.0},
+        {"job_retention_seconds": -1.0},
+        {"job_store_max_bytes": 0},
+        {"max_queued_jobs": -1},
+        {"max_active": 2, "max_active_jobs": 0},
+        {"max_active": 2, "max_active_jobs": 3},
+        {"log_format": "yaml"},
     ],
 )
 def test_server_config_rejects_invalid_values(kwargs: dict[str, object]) -> None:
@@ -78,6 +125,11 @@ def test_server_config_rejects_invalid_values(kwargs: dict[str, object]) -> None
         (ENV_TIMEOUT_SECONDS, "0"),
         (ENV_TIMEOUT_SECONDS, "not-a-number"),
         (ENV_MAX_JOBS_PER_WORKER, "0"),
+        (ENV_JOB_RETENTION_SECONDS, "0"),
+        (ENV_JOB_STORE_MAX_BYTES, "0"),
+        (ENV_MAX_QUEUED_JOBS, "-1"),
+        (ENV_MAX_ACTIVE_JOBS, "99"),
+        (ENV_LOG_FORMAT, "xml"),
     ],
 )
 def test_cli_serve_exits_2_on_invalid_environment_value(
@@ -95,6 +147,10 @@ def test_cli_serve_exits_2_on_invalid_environment_value(
         ["serve", "--max-waiting", "-1"],
         ["serve", "--timeout-seconds", "0"],
         ["serve", "--max-jobs-per-worker", "0"],
+        ["serve", "--job-retention-seconds", "0"],
+        ["serve", "--job-store-max-bytes", "0"],
+        ["serve", "--max-queued-jobs", "-1"],
+        ["serve", "--max-active-jobs", "99"],
     ],
 )
 def test_cli_serve_exits_2_on_invalid_cli_argument(capsys: pytest.CaptureFixture[str], argv: list[str]) -> None:

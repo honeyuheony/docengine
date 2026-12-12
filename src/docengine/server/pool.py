@@ -98,6 +98,22 @@ _subprocess_pool_worker_main(inputs, Connection(result_fd, readable=False), life
 
 WorkerCommandFactory = Callable[[tuple[int, int, int, int]], list[str]]
 CanonicalNeeded = Callable[[str], bool]
+WorkerAcquiredCallback = Callable[[int | None], bool]
+
+#: 작업자 배정 우선순위(낮은 숫자가 먼저 배정된다): 공유 출력(0) > 대화형 요청(1) > 비동기 작업(2).
+PRIORITY_SHARED = 0
+PRIORITY_INTERACTIVE = 1
+PRIORITY_JOB = 2
+#: 대기 중인 작업이 있을 때 대화형 요청에 연속으로 먼저 내주는 최대 횟수. 이후 1회는 작업에 배정해 기아를 막는다.
+MAX_INTERACTIVE_STREAK_WITH_WAITING_JOB = 4
+
+
+def _normalize_priority(priority: int | bool) -> int:
+    if isinstance(priority, bool):
+        return PRIORITY_SHARED if priority else PRIORITY_INTERACTIVE
+    if priority not in (PRIORITY_SHARED, PRIORITY_INTERACTIVE, PRIORITY_JOB):
+        raise ValueError(f"작업자 우선순위는 0·1·2 가운데 하나여야 한다: {priority!r}")
+    return priority
 
 
 def _default_worker_command(child_fds: tuple[int, int, int, int]) -> list[str]:
@@ -600,9 +616,12 @@ class PooledEngineRun:
         conditional_canonical: bool,
         on_need_canonical: CanonicalNeeded | None,
         stop_event: threading.Event | None = None,
+        priority: int = PRIORITY_INTERACTIVE,
     ) -> None:
         self._pool = pool
         self._worker = worker
+        self._priority = priority
+        self._deliver_canonical = deliver_canonical
         self._limits = limits
         self._warnings = warnings
         self._stream_pages = stream_pages
@@ -648,7 +667,7 @@ class PooledEngineRun:
         while True:
             while index < len(self._pages):
                 page = self._pages[index]
-                if self._conditional_canonical:
+                if self._conditional_canonical or not self._deliver_canonical:
                     # 스트리밍만 필요한 경로에서는 내보낸 쪽 객체를 서버 힙에 쌓아 두지 않는다.
                     self._pages[index] = None  # type: ignore[call-overload]
                 yield page
@@ -708,6 +727,7 @@ class PooledEngineRun:
         try:
             fresh = self._pool._acquire(
                 self._stop_event,
+                priority=self._priority,
                 acquire_timeout=max(0.0, self._deadline - time.monotonic()),
             )
         except ParseError:
@@ -1002,8 +1022,12 @@ class WorkerPool:
         self._wake_supervisor = threading.Event()
         self._idle: deque[_WorkerProcess] = deque()
         self._busy: set[_WorkerProcess] = set()
-        self._high_waiters: deque[threading.Event] = deque()
-        self._normal_waiters: deque[threading.Event] = deque()
+        self._waiters: tuple[deque[threading.Event], deque[threading.Event], deque[threading.Event]] = (
+            deque(),
+            deque(),
+            deque(),
+        )
+        self._interactive_streak = 0
         self._retiring = 0
         self._lingering_retiring: list[_WorkerProcess] = []
         self._spawning = 0
@@ -1093,26 +1117,50 @@ class WorkerPool:
                 self._available.wait(timeout=min(remaining, _WAIT_POLL_SECONDS))
         return False
 
-    def _wake_next_waiter_locked(self) -> None:
-        if self._high_waiters:
-            self._high_waiters[0].set()
-        elif self._normal_waiters:
-            self._normal_waiters[0].set()
+    def _job_due_locked(self) -> bool:
+        return bool(self._waiters[PRIORITY_JOB]) and (
+            self._interactive_streak >= MAX_INTERACTIVE_STREAK_WITH_WAITING_JOB
+        )
 
-    def _is_next_waiter_locked(self, ticket: threading.Event, priority: bool) -> bool:
-        if priority:
-            return bool(self._high_waiters) and self._high_waiters[0] is ticket
-        return not self._high_waiters and bool(self._normal_waiters) and self._normal_waiters[0] is ticket
+    def _record_grant_locked(self, level: int) -> None:
+        if level == PRIORITY_JOB or not self._waiters[PRIORITY_JOB]:
+            self._interactive_streak = 0
+        elif level == PRIORITY_INTERACTIVE:
+            self._interactive_streak += 1
+
+    def _next_priority_locked(self) -> int | None:
+        if self._waiters[PRIORITY_SHARED]:
+            return PRIORITY_SHARED
+        if self._job_due_locked():
+            return PRIORITY_JOB
+        if self._waiters[PRIORITY_INTERACTIVE]:
+            return PRIORITY_INTERACTIVE
+        if self._waiters[PRIORITY_JOB]:
+            return PRIORITY_JOB
+        return None
+
+    def _wake_next_waiter_locked(self) -> None:
+        nxt = self._next_priority_locked()
+        if nxt is not None:
+            self._waiters[nxt][0].set()
+
+    def _is_next_waiter_locked(self, ticket: threading.Event, level: int) -> bool:
+        nxt = self._next_priority_locked()
+        if nxt != level:
+            return False
+        queue = self._waiters[level]
+        return bool(queue) and queue[0] is ticket
 
     def _acquire(
         self,
         stop_event: threading.Event | None = None,
         *,
-        priority: bool = False,
+        priority: int | bool = PRIORITY_INTERACTIVE,
         acquire_timeout: float | None = None,
     ) -> _WorkerProcess:
         self.ensure_started()
-        queue = self._high_waiters if priority else self._normal_waiters
+        level = _normalize_priority(priority)
+        queue = self._waiters[level]
         ticket: threading.Event | None = None
         deadline = None if acquire_timeout is None else time.monotonic() + acquire_timeout
         try:
@@ -1127,11 +1175,15 @@ class WorkerPool:
                     if deadline is not None and time.monotonic() >= deadline:
                         raise ParseError(ErrorCode.BUSY, "작업자 풀 슬롯 대기 시간을 넘었다")
                     if ticket is None:
-                        can_take_now = not self._high_waiters and (priority or not self._normal_waiters)
+                        blocked_by_due_job = level == PRIORITY_INTERACTIVE and self._job_due_locked()
+                        can_take_now = (not blocked_by_due_job) and all(
+                            not self._waiters[idx] for idx in range(level + 1)
+                        )
                         if can_take_now and self._idle:
                             candidate = self._idle.popleft()
                             if candidate.is_alive():
                                 self._busy.add(candidate)
+                                self._record_grant_locked(level)
                                 return candidate
                             dead_worker = candidate
                             self._retiring += 1
@@ -1139,16 +1191,17 @@ class WorkerPool:
                         else:
                             ticket = threading.Event()
                             queue.append(ticket)
-                            if self._idle and self._is_next_waiter_locked(ticket, priority):
+                            if self._idle and self._is_next_waiter_locked(ticket, level):
                                 ticket.set()
                             wait_ticket = ticket
                     else:
-                        if self._idle and self._is_next_waiter_locked(ticket, priority):
+                        if self._idle and self._is_next_waiter_locked(ticket, level):
                             candidate = self._idle.popleft()
                             if candidate.is_alive():
                                 queue.popleft()
                                 ticket = None
                                 self._busy.add(candidate)
+                                self._record_grant_locked(level)
                                 if self._idle:
                                     self._wake_next_waiter_locked()
                                 return candidate
@@ -1158,7 +1211,7 @@ class WorkerPool:
                             self._replacements += 1
                         else:
                             ticket.clear()
-                            if self._idle and self._is_next_waiter_locked(ticket, priority):
+                            if self._idle and self._is_next_waiter_locked(ticket, level):
                                 ticket.set()
                             wait_ticket = ticket
                 if dead_worker is not None:
@@ -1176,8 +1229,29 @@ class WorkerPool:
                         queue.remove(ticket)
                     except ValueError:
                         pass
+                    if not self._waiters[PRIORITY_JOB]:
+                        self._interactive_streak = 0
                     if self._idle:
                         self._wake_next_waiter_locked()
+
+    def _return_unused_busy(self, worker: _WorkerProcess) -> None:
+        """작업을 시작하기 전에 취소된 경우 건강한 작업자를 폐기하지 않고 유휴 풀로 되돌린다."""
+        retire_now = False
+        with self._available:
+            if worker not in self._busy:
+                return
+            self._busy.discard(worker)
+            if self._closed or not worker.is_alive():
+                self._retiring += 1
+                if not self._closed:
+                    self._replacements += 1
+                retire_now = True
+            else:
+                self._idle.append(worker)
+                self._wake_next_waiter_locked()
+                self._available.notify()
+        if retire_now:
+            self._finish_retire(worker, graceful=False)
 
     def run(
         self,
@@ -1193,9 +1267,20 @@ class WorkerPool:
         on_need_canonical: CanonicalNeeded | None = None,
         stop_event: threading.Event | None = None,
         acquire_timeout: float | None = None,
+        priority: int = PRIORITY_INTERACTIVE,
+        on_acquired: WorkerAcquiredCallback | None = None,
     ) -> PooledEngineRun:
         prepared = prepare_run(data, filename, options, registry)
-        worker = self._acquire(stop_event, acquire_timeout=acquire_timeout)
+        worker = self._acquire(stop_event, priority=priority, acquire_timeout=acquire_timeout)
+        if on_acquired is not None:
+            try:
+                proceed = on_acquired(worker.pid)
+            except BaseException:
+                self._return_unused_busy(worker)
+                raise
+            if not proceed:
+                self._return_unused_busy(worker)
+                raise ParseError(ErrorCode.BUSY, "작업자 슬롯 대기 중 취소됐다")
         try:
             return PooledEngineRun(
                 self,
@@ -1212,6 +1297,7 @@ class WorkerPool:
                 conditional_canonical,
                 on_need_canonical,
                 stop_event=stop_event,
+                priority=priority,
             )
         except BaseException:
             self._discard_busy(worker)
@@ -1226,7 +1312,7 @@ class WorkerPool:
         stop_event: threading.Event | None = None,
     ) -> PooledCall:
         # 공유·보관 결과의 짧은 출력 생성은 새 변환 대기자보다 우선 배정해 꼬리 지연을 줄인다.
-        worker = self._acquire(stop_event, priority=True)
+        worker = self._acquire(stop_event, priority=PRIORITY_SHARED)
         try:
             return PooledCall(self, worker, task, arguments, fmt, stop_event=stop_event)
         except BaseException:
@@ -1386,8 +1472,9 @@ class WorkerPool:
             busy_workers = list(self._busy)
             self._busy.clear()
             supervisor = self._supervisor
-            for waiter in (*self._high_waiters, *self._normal_waiters):
-                waiter.set()
+            for queue in self._waiters:
+                for waiter in queue:
+                    waiter.set()
             self._available.notify_all()
         self._wake_supervisor.set()
         for worker in idle_workers:

@@ -42,6 +42,105 @@ paths:
           headers: {Retry-After: {schema: {type: integer}}}
           content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
         "504": {description: TIMEOUT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+  /v1/jobs:
+    post:
+      summary: 비동기 변환 작업을 제출하고 즉시 job_id와 조회 주소를 돌려준다(REQ-SRV-034)
+      description: >-
+        업로드 본문·진행 중 작업·완료 결과는 서버 프로세스 메모리에만 두고 디스크에 쓰지 않는다(REQ-SRV-020).
+        서버를 재시작하면 모든 작업은 사라진다.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
+                password: {type: string}
+                outputs: {type: string, description: "/v1/convert와 같은 출력 목록(기본 package)"}
+                key: {type: string, description: "64자리 16진 AES-256 키. 주면 패키지를 파일별로 암호화한다"}
+      responses:
+        "202":
+          description: 작업이 메모리 대기열에 접수됨
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/JobCreated"}
+        "400": {description: "BAD_REQUEST(key 형식 오류)", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "401": {description: 서명이 없거나 맞지 않음, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "413": {description: TOO_LARGE, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "415": {description: UNSUPPORTED_FORMAT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: CORRUPT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "501": {description: MISSING_COMPONENT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "503":
+          description: BUSY(작업 대기열 상한, 메모리 보관 총량 상한, 또는 정상 종료 중). Retry-After 머리글을 붙인다
+          headers: {Retry-After: {schema: {type: integer}}}
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+  /v1/jobs/{job_id}:
+    parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      summary: 비동기 작업의 현재 상태와 시각·실패 오류를 조회한다(REQ-SRV-034)
+      responses:
+        "200":
+          description: 작업 상태
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/JobStatus"}
+        "404":
+          description: 모르는 작업 id(서버 재시작 후 사라진 경우 포함)
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/JobStateNotice"}
+    delete:
+      summary: 대기·실행 중 작업을 취소하거나 끝난 작업의 결과를 메모리에서 삭제한다(REQ-SRV-034)
+      responses:
+        "200":
+          description: 취소 또는 삭제 뒤 작업 상태
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/JobStatus"}
+        "404":
+          description: 모르는 작업 id
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/JobStateNotice"}
+  /v1/jobs/{job_id}/result:
+    parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      summary: 성공한 비동기 작업의 변환 결과를 /v1/convert와 같은 본문·Content-Type으로 받는다(REQ-SRV-034)
+      responses:
+        "200":
+          description: 변환 결과(패키지 tar, 정본 JSON, markdown, 청크 JSON 배열, 또는 복합 JSON)
+          content:
+            application/x-tar: {schema: {type: string, format: binary}}
+            application/json: {schema: {}}
+            text/markdown: {schema: {type: string}}
+        "404":
+          description: 모르는 작업 id(서버 재시작 후 사라진 경우 포함)
+          content: {application/json: {schema: {$ref: "#/components/schemas/JobStateNotice"}}}
+        "409":
+          description: 작업이 아직 끝나지 않았거나(queued·running) 취소됨(cancelled)
+          content: {application/json: {schema: {$ref: "#/components/schemas/JobStateNotice"}}}
+        "410":
+          description: 작업 결과 보관 시간이 지났거나(expired) 삭제됨(deleted)
+          content: {application/json: {schema: {$ref: "#/components/schemas/JobStateNotice"}}}
+        "415": {description: UNSUPPORTED_FORMAT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: ENCRYPTED·CORRUPT·LIMIT_EXCEEDED, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: ENGINE_CRASH, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "501": {description: MISSING_COMPONENT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "503":
+          description: BUSY(서버 종료로 중단된 대기·실행 작업)
+          headers: {Retry-After: {schema: {type: integer}}}
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "504": {description: TIMEOUT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
   /v1/render:
     post:
       summary: 패키지나 정본의 한 쪽을 그린다(REQ-SRV-030)
@@ -162,3 +261,34 @@ components:
         formats:
           type: object
           additionalProperties: {$ref: "#/components/schemas/FormatProbe"}
+    JobCreated:
+      type: object
+      required: [job_id, status_url, result_url]
+      additionalProperties: false
+      properties:
+        job_id: {type: string}
+        status_url: {type: string}
+        result_url: {type: string}
+    JobStatus:
+      type: object
+      required: [job_id, status, created_at, started_at, finished_at, expires_at, error]
+      additionalProperties: false
+      properties:
+        job_id: {type: string}
+        status: {type: string, enum: [queued, running, succeeded, failed, cancelled, expired, deleted]}
+        created_at: {type: string}
+        started_at: {type: [string, "null"]}
+        finished_at: {type: [string, "null"]}
+        expires_at: {type: [string, "null"]}
+        error:
+          oneOf:
+            - {$ref: "#/components/schemas/Error"}
+            - {type: "null"}
+    JobStateNotice:
+      type: object
+      required: [job_id, status, message]
+      additionalProperties: false
+      properties:
+        job_id: {type: string}
+        status: {type: string, enum: [not_found, queued, running, cancelled, expired, deleted]}
+        message: {type: string}

@@ -57,6 +57,12 @@ from docengine.package import (
     stream_head,
     tail_files,
 )
+from docengine.server.jobs import (
+    DEFAULT_JOB_RETENTION_SECONDS,
+    DEFAULT_JOB_STORE_MAX_BYTES,
+    DEFAULT_MAX_QUEUED_JOBS,
+    JobStore,
+)
 from docengine.server.outputs import (
     KNOWN_OUTPUTS as KNOWN_OUTPUTS,
 )
@@ -122,12 +128,28 @@ ENV_MAX_JOBS_PER_WORKER = "DOCENGINE_SERVER_MAX_JOBS_PER_WORKER"
 ENV_MAX_WORKER_RSS_MIB = "DOCENGINE_SERVER_MAX_WORKER_RSS_MIB"
 ENV_READY_INTERVAL_SECONDS = "DOCENGINE_SERVER_READY_INTERVAL_SECONDS"
 ENV_DRAIN_SECONDS = "DOCENGINE_SERVER_DRAIN_SECONDS"
+ENV_JOB_RETENTION_SECONDS = "DOCENGINE_SERVER_JOB_RETENTION_SECONDS"
+ENV_JOB_STORE_MAX_BYTES = "DOCENGINE_SERVER_JOB_STORE_MAX_BYTES"
+ENV_MAX_QUEUED_JOBS = "DOCENGINE_SERVER_MAX_QUEUED_JOBS"
+ENV_MAX_ACTIVE_JOBS = "DOCENGINE_SERVER_MAX_ACTIVE_JOBS"
+ENV_LOG_FORMAT = "DOCENGINE_LOG_FORMAT"
+VALID_LOG_FORMATS = frozenset({"json", "text"})
 
 
 def _parse_env_int(env: Mapping[str, str], name: str, default: int) -> int:
     raw = env.get(name)
     if raw is None or not raw.strip():
         return default
+    try:
+        return int(raw.strip())
+    except ValueError as exc:
+        raise ValueError(f"{name}는 정수여야 한다: {raw!r}") from exc
+
+
+def _parse_env_optional_int(env: Mapping[str, str], name: str) -> int | None:
+    raw = env.get(name)
+    if raw is None or not raw.strip():
+        return None
     try:
         return int(raw.strip())
     except ValueError as exc:
@@ -154,6 +176,13 @@ def _parse_env_optional_float(env: Mapping[str, str], name: str) -> float | None
         raise ValueError(f"{name}는 숫자여야 한다: {raw!r}") from exc
 
 
+def _parse_env_str(env: Mapping[str, str], name: str, default: str) -> str:
+    raw = env.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower()
+
+
 @dataclass(frozen=True)
 class ServerConfig:
     #: 동시에 변환하는 문서 수(작업자 풀 크기). 기본값 2는 유지한다.
@@ -177,6 +206,16 @@ class ServerConfig:
     ready_interval_seconds: float = 60.0
     #: 정상 종료 시 진행 중 요청을 기다리는 시간(초). None이면 timeout_seconds를 쓴다.
     drain_seconds: float | None = None
+    #: 완료된 비동기 작업 결과를 메모리에 보관하는 시간(초). 검증 안 됨: 제출 뒤 회수 여유 10분.
+    job_retention_seconds: float = DEFAULT_JOB_RETENTION_SECONDS
+    #: 비동기 작업 업로드·결과 메모리 보관 총량 상한(바이트). 검증 안 됨: 서버 풀 위 1GiB 예산.
+    job_store_max_bytes: int = DEFAULT_JOB_STORE_MAX_BYTES
+    #: 비동기 작업 대기열 상한. 검증 안 됨: 대형 문서 수십 건 대기를 허용하는 상한.
+    max_queued_jobs: int = DEFAULT_MAX_QUEUED_JOBS
+    #: 동시에 실행하는 비동기 작업 수 상한. None이면 max_active>=2일 때 max_active-1, 1이면 1(대화형 여유 1개 보장).
+    max_active_jobs: int | None = None
+    #: 구조화 로그 출력 형식(json 또는 text).
+    log_format: str = "json"
 
     def __post_init__(self) -> None:
         if isinstance(self.max_active, bool) or self.max_active < 1:
@@ -213,10 +252,34 @@ class ServerConfig:
             isinstance(self.drain_seconds, bool) or not math.isfinite(self.drain_seconds) or self.drain_seconds < 0
         ):
             raise ValueError(f"drain_seconds는 0 이상 유한한 수여야 한다: {self.drain_seconds!r}")
+        if (
+            isinstance(self.job_retention_seconds, bool)
+            or not math.isfinite(self.job_retention_seconds)
+            or self.job_retention_seconds <= 0
+        ):
+            raise ValueError(f"job_retention_seconds는 0보다 큰 유한한 수여야 한다: {self.job_retention_seconds!r}")
+        if isinstance(self.job_store_max_bytes, bool) or self.job_store_max_bytes < 1:
+            raise ValueError(f"job_store_max_bytes는 1 이상 정수여야 한다: {self.job_store_max_bytes!r}")
+        if isinstance(self.max_queued_jobs, bool) or self.max_queued_jobs < 0:
+            raise ValueError(f"max_queued_jobs는 0 이상 정수여야 한다: {self.max_queued_jobs!r}")
+        if self.max_active_jobs is not None and (
+            isinstance(self.max_active_jobs, bool) or self.max_active_jobs < 1 or self.max_active_jobs > self.max_active
+        ):
+            raise ValueError(
+                f"max_active_jobs는 1 이상 max_active({self.max_active}) 이하 정수여야 한다: {self.max_active_jobs!r}"
+            )
+        if self.log_format not in VALID_LOG_FORMATS:
+            raise ValueError(f"log_format은 json 또는 text여야 한다: {self.log_format!r}")
 
     @property
     def effective_drain_seconds(self) -> float:
         return self.timeout_seconds if self.drain_seconds is None else self.drain_seconds
+
+    @property
+    def effective_max_active_jobs(self) -> int:
+        if self.max_active_jobs is not None:
+            return self.max_active_jobs
+        return self.max_active - 1 if self.max_active >= 2 else 1
 
     @classmethod
     def from_cli_and_env(
@@ -226,6 +289,11 @@ class ServerConfig:
         max_waiting: int | None = None,
         timeout_seconds: float | None = None,
         max_jobs_per_worker: int | None = None,
+        job_retention_seconds: float | None = None,
+        job_store_max_bytes: int | None = None,
+        max_queued_jobs: int | None = None,
+        max_active_jobs: int | None = None,
+        log_format: str | None = None,
         env: Mapping[str, str] | None = None,
     ) -> ServerConfig:
         """명령줄 인자 > 환경 변수(DOCENGINE_SERVER_*) > 기본값 순서로 설정을 만들고 검증한다."""
@@ -255,6 +323,29 @@ class ServerConfig:
                 source, ENV_READY_INTERVAL_SECONDS, defaults.ready_interval_seconds
             ),
             drain_seconds=_parse_env_optional_float(source, ENV_DRAIN_SECONDS),
+            job_retention_seconds=(
+                job_retention_seconds
+                if job_retention_seconds is not None
+                else _parse_env_float(source, ENV_JOB_RETENTION_SECONDS, defaults.job_retention_seconds)
+            ),
+            job_store_max_bytes=(
+                job_store_max_bytes
+                if job_store_max_bytes is not None
+                else _parse_env_int(source, ENV_JOB_STORE_MAX_BYTES, defaults.job_store_max_bytes)
+            ),
+            max_queued_jobs=(
+                max_queued_jobs
+                if max_queued_jobs is not None
+                else _parse_env_int(source, ENV_MAX_QUEUED_JOBS, defaults.max_queued_jobs)
+            ),
+            max_active_jobs=(
+                max_active_jobs if max_active_jobs is not None else _parse_env_optional_int(source, ENV_MAX_ACTIVE_JOBS)
+            ),
+            log_format=(
+                log_format.strip().lower()
+                if log_format is not None
+                else _parse_env_str(source, ENV_LOG_FORMAT, defaults.log_format)
+            ),
         )
 
 
@@ -790,19 +881,36 @@ def _watermarked_svg(svg: str, text: str, width: float, height: float) -> str:
 
 
 class _DrainState:
-    """정상 종료(SIGTERM) 중 새 요청 거절과 진행 중 요청 완료 대기를 관리한다."""
+    """정상 종료(SIGTERM) 중 새 요청 거절과 진행 중 요청·작업 완료 대기를 관리한다."""
 
     def __init__(self) -> None:
         self.draining = False
         self._converts: set[_RequestWork] = set()
         self._renders = 0
+        self._running_jobs = 0
         self._zero: asyncio.Event | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
 
     def bind_loop(self) -> asyncio.Event:
+        self._loop = asyncio.get_running_loop()
         self._zero = asyncio.Event()
-        if not self._converts and self._renders == 0:
-            self._zero.set()
+        self._sync_zero()
         return self._zero
+
+    def _sync_zero(self) -> None:
+        if self._zero is None:
+            return
+        if not self._converts and self._renders == 0 and self._running_jobs == 0:
+            self._zero.set()
+        else:
+            self._zero.clear()
+
+    def set_running_jobs(self, count: int) -> None:
+        self._running_jobs = max(0, count)
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(self._sync_zero)
 
     def begin_drain(self) -> bool:
         if self.draining:
@@ -814,27 +922,23 @@ class _DrainState:
         if self.draining:
             return False
         self._converts.add(work)
-        if self._zero is not None:
-            self._zero.clear()
+        self._sync_zero()
         return True
 
     def leave_convert(self, work: _RequestWork) -> None:
         self._converts.discard(work)
-        if self._zero is not None and not self._converts and self._renders == 0:
-            self._zero.set()
+        self._sync_zero()
 
     def enter_render(self) -> bool:
         if self.draining:
             return False
         self._renders += 1
-        if self._zero is not None:
-            self._zero.clear()
+        self._sync_zero()
         return True
 
     def leave_render(self) -> None:
         self._renders = max(0, self._renders - 1)
-        if self._zero is not None and not self._converts and self._renders == 0:
-            self._zero.set()
+        self._sync_zero()
 
     def stop_active(self, reason: Exception) -> None:
         for work in list(self._converts):
@@ -895,7 +999,20 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
 
         trim_timer = loop.call_later(delay, _fire)
 
+    jobs = JobStore(
+        pool,
+        max_active_jobs=config.effective_max_active_jobs,
+        max_queued_jobs=config.max_queued_jobs,
+        job_store_max_bytes=config.job_store_max_bytes,
+        job_retention_seconds=config.job_retention_seconds,
+        timeout_seconds=config.timeout_seconds,
+        retry_after_seconds=config.retry_after_seconds,
+        on_running_change=drain.set_running_jobs,
+        on_heap_release=trim_server_heap,
+    )
+
     def close_runtime() -> None:
+        jobs.close()
         readiness.stop()
         pool.close()
 
@@ -904,6 +1021,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         loop = asyncio.get_running_loop()
         zero_event = drain.bind_loop()
         pool.start()
+        jobs.start()
         readiness.start()
 
         prev_sigterm: Any = None
@@ -912,6 +1030,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
 
         async def drain_and_signal() -> None:
             drain.begin_drain()
+            jobs.begin_drain()
             await run_in_threadpool(readiness.stop)
             wait_seconds = config.effective_drain_seconds
             if not zero_event.is_set() and wait_seconds > 0:
@@ -919,7 +1038,9 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                     await asyncio.wait_for(zero_event.wait(), timeout=wait_seconds)
                 except TimeoutError:
                     pass
-            drain.stop_active(ParseError(ErrorCode.BUSY, "변환 서버가 정상 종료 시간을 넘어 작업을 중단했다"))
+            stop_reason = ParseError(ErrorCode.BUSY, "변환 서버가 정상 종료 시간을 넘어 작업을 중단했다")
+            drain.stop_active(stop_reason)
+            jobs.stop_active(stop_reason)
             if callable(prev_sigterm):
                 prev_sigterm(signal.SIGTERM, None)
             elif installed_sigterm and prev_sigterm != signal.SIG_IGN:
@@ -934,7 +1055,10 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 def _force_stop() -> None:
                     if drain_task is not None:
                         drain_task.cancel()
-                    drain.stop_active(ParseError(ErrorCode.BUSY, "변환 서버 종료 신호로 작업을 중단했다"))
+                    force_reason = ParseError(ErrorCode.BUSY, "변환 서버 종료 신호로 작업을 중단했다")
+                    jobs.begin_drain()
+                    drain.stop_active(force_reason)
+                    jobs.stop_active(force_reason)
                     if installed_sigterm and not callable(prev_sigterm) and prev_sigterm != signal.SIG_IGN:
                         close_runtime()
                         signal.signal(signal.SIGTERM, signal.SIG_DFL)
@@ -962,6 +1086,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             yield
         finally:
             drain.begin_drain()
+            jobs.begin_drain()
             if drain_task is not None and not drain_task.done():
                 drain_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -970,7 +1095,9 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 signal.signal(signal.SIGTERM, prev_sigterm)
             if trim_timer is not None:
                 trim_timer.cancel()
-            drain.stop_active(ParseError(ErrorCode.BUSY, "변환 서버가 종료 중이다"))
+            shutdown_reason = ParseError(ErrorCode.BUSY, "변환 서버가 종료 중이다")
+            drain.stop_active(shutdown_reason)
+            jobs.stop_active(shutdown_reason)
             await run_in_threadpool(close_runtime)
 
     class InMemoryMultiPartParser(MultiPartParser):
@@ -1243,6 +1370,71 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         except ParseError as error:
             return _error(error)
 
+    async def submit_job_endpoint(request: Request) -> Response:
+        if drain.draining:
+            return _error(
+                ParseError(ErrorCode.BUSY, "변환 서버가 종료 중이다. Retry-After 뒤에 다시 보낸다"),
+                config.retry_after_seconds,
+            )
+        try:
+            body = await read_checked(request)
+            form = await read_form(request, body)
+            outputs = _parse_outputs(str(form.get("outputs") or "package"))
+            upload = form.get("file")
+            if upload is None or isinstance(upload, str):
+                raise ParseError(ErrorCode.CORRUPT, "file 필드에 문서가 없다")
+            data = await upload.read()
+            filename = upload.filename or ""
+            password = str(form["password"]) if form.get("password") else None
+            package_key = _package_key(form)
+            created = jobs.submit(
+                data=data,
+                filename=filename,
+                outputs=outputs,
+                password=password,
+                package_key=package_key,
+            )
+            return JSONResponse(created, status_code=202)
+        except PermissionError as error:
+            return _unauthorized(error)
+        except _BadField as error:
+            return JSONResponse({"error": "BAD_REQUEST", "message": str(error)}, 400)
+        except ParseError as error:
+            return _error(error, config.retry_after_seconds if error.code is ErrorCode.BUSY else None)
+
+    async def job_status_endpoint(request: Request) -> Response:
+        job_id = str(request.path_params["job_id"])
+        snapshot = jobs.get_status(job_id)
+        if snapshot is None:
+            return JSONResponse(
+                {
+                    "job_id": job_id,
+                    "status": "not_found",
+                    "message": "작업을 찾을 수 없다(서버를 재시작하면 메모리에 있던 작업은 사라진다)",
+                },
+                status_code=404,
+            )
+        return JSONResponse(snapshot)
+
+    async def job_result_endpoint(request: Request) -> Response:
+        job_id = str(request.path_params["job_id"])
+        status, headers, payload, media_type, _err_code, _fmt = jobs.get_result(job_id)
+        return Response(payload, status_code=status, media_type=media_type, headers=headers)
+
+    async def delete_job_endpoint(request: Request) -> Response:
+        job_id = str(request.path_params["job_id"])
+        snapshot = jobs.delete_job(job_id)
+        if snapshot is None:
+            return JSONResponse(
+                {
+                    "job_id": job_id,
+                    "status": "not_found",
+                    "message": "작업을 찾을 수 없다(서버를 재시작하면 메모리에 있던 작업은 사라진다)",
+                },
+                status_code=404,
+            )
+        return JSONResponse(snapshot)
+
     async def health_endpoint(request: Request) -> Response:
         engines = [{"name": e.name, "version": e.version} for e in REGISTRY.engines()]
         return JSONResponse(
@@ -1277,6 +1469,10 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
     app = Starlette(
         routes=[
             Route("/v1/convert", convert_endpoint, methods=["POST"]),
+            Route("/v1/jobs", submit_job_endpoint, methods=["POST"]),
+            Route("/v1/jobs/{job_id}", job_status_endpoint, methods=["GET"]),
+            Route("/v1/jobs/{job_id}", delete_job_endpoint, methods=["DELETE"]),
+            Route("/v1/jobs/{job_id}/result", job_result_endpoint, methods=["GET"]),
             Route("/v1/render", render_endpoint, methods=["POST"]),
             Route("/v1/locate", locate_endpoint, methods=["POST"]),
             Route("/v1/health", health_endpoint, methods=["GET"]),
@@ -1289,6 +1485,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
     app.state.gate = gate
     app.state.retained = retained
     app.state.pool = pool
+    app.state.jobs = jobs
     app.state.readiness = readiness
     app.state.begin_drain = drain.begin_drain
     weakref.finalize(app, close_runtime)

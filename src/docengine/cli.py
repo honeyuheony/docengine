@@ -266,6 +266,11 @@ def _serve(args: argparse.Namespace) -> int:
             max_waiting=args.max_waiting,
             timeout_seconds=args.timeout_seconds,
             max_jobs_per_worker=args.max_jobs_per_worker,
+            job_retention_seconds=args.job_retention_seconds,
+            job_store_max_bytes=args.job_store_max_bytes,
+            max_queued_jobs=args.max_queued_jobs,
+            max_active_jobs=args.max_active_jobs,
+            log_format=args.log_format,
         )
     except ValueError as error:
         print(f"변환 서버 설정이 잘못됐다: {error}", file=sys.stderr)
@@ -432,6 +437,36 @@ def _parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="작업자 교체 기준 처리 건수(환경 변수 DOCENGINE_SERVER_MAX_JOBS_PER_WORKER, 기본 100)",
+    )
+    serve.add_argument(
+        "--job-retention-seconds",
+        type=float,
+        default=None,
+        help="비동기 작업 결과 메모리 보관 시간 초(환경 변수 DOCENGINE_SERVER_JOB_RETENTION_SECONDS, 기본 600)",
+    )
+    serve.add_argument(
+        "--job-store-max-bytes",
+        type=int,
+        default=None,
+        help="비동기 작업 메모리 보관 총량 상한 바이트(환경 변수 DOCENGINE_SERVER_JOB_STORE_MAX_BYTES, 기본 1GiB)",
+    )
+    serve.add_argument(
+        "--max-queued-jobs",
+        type=int,
+        default=None,
+        help="비동기 작업 대기열 상한(환경 변수 DOCENGINE_SERVER_MAX_QUEUED_JOBS, 기본 64)",
+    )
+    serve.add_argument(
+        "--max-active-jobs",
+        type=int,
+        default=None,
+        help="동시 실행 비동기 작업 수 상한(환경 변수 DOCENGINE_SERVER_MAX_ACTIVE_JOBS, 기본 max_active-1 또는 1)",
+    )
+    serve.add_argument(
+        "--log-format",
+        choices=("json", "text"),
+        default=None,
+        help="구조화 로그 형식(환경 변수 DOCENGINE_LOG_FORMAT, 기본 json)",
     )
     review = commands.add_parser("review", help="폴더 안 문서의 쪽 보기와 파싱 결과를 나란히 보는 검토 화면(127.0.0.1)")
     review.add_argument("folder", type=Path)
