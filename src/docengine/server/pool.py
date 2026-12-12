@@ -894,6 +894,10 @@ class PooledCall:
         self._sender.start()
         self._deadline = time.monotonic() + self._limits.max_seconds + _KILL_GRACE_SECONDS
 
+    @property
+    def worker_pid(self) -> int | None:
+        return self._worker.pid
+
     def _retry_with_fresh_worker(self) -> bool:
         with self._lock:
             if self._started or self._killed or self._released or self._retried_pre_start or not self._payload:

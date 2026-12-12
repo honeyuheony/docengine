@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from docengine.server.jobs import JOB_STATES
-from docengine.server.observability import DURATION_BUCKETS, MetricsRegistry
+from docengine.server.observability import (
+    DURATION_BUCKETS,
+    REQUEST_ID_PATTERN,
+    MetricsRegistry,
+    resolve_request_id,
+)
 from docengine.server.pool import RECYCLE_REASONS, PoolSnapshot
 
 
@@ -59,3 +64,13 @@ def test_metrics_registry_histogram_buckets_and_prometheus_format() -> None:
     for state in JOB_STATES:
         assert f'docengine_jobs{{state="{state}"}}' in text
     assert DURATION_BUCKETS[0] == 0.1 and DURATION_BUCKETS[-1] == 600.0
+
+
+def test_resolve_request_id_accepts_valid_and_replaces_invalid() -> None:
+    assert resolve_request_id("a") == "a"
+    assert resolve_request_id("A-Z_0-9" * 10) == "A-Z_0-9" * 10
+    assert resolve_request_id("x" * 128) == "x" * 128
+    for bad in (None, "", "x" * 129, "bad id", "a/b", "한글", "line\nbreak"):
+        generated = resolve_request_id(bad)
+        assert generated != bad
+        assert REQUEST_ID_PATTERN.fullmatch(generated)

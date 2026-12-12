@@ -12,6 +12,7 @@ import gc
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import signal
@@ -31,6 +32,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData
 from starlette.exceptions import HTTPException
 from starlette.formparsers import FormParser, MultiPartException, MultiPartParser
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
@@ -63,7 +65,12 @@ from docengine.server.jobs import (
     JobCompletionEvent,
     JobStore,
 )
-from docengine.server.observability import MetricsRegistry
+from docengine.server.observability import (
+    MetricsRegistry,
+    RequestLogContext,
+    RequestLoggingMiddleware,
+    StructuredLogger,
+)
 from docengine.server.outputs import (
     KNOWN_OUTPUTS as KNOWN_OUTPUTS,
 )
@@ -645,8 +652,15 @@ class _RequestWork:
         self._active = False
         self._engine: _EngineHandle | None = None
         self._call: _CallHandle | None = None
+        self._worker_pid: int | None = None
         self._output: tuple[Callable[..., Any], tuple[Any, ...]] = (_no_output, ())
         self._pages: Iterator[Page] = iter(())
+
+    @property
+    def worker_pid(self) -> int | None:
+        if isinstance(self._engine, PooledEngineRun) and self._engine.worker_pid is not None:
+            self._worker_pid = self._engine.worker_pid
+        return self._worker_pid
 
     @property
     def images(self) -> dict[str, tuple[bytes, str]]:
@@ -720,6 +734,8 @@ class _RequestWork:
         except ParseError:
             self.raise_if_stopped()
             raise
+        if isinstance(self._engine, PooledEngineRun):
+            self._worker_pid = self._engine.worker_pid
         if not stream_pages:
             self._pages = iter(())
             self.raise_if_stopped()
@@ -770,6 +786,9 @@ class _RequestWork:
             self._call = self._runner.start_call(
                 task, (canonical, *arguments), canonical.metadata.format, self._stopping
             )
+            call_pid = getattr(self._call, "worker_pid", None)
+            if isinstance(call_pid, int):
+                self._worker_pid = call_pid
         except ParseError:
             self.raise_if_stopped()
             raise
@@ -972,6 +991,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
     drain = _DrainState()
     runner: _ServerRunner = _PoolRunner(pool)
     metrics = MetricsRegistry()
+    structured_logger = StructuredLogger(log_format=config.log_format)
     result_key_secret = os.urandom(32)
     request_limit = config.max_request_bytes
     trim_lock = threading.Lock()
@@ -1020,6 +1040,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         if event.error_code is not None:
             metrics.record_error("/v1/jobs", event.error_code)
             metrics.record_legacy_failure()
+        structured_logger.emit_job_completion(event)
 
     jobs = JobStore(
         pool,
@@ -1043,6 +1064,10 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
     async def lifespan(_app: Starlette) -> AsyncGenerator[None, None]:
         loop = asyncio.get_running_loop()
         zero_event = drain.bind_loop()
+        # uvicorn 기본 접근 로그와 구조화 로그가 겹치지 않도록 lifespan 동안 uvicorn.access를 끈다.
+        uvicorn_access = logging.getLogger("uvicorn.access")
+        prev_access_disabled = uvicorn_access.disabled
+        uvicorn_access.disabled = True
         pool.start()
         jobs.start()
         readiness.start()
@@ -1122,6 +1147,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             drain.stop_active(shutdown_reason)
             jobs.stop_active(shutdown_reason)
             await run_in_threadpool(close_runtime)
+            uvicorn_access.disabled = prev_access_disabled
 
     class InMemoryMultiPartParser(MultiPartParser):
         #: 업로드 파일이 임시 디스크 파일로 넘어가지 않도록 요청 상한까지 메모리에 둔다(REQ-SRV-020).
@@ -1178,12 +1204,19 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 shared.leave_waiter(flight)
                 work.dismiss()
 
+    def log_ctx_of(request: Request) -> RequestLogContext | None:
+        ctx: RequestLogContext | None = getattr(request.state, "log_ctx", None)
+        return ctx
+
     async def convert_endpoint(request: Request) -> Response:
         started = time.monotonic()
+        log_ctx = log_ctx_of(request)
         work = _RequestWork(gate, runner)
         if not drain.enter_convert(work):
             metrics.record_http_request("/v1/convert", "unknown", 503)
             metrics.record_error("/v1/convert", ErrorCode.BUSY.value)
+            if log_ctx is not None:
+                log_ctx.error_code = ErrorCode.BUSY.value
             return _error(
                 ParseError(ErrorCode.BUSY, "변환 서버가 종료 중이다. Retry-After 뒤에 다시 보낸다"),
                 config.retry_after_seconds,
@@ -1212,6 +1245,11 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 shared.settle(cache_key, flight, error=_ConversionAbandoned())
                 flight = None
             ready = None
+            if log_ctx is not None:
+                if detected_format != "unknown":
+                    log_ctx.format_name = detected_format
+                if work.worker_pid is not None:
+                    log_ctx.worker_pid = work.worker_pid
             work.release()
             metrics.record_http_request("/v1/convert", detected_format, recorded_status)
             if admitted_conversion:
@@ -1221,6 +1259,8 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         def count_stream_failure(error: ParseError) -> None:
             metrics.record_legacy_failure()
             metrics.record_error("/v1/convert", error.code.value)
+            if log_ctx is not None:
+                log_ctx.error_code = error.code.value
 
         def conclude_conversion() -> Canonical:
             nonlocal detected_format
@@ -1268,6 +1308,8 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
 
             ready, flight = await retained_or_shared(cache_key, work)
             admitted_conversion = True
+            if log_ctx is not None:
+                log_ctx.shared = ready is not None
             use_conditional = ready is None and config.retention_seconds == 0 and run is _DEFAULT_RUN
             first_page = None
             if "package" in outputs:
@@ -1332,15 +1374,21 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         except PermissionError as error:
             recorded_status = 401
             metrics.record_error("/v1/convert", "UNAUTHORIZED")
+            if log_ctx is not None:
+                log_ctx.error_code = "UNAUTHORIZED"
             return _unauthorized(error)
         except _BadField as error:
             recorded_status = 400
             metrics.record_error("/v1/convert", "BAD_REQUEST")
+            if log_ctx is not None:
+                log_ctx.error_code = "BAD_REQUEST"
             return JSONResponse({"error": "BAD_REQUEST", "message": str(error)}, 400)
         except ParseError as error:
             recorded_status = error.http_status
             metrics.record_legacy_failure()
             metrics.record_error("/v1/convert", error.code.value)
+            if log_ctx is not None:
+                log_ctx.error_code = error.code.value
             if flight is not None:
                 # 출력 단계의 실패는 이 요청의 outputs 탓이다. 기다리던 요청은 그 오류 대신 스스로 다시 변환한다(중복 변환 한 번).
                 shared.settle(cache_key, flight, error=_ConversionAbandoned() if work.failed_in_output_stage else error)
@@ -1351,9 +1399,12 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 drain.leave_convert(work)
 
     async def render_endpoint(request: Request) -> Response:
+        log_ctx = log_ctx_of(request)
         if not drain.enter_render():
             metrics.record_http_request("/v1/render", "none", 503)
             metrics.record_error("/v1/render", ErrorCode.BUSY.value)
+            if log_ctx is not None:
+                log_ctx.error_code = ErrorCode.BUSY.value
             return _error(
                 ParseError(ErrorCode.BUSY, "변환 서버가 종료 중이다. Retry-After 뒤에 다시 보낸다"),
                 config.retry_after_seconds,
@@ -1393,16 +1444,21 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         except PermissionError as error:
             status_code = 401
             metrics.record_error("/v1/render", "UNAUTHORIZED")
+            if log_ctx is not None:
+                log_ctx.error_code = "UNAUTHORIZED"
             return _unauthorized(error)
         except ParseError as error:
             status_code = error.http_status
             metrics.record_error("/v1/render", error.code.value)
+            if log_ctx is not None:
+                log_ctx.error_code = error.code.value
             return _error(error)
         finally:
             metrics.record_http_request("/v1/render", "none", status_code)
             drain.leave_render()
 
     async def locate_endpoint(request: Request) -> Response:
+        log_ctx = log_ctx_of(request)
         status_code = 200
         try:
             form = await read_form(request, await read_checked(request))
@@ -1424,18 +1480,25 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         except PermissionError as error:
             status_code = 401
             metrics.record_error("/v1/locate", "UNAUTHORIZED")
+            if log_ctx is not None:
+                log_ctx.error_code = "UNAUTHORIZED"
             return _unauthorized(error)
         except ParseError as error:
             status_code = error.http_status
             metrics.record_error("/v1/locate", error.code.value)
+            if log_ctx is not None:
+                log_ctx.error_code = error.code.value
             return _error(error)
         finally:
             metrics.record_http_request("/v1/locate", "none", status_code)
 
     async def submit_job_endpoint(request: Request) -> Response:
+        log_ctx = log_ctx_of(request)
         if drain.draining:
             metrics.record_http_request("/v1/jobs", "unknown", 503)
             metrics.record_error("/v1/jobs", ErrorCode.BUSY.value)
+            if log_ctx is not None:
+                log_ctx.error_code = ErrorCode.BUSY.value
             return _error(
                 ParseError(ErrorCode.BUSY, "변환 서버가 종료 중이다. Retry-After 뒤에 다시 보낸다"),
                 config.retry_after_seconds,
@@ -1458,25 +1521,37 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 outputs=outputs,
                 password=password,
                 package_key=package_key,
+                request_id=log_ctx.request_id if log_ctx is not None else None,
             )
+            if log_ctx is not None:
+                log_ctx.job_id = created["job_id"]
             return JSONResponse(created, status_code=202)
         except PermissionError as error:
             status_code = 401
             metrics.record_error("/v1/jobs", "UNAUTHORIZED")
+            if log_ctx is not None:
+                log_ctx.error_code = "UNAUTHORIZED"
             return _unauthorized(error)
         except _BadField as error:
             status_code = 400
             metrics.record_error("/v1/jobs", "BAD_REQUEST")
+            if log_ctx is not None:
+                log_ctx.error_code = "BAD_REQUEST"
             return JSONResponse({"error": "BAD_REQUEST", "message": str(error)}, 400)
         except ParseError as error:
             status_code = error.http_status
             metrics.record_error("/v1/jobs", error.code.value)
+            if log_ctx is not None:
+                log_ctx.error_code = error.code.value
             return _error(error, config.retry_after_seconds if error.code is ErrorCode.BUSY else None)
         finally:
             metrics.record_http_request("/v1/jobs", "unknown", status_code)
 
     async def job_status_endpoint(request: Request) -> Response:
         job_id = str(request.path_params["job_id"])
+        log_ctx = log_ctx_of(request)
+        if log_ctx is not None:
+            log_ctx.job_id = job_id
         snapshot = jobs.get_status(job_id)
         if snapshot is None:
             metrics.record_http_request("/v1/jobs/{job_id}", "none", 404)
@@ -1493,12 +1568,20 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
 
     async def job_result_endpoint(request: Request) -> Response:
         job_id = str(request.path_params["job_id"])
-        status, headers, payload, media_type, _err_code, fmt = jobs.get_result(job_id)
+        log_ctx = log_ctx_of(request)
+        status, headers, payload, media_type, err_code, fmt = jobs.get_result(job_id)
+        if log_ctx is not None:
+            log_ctx.job_id = job_id
+            log_ctx.error_code = err_code
+            log_ctx.format_name = fmt
         metrics.record_http_request("/v1/jobs/{job_id}/result", fmt or "none", status)
         return Response(payload, status_code=status, media_type=media_type, headers=headers)
 
     async def delete_job_endpoint(request: Request) -> Response:
         job_id = str(request.path_params["job_id"])
+        log_ctx = log_ctx_of(request)
+        if log_ctx is not None:
+            log_ctx.job_id = job_id
         snapshot = jobs.delete_job(job_id)
         if snapshot is None:
             metrics.record_http_request("/v1/jobs/{job_id}", "none", 404)
@@ -1557,6 +1640,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             Route("/v1/ready", ready_endpoint, methods=["GET"]),
             Route("/metrics", metrics_endpoint, methods=["GET"]),
         ],
+        middleware=[Middleware(RequestLoggingMiddleware, logger=structured_logger)],
         lifespan=lifespan,
     )
     app.state.config = config
