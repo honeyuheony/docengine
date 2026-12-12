@@ -1,5 +1,6 @@
 import io
 import os
+import struct
 import sys
 import time
 import zipfile
@@ -29,7 +30,7 @@ from docengine.engines.base import Engine, EngineContext, EngineOptions
 from docengine.engines.detect import Detection, detect
 from docengine.engines.docx import DocxEngine
 from docengine.engines.hwpx import HwpxEngine
-from docengine.engines.limits import DEFAULT_LIMITS, LimitGuard, Limits, check_zip_archive
+from docengine.engines.limits import DEFAULT_LIMITS, LimitGuard, Limits, check_zip_archive, open_zip_archive
 from docengine.engines.odf import OdfEngine
 from docengine.engines.pdf import PdfEngine
 from docengine.engines.pdf import convert as convert_pdf
@@ -467,6 +468,117 @@ def test_b03_detect_rejects_truncated_outer_zip_with_inner_zip_and_trailing_byte
     with pytest.raises(ParseError) as err:
         detect(truncated_with_trailing, "trunc-trailing.docx")
     assert err.value.code is ErrorCode.CORRUPT
+
+
+def _shift_central_directory_offsets(
+    raw: bytearray,
+    cd_offset: int,
+    cd_size: int,
+    delta: int,
+    *,
+    only_first: bool = False,
+) -> None:
+    pos = cd_offset
+    end = cd_offset + cd_size
+    while pos < end:
+        assert raw[pos : pos + 4] == b"PK\x01\x02"
+        name_len, extra_len, comment_len = struct.unpack_from("<HHH", raw, pos + 28)
+        cur_offset = struct.unpack_from("<I", raw, pos + 42)[0]
+        struct.pack_into("<I", raw, pos + 42, cur_offset + delta)
+        if only_first:
+            return
+        pos += 46 + name_len + extra_len + comment_len
+
+
+@pytest.mark.parametrize("mode", ["leading-bytes-absolute-offsets", "nonzero-first-entry-offset-no-prefix"])
+def test_b03_rejects_zip_when_first_local_header_offset_is_nonzero_only(
+    mode: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DOCENGINE_SOFFICE_COMMAND", "/nonexistent/soffice")
+    if mode == "leading-bytes-absolute-offsets":
+        valid = _zip_bytes(_docx_scaffold(_MINIMAL_DOCX_XML))
+        eocd_pos = valid.rfind(b"PK\x05\x06")
+        cd_size, cd_offset = struct.unpack_from("<II", valid, eocd_pos + 12)
+        prefix = b"PK\x03\x04" + b"\x00" * 32
+        raw = bytearray(prefix + valid)
+        _shift_central_directory_offsets(raw, cd_offset + len(prefix), cd_size, len(prefix))
+        struct.pack_into("<I", raw, eocd_pos + len(prefix) + 16, cd_offset + len(prefix))
+    else:
+        valid = _zip_bytes([("word/unused.txt", b"pad"), *_docx_scaffold(_MINIMAL_DOCX_XML)])
+        eocd_pos = valid.rfind(b"PK\x05\x06")
+        cd_size, cd_offset = struct.unpack_from("<II", valid, eocd_pos + 12)
+        raw = bytearray(valid)
+        _shift_central_directory_offsets(raw, cd_offset, cd_size, 16, only_first=True)
+    payload = bytes(raw)
+
+    with pytest.raises(ParseError) as det_err:
+        detect(payload, "nonzero-first-offset.docx")
+    assert det_err.value.code is ErrorCode.CORRUPT
+
+    with pytest.raises(ParseError) as eng_err:
+        DocxEngine().parse(payload, EngineOptions(), _ctx(FormatCode.DOCX))
+    assert eng_err.value.code is ErrorCode.CORRUPT
+
+
+def test_b03_rejects_zip_when_central_directory_end_exceeds_eocd_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DOCENGINE_SOFFICE_COMMAND", "/nonexistent/soffice")
+    valid = _zip_bytes(_docx_scaffold(_MINIMAL_DOCX_XML))
+    eocd_pos = valid.rfind(b"PK\x05\x06")
+    cd_size, cd_offset = struct.unpack_from("<II", valid, eocd_pos + 12)
+    # zipfile이 concat=-16으로 보정해 첫 로컬 헤더는 0, 항목 수는 일치한 채 중앙 디렉터리 끝만 어긋나게 만든다.
+    raw = bytearray(valid)
+    _shift_central_directory_offsets(raw, cd_offset, cd_size, 16)
+    struct.pack_into("<I", raw, eocd_pos + 16, cd_offset + 16)
+    payload = bytes(raw)
+
+    with pytest.raises(ParseError) as det_err:
+        detect(payload, "cd-end-mismatch.docx")
+    assert det_err.value.code is ErrorCode.CORRUPT
+
+    with pytest.raises(ParseError) as eng_err:
+        DocxEngine().parse(payload, EngineOptions(), _ctx(FormatCode.DOCX))
+    assert eng_err.value.code is ErrorCode.CORRUPT
+
+
+def test_b03_rejects_zip_with_gap_between_central_directory_and_eocd_only() -> None:
+    # 빈 ZIP(cd_offset=0, cd_size=0, entries=0)에서 중앙 디렉터리 끝(0)과 EOCD(16) 사이에 16바이트를 끼운다.
+    payload = b"PK\x03\x04" + b"\x00" * 12 + b"PK\x05\x06" + struct.pack("<HHHHIIH", 0, 0, 0, 0, 0, 0, 0)
+
+    with pytest.raises(ParseError) as open_err:
+        open_zip_archive(payload)
+    assert open_err.value.code is ErrorCode.CORRUPT
+
+    with pytest.raises(ParseError) as det_err:
+        detect(payload, "cd-gap.docx")
+    assert det_err.value.code is ErrorCode.CORRUPT
+
+
+@pytest.mark.parametrize(
+    ("disk_delta", "total_delta"),
+    [(1, 1), (-1, -1), (1, 0), (0, -1)],
+    ids=["larger", "smaller", "disk-only-mismatch", "total-only-mismatch"],
+)
+def test_b03_rejects_zip_when_eocd_entry_count_mismatches_central_directory_only(
+    disk_delta: int,
+    total_delta: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DOCENGINE_SOFFICE_COMMAND", "/nonexistent/soffice")
+    valid = _zip_bytes(_docx_scaffold(_MINIMAL_DOCX_XML))
+    eocd_pos = valid.rfind(b"PK\x05\x06")
+    entries_disk, entries_total = struct.unpack_from("<HH", valid, eocd_pos + 8)
+    raw = bytearray(valid)
+    struct.pack_into("<HH", raw, eocd_pos + 8, entries_disk + disk_delta, entries_total + total_delta)
+    payload = bytes(raw)
+
+    with pytest.raises(ParseError) as det_err:
+        detect(payload, "bad-entries.docx")
+    assert det_err.value.code is ErrorCode.CORRUPT
+
+    with pytest.raises(ParseError) as eng_err:
+        DocxEngine().parse(payload, EngineOptions(), _ctx(FormatCode.DOCX))
+    assert eng_err.value.code is ErrorCode.CORRUPT
 
 
 # --- B-04: XML 깊이 상한 ---
