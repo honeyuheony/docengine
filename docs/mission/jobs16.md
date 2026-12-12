@@ -212,3 +212,25 @@
 - **기본 보관 시간(600초)·1GiB 총량 실운영 검증**: 자동 시험은 짧은 보관 시간(`0.35초`)과 작은 총량 상한(`512B`)으로 경계 동작을 확인했고, 10분 B-11 측정은 결과를 회수 직후 `DELETE`로 비웠다. 600초 보관·1GiB 상한을 실트래픽에 맞춰 튜닝하는 일은 운영 환경(컨테이너 메모리 예산, `deploy16`)과 함께 다시 확인해야 한다.
 - **인스턴스 간 작업 공유 미지원**: `/v1/jobs`는 디스크 미기록(REQ-SRV-020)과 무상태 서버 제약을 지키기 위해 인스턴스 프로세스 메모리에만 작업을 둔다. 여러 대의 서버를 부하 분산기 뒤에 둘 때 특정 인스턴스에 제출한 작업을 다른 인스턴스에서 조회하면 `404`가 나므로, 다중 인스턴스 배포 시에는 작업 경로에 스티키 세션(같은 `job_id`를 제출한 인스턴스로 보내는 라우팅) 또는 별도 배포 구성(`deploy16`) 안내가 필요하다.
 - **말뭉치 전체 재측정**: 공통 규칙에 따라 말뭉치 전체 품질·성능 재측정은 `together16`이 맡으며 이 노드에서는 수행하지 않았다.
+
+---
+
+## 7. 합친 뒤 고친 시험
+
+`develop`(`220bec7`)에 합친 뒤 `together16` 전체 시험·고부하 구간에서 `tests/acceptance/test_req_srv_034_jobs.py`의 `test_req_srv_034_interactive_convert_preempts_waiting_job_on_same_worker_pool`이 드물게 실패하는 결함(`d1`)과 같은 꼴의 시간·입력 크기 의존 시험 6건을 함께 고쳤다(커밋 `5ace434`·`155a0bc`, 서버 코드 `src/` 변경 없음).
+
+- **원인**: 선점 시험은 CSV 2만 줄 작업(`j0`, 이 기계 실측 약 `633ms`)이 작업자 2를 붙든 동안 다음 작업(`j1`)과 대화형 요청이 `WorkerPool` 대기열에 들어간다고 가정했다. 부하가 높을 때 `j1`이 `pool.run`에 닿기 전에 `j0`이 먼저 끝나 작업자를 돌려주면 `_waiters` 대기 조건이 20초 안에 채워지지 않았다. 완료 시각 차이(`< 0.2초`) 단언과 시작 시 한 번 도는 `ReadinessMonitor` 배경 표본 점검도 부하 아래 경합 요인이었다.
+- **수정한 방법**:
+  - **인프로세스 시험 6건**: 시험 파일 안에만 `_PoolController`를 두고 `app.state.pool.run`의 `on_acquired` 콜백을 감싸 작업자를 배정받은 순간 파일 이름을 기록한다. 지정한 파일 이름의 작업자는 시험이 `threading.Event`를 열거나 취소·시간 초과로 `kill`이 불릴 때까지 `optional_result` 진입을 보류하며, 20초 보류 상한을 넘기면 `controller.hold_timeouts()`에 기록하고 `ParseError(ErrorCode.ENGINE_CRASH, ...)`를 올려 서버의 `TIMEOUT` 시험과 섞이지 않게 분리하고 각 시험 끝에서 `hold_timeouts() == []`를 단언한다. `ReadinessMonitor.start`는 꺼 시작 표본 점검의 대기열 개입을 막았다. 선점 시험은 `blocker.txt`를 붙든 채 `j0.txt`만 놓아 작업자 1개만 비우고 배정 순서가 `["blocker.txt", "j0.txt", "urgent.txt", "slow_job.txt"]`인지 단언한다.
+  - **서브프로세스 `SIGTERM` 시험 1건**: 외부 실행 중 덮어쓰기(`PYTHONPATH`의 `sitecustomize.py`)를 가리지 않도록 서브프로세스를 `python -c` 시험 전용 부트스트랩으로 띄워 `WorkerPool.run`에서 `run.txt`를 해제 파일이 생기거나 `kill`·`stop_event`가 올 때까지 보류하고 보류 진입 시 표시 파일을 만든 뒤 `docengine.cli.main`을 실행한다. 시험은 표시 파일과 `running` 확인 → `j2` 제출·`queued` 확인 → `SIGTERM` → `/v1/ready` `503`(20초 상한)·`j3` `503`·`j2` `failed(BUSY)`(20초 상한) 확인 → 해제 파일 생성 → `proc.wait`와 로그(`j1` `200`, `j2` `503`) 확인 순으로 진행한다.
+- **함께 고친 같은 파일의 시간·입력 크기 의존 시험 6건**:
+  1. `test_req_srv_034_result_is_409_while_running_and_returns_error_when_failed` — CSV 2.5만 줄 대신 `slow.txt`를 보류해 실행 중 `409`를 결정적으로 확인했다.
+  2. `test_req_srv_034_store_byte_limit_and_queue_limit_reject_with_503_and_retry_after` — 대기 상한 구간에서 CSV 3.5만 줄 대신 `s1.txt`를 보류해 `503 BUSY`를 확인했다.
+  3. `test_req_srv_034_delete_cancels_queued_and_running_job_and_recycles_worker` — CSV 4.5만 줄 대신 `run.txt`를 보류하고 `DELETE`로 실제 작업자 종료·교체를 확인했다.
+  4. `test_req_srv_034_timeout_fails_job_with_timeout_and_recycles_worker` — CSV 6만 줄 대신 `slow.txt`를 보류해 `timeout_seconds=0.4` 초과와 작업자 교체를 확인했다.
+  5. `test_req_srv_034_interactive_convert_gets_worker_while_jobs_fill_max_active_jobs` — CSV 4.5만 줄과 `elapsed < 1.5` 단언을 없애고 `slow0.txt`의 `running` 상태와 배정 기록(`"slow0.txt" in controller.grant_order()`)을 기다린 뒤 대화형 `small.txt` 완료와 배정 순서(`["slow0.txt", "small.txt"]`)를 확인했다.
+  6. `test_req_srv_034_sigterm_fails_queued_jobs_and_drains_running_jobs` — CSV 3.5만 줄과 짧은 5초 대기 대신 `python -c` 부트스트랩 보류(표시·해제 파일)와 20초 대기로 `SIGTERM` drain을 확인했다.
+- **검증(원자료 `data/bench/jobs16/d1-r2/{standalone20,loaded30_7tests,loaded20,mutations,final_check}.txt`)**:
+  - 수정한 7건 부하 30회 반복: 파이썬 바쁜 반복 10개 아래 1분 부하 `8.14`(시작) → `15.32`(10회) → `15.79`(20회) → `19.13`(끝)에서 **`30/30` 통과(실패 `0`)**했다.
+  - 선점 시험 40회 반복: 단독 **`20/20`(실패 `0`)**, 이어진 부하(1분 부하 `19.13` → `19.86` → `18.78`) 아래 **`20/20`(실패 `0`)**으로 총 **`40/40`** 통과했다.
+  - 덮어쓰기 8종 검출: 우선순위 변이 3종(`swap_priority`·`job_as_interactive`·`job_first`)은 모두 배정 순서 단언(`At index 2 diff: 'slow_job.txt' != 'urgent.txt'`)으로 실패했고, `ignore_max_active_jobs`(`assert 'running' == 'queued'`), `drain_ignores_jobs`(`assert 503 == 200`), `leak_failed`(`assert 21 == 0`), `leak_cancelled`(`assert 22 == 0`), `skip_recycle_after_cancel`(`DELETE`·`timeout` 시험 모두 `replacements` 대기 실패)까지 8종 모두 검출됐다.
