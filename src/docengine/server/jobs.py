@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import threading
 import time
@@ -34,6 +35,7 @@ from docengine.server.outputs import (
 from docengine.server.pool import PRIORITY_JOB, PooledEngineRun, WorkerPool
 
 JOB_STATES: tuple[str, ...] = ("queued", "running", "succeeded", "failed", "cancelled", "expired", "deleted")
+JOB_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 #: 검증 안 됨: 작업 완료 뒤 클라이언트가 결과를 받아 갈 10분 여유(mission-10 jobs16 기본값).
 DEFAULT_JOB_RETENTION_SECONDS = 600.0
 #: 검증 안 됨: 서버 본체·작업자 풀 위 1GiB 메모리 보관 상한(mission-10 jobs16 기본값).
@@ -206,12 +208,18 @@ class JobStore:
         if not self._started:
             self.start()
 
+    def _clear_sensitive_inputs_locked(self, job: _JobRecord) -> None:
+        job.input_bytes = None
+        job.password = None
+        job.package_key = None
+        job.filename = ""
+
     def _release_job_bytes_locked(self, job: _JobRecord) -> int:
         freed = job.stored_bytes
         if freed > 0:
             self._store_bytes = max(0, self._store_bytes - freed)
             job.stored_bytes = 0
-        job.input_bytes = None
+        self._clear_sensitive_inputs_locked(job)
         job.result_bytes = None
         return freed
 
@@ -637,7 +645,14 @@ class JobStore:
                 for name, content in stream_pooled_package_files(head, all_pages, handle.images, finish_tail):
                     if job.stop_event.is_set():
                         raise ParseError(ErrorCode.BUSY, "작업이 중단됐다")
-                    buffer += tar_entry(name, seal(name, content) if seal else content)
+                    entry = tar_entry(name, seal(name, content) if seal else content)
+                    if len(buffer) + len(entry) + len(TAR_END) > self._store_max_bytes:
+                        buffer.clear()
+                        raise ParseError(
+                            ErrorCode.LIMIT_EXCEEDED,
+                            f"작업 결과 크기가 메모리 보관 총량 상한({self._store_max_bytes}바이트)을 넘었다",
+                        )
+                    buffer += entry
                 buffer += TAR_END
                 result_body = bytes(buffer)
                 result_media_type = "application/x-tar"
@@ -753,30 +768,63 @@ class JobStore:
                             worker_pid=worker_pid,
                         )
                 elif result_body is not None and result_media_type is not None:
+                    freed_bytes += self._purge_expired_locked(now_mono)
+                    result_size = len(result_body)
                     old_bytes = job.stored_bytes
-                    job.input_bytes = None
-                    job.result_bytes = result_body
-                    job.result_media_type = result_media_type
-                    job.stored_bytes = len(result_body)
-                    self._store_bytes = max(0, self._store_bytes - old_bytes) + len(result_body)
-                    job.status = "succeeded"
-                    job.finished_at = now_iso
-                    job.expires_at_mono = now_mono + self._retention_seconds
-                    job.expires_at = (now_dt + timedelta(seconds=self._retention_seconds)).isoformat()
-                    if not job.completion_emitted:
-                        job.completion_emitted = True
-                        completion_event = JobCompletionEvent(
-                            job_id=job.job_id,
-                            request_id=job.request_id,
-                            status="succeeded",
-                            http_status=200,
-                            error_code=None,
-                            format_name=job.format_name,
-                            bytes_in=job.bytes_in,
-                            duration_seconds=duration_s,
-                            executed=True,
-                            worker_pid=worker_pid,
-                        )
+                    projected_bytes = max(0, self._store_bytes - old_bytes) + result_size
+                    if result_size > self._store_max_bytes or projected_bytes > self._store_max_bytes:
+                        if result_size > self._store_max_bytes:
+                            overflow_code = ErrorCode.LIMIT_EXCEEDED
+                            overflow_msg = f"작업 결과 크기({result_size}바이트)가 메모리 보관 총량 상한({self._store_max_bytes}바이트)을 넘었다"
+                        else:
+                            overflow_code = ErrorCode.BUSY
+                            overflow_msg = "작업 메모리 보관 총량 상한을 넘어 결과를 저장할 수 없다"
+                        result_body = None
+                        job.status = "failed"
+                        job.finished_at = now_iso
+                        job.error_code = overflow_code.value
+                        job.error_message = overflow_msg
+                        job.error_status = ERROR_CODES[overflow_code].http_status
+                        freed_bytes += self._release_job_bytes_locked(job)
+                        self._record_terminal_locked(job.job_id)
+                        if not job.completion_emitted:
+                            job.completion_emitted = True
+                            completion_event = JobCompletionEvent(
+                                job_id=job.job_id,
+                                request_id=job.request_id,
+                                status="failed",
+                                http_status=job.error_status,
+                                error_code=job.error_code,
+                                format_name=job.format_name,
+                                bytes_in=job.bytes_in,
+                                duration_seconds=duration_s,
+                                executed=True,
+                                worker_pid=worker_pid,
+                            )
+                    else:
+                        self._clear_sensitive_inputs_locked(job)
+                        job.result_bytes = result_body
+                        job.result_media_type = result_media_type
+                        job.stored_bytes = result_size
+                        self._store_bytes = projected_bytes
+                        job.status = "succeeded"
+                        job.finished_at = now_iso
+                        job.expires_at_mono = now_mono + self._retention_seconds
+                        job.expires_at = (now_dt + timedelta(seconds=self._retention_seconds)).isoformat()
+                        if not job.completion_emitted:
+                            job.completion_emitted = True
+                            completion_event = JobCompletionEvent(
+                                job_id=job.job_id,
+                                request_id=job.request_id,
+                                status="succeeded",
+                                http_status=200,
+                                error_code=None,
+                                format_name=job.format_name,
+                                bytes_in=job.bytes_in,
+                                duration_seconds=duration_s,
+                                executed=True,
+                                worker_pid=worker_pid,
+                            )
                 else:
                     job.status = "failed"
                     job.finished_at = now_iso

@@ -130,8 +130,15 @@ class MetricsRegistry:
         with self._lock:
             self._errors[(endpoint, code)] += 1
 
+    def observe_legacy_duration(self, seconds: float) -> None:
+        """기존 호환 요약(docengine_duration_seconds)을 154e789 기준(/v1/convert try 진입 요청 전체)으로 기록한다."""
+        value = max(0.0, seconds)
+        with self._lock:
+            self._legacy_duration_sum += value
+            self._legacy_duration_count += 1
+
     def observe_conversion_duration(self, endpoint: str, fmt: str, seconds: float) -> None:
-        """입장 전 거절(503·413·401)을 뺀 실제 변환 성공·실패 시간만 히스토그램과 요약에 기록한다."""
+        """입장 전 거절(503·413·401)과 취소 작업을 뺀 실제 변환 성공·실패 시간만 히스토그램에 기록한다."""
         value = max(0.0, seconds)
         with self._lock:
             key = (endpoint, fmt)
@@ -140,9 +147,6 @@ class MetricsRegistry:
                 series = _HistogramSeries()
                 self._durations[key] = series
             series.observe(value)
-            if endpoint == "/v1/convert":
-                self._legacy_duration_sum += value
-                self._legacy_duration_count += 1
 
     def render_prometheus(
         self,
@@ -263,6 +267,26 @@ class StructuredLogger:
         self._format = log_format
         self._lock = threading.Lock()
 
+    def _escape_text_value(self, raw: str) -> str:
+        """text 로그에서 줄바꿈·제어문자·공백을 치환해 가짜 로그 줄 주입을 막는다."""
+        escaped: list[str] = []
+        for ch in raw:
+            if ch == "\\":
+                escaped.append("\\\\")
+            elif ch == "\n":
+                escaped.append("\\n")
+            elif ch == "\r":
+                escaped.append("\\r")
+            elif ch == "\t":
+                escaped.append("\\t")
+            elif ch == " ":
+                escaped.append("%20")
+            elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+                escaped.append(f"\\x{ord(ch):02x}")
+            else:
+                escaped.append(ch)
+        return "".join(escaped)
+
     def _format_text(self, payload: Mapping[str, Any]) -> str:
         parts: list[str] = []
         for key, value in payload.items():
@@ -271,7 +295,7 @@ class StructuredLogger:
             elif isinstance(value, bool):
                 rendered = "true" if value else "false"
             else:
-                rendered = str(value)
+                rendered = self._escape_text_value(str(value))
             parts.append(f"{key}={rendered}")
         return " ".join(parts)
 

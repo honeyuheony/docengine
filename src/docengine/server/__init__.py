@@ -62,6 +62,7 @@ from docengine.server.jobs import (
     DEFAULT_JOB_RETENTION_SECONDS,
     DEFAULT_JOB_STORE_MAX_BYTES,
     DEFAULT_MAX_QUEUED_JOBS,
+    JOB_ID_PATTERN,
     JobCompletionEvent,
     JobStore,
 )
@@ -1032,14 +1033,11 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         trim_timer = loop.call_later(delay, _fire)
 
     def on_job_finished(event: JobCompletionEvent) -> None:
-        if event.executed:
+        if event.executed and event.status in ("succeeded", "failed"):
             fmt = event.format_name or "unknown"
             metrics.observe_conversion_duration("/v1/jobs", fmt, event.duration_seconds)
-            if event.status == "succeeded":
-                metrics.record_legacy_conversion_success(fmt)
         if event.error_code is not None:
             metrics.record_error("/v1/jobs", event.error_code)
-            metrics.record_legacy_failure()
         structured_logger.emit_job_completion(event)
 
     jobs = JobStore(
@@ -1251,9 +1249,11 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 if work.worker_pid is not None:
                     log_ctx.worker_pid = work.worker_pid
             work.release()
+            elapsed = time.monotonic() - started
             metrics.record_http_request("/v1/convert", detected_format, recorded_status)
+            metrics.observe_legacy_duration(elapsed)
             if admitted_conversion:
-                metrics.observe_conversion_duration("/v1/convert", detected_format, time.monotonic() - started)
+                metrics.observe_conversion_duration("/v1/convert", detected_format, elapsed)
             schedule_heap_trim()
 
         def count_stream_failure(error: ParseError) -> None:
@@ -1547,12 +1547,17 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         finally:
             metrics.record_http_request("/v1/jobs", "unknown", status_code)
 
+    def _loggable_job_id(job_id: str, *, exists: bool) -> str | None:
+        if exists or JOB_ID_PATTERN.fullmatch(job_id) is not None:
+            return job_id
+        return None
+
     async def job_status_endpoint(request: Request) -> Response:
         job_id = str(request.path_params["job_id"])
         log_ctx = log_ctx_of(request)
-        if log_ctx is not None:
-            log_ctx.job_id = job_id
         snapshot = jobs.get_status(job_id)
+        if log_ctx is not None:
+            log_ctx.job_id = _loggable_job_id(job_id, exists=snapshot is not None)
         if snapshot is None:
             metrics.record_http_request("/v1/jobs/{job_id}", "none", 404)
             return JSONResponse(
@@ -1571,7 +1576,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         log_ctx = log_ctx_of(request)
         status, headers, payload, media_type, err_code, fmt = jobs.get_result(job_id)
         if log_ctx is not None:
-            log_ctx.job_id = job_id
+            log_ctx.job_id = _loggable_job_id(job_id, exists=status != 404)
             log_ctx.error_code = err_code
             log_ctx.format_name = fmt
         metrics.record_http_request("/v1/jobs/{job_id}/result", fmt or "none", status)
@@ -1580,9 +1585,9 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
     async def delete_job_endpoint(request: Request) -> Response:
         job_id = str(request.path_params["job_id"])
         log_ctx = log_ctx_of(request)
-        if log_ctx is not None:
-            log_ctx.job_id = job_id
         snapshot = jobs.delete_job(job_id)
+        if log_ctx is not None:
+            log_ctx.job_id = _loggable_job_id(job_id, exists=snapshot is not None)
         if snapshot is None:
             metrics.record_http_request("/v1/jobs/{job_id}", "none", 404)
             return JSONResponse(
