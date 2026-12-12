@@ -15,7 +15,6 @@ import json
 import math
 import os
 import signal
-import tarfile
 import threading
 import time
 import weakref
@@ -47,24 +46,49 @@ from docengine.model import (
     SCHEMA_VERSION,
     Canonical,
     FormatCode,
-    Image,
     Page,
     from_json,
-    iter_draw_items,
     page_from_json,
-    to_json,
 )
 from docengine.package import (
-    _image_name,
-    _json,
-    _known_metadata,
-    _page_sizes,
-    _relative_href,
     file_sealer,
     read_package,
     stream_files,
     stream_head,
     tail_files,
+)
+from docengine.server.outputs import (
+    KNOWN_OUTPUTS as KNOWN_OUTPUTS,
+)
+from docengine.server.outputs import (
+    UNDERSTANDING_OUTPUTS as UNDERSTANDING_OUTPUTS,
+)
+from docengine.server.outputs import (
+    BadField as _BadField,
+)
+from docengine.server.outputs import (
+    no_output as _no_output,
+)
+from docengine.server.outputs import (
+    output_of as _output_of,
+)
+from docengine.server.outputs import (
+    outputs_body as _outputs_body,
+)
+from docengine.server.outputs import (
+    package_tail_and_meta as _package_tail_and_meta,
+)
+from docengine.server.outputs import (
+    parse_outputs as _parse_outputs,
+)
+from docengine.server.outputs import (
+    parse_package_key as _package_key,
+)
+from docengine.server.outputs import (
+    stream_pooled_package_files as _stream_pooled_package_files,
+)
+from docengine.server.outputs import (
+    tar_chunks as _tar_chunks,
 )
 from docengine.server.pool import (
     DEFAULT_MAX_JOBS_PER_WORKER,
@@ -74,26 +98,20 @@ from docengine.server.pool import (
     WorkerPool,
 )
 from docengine.server.readiness import ReadinessMonitor
-from docengine.understand.chunks import chunk
-from docengine.understand.markdown import to_markdown
 from docengine.view.flow import flow_html, grid_html
 from docengine.view.html import page_html
 from docengine.view.svg import page_svg
 from docengine.view.text_layer import page_view_from_json
-from docengine.view.toc import table_of_contents
 
 # 기존 시험이 docengine.server.run을 monkeypatch해 대역 엔진을 주입하므로 모듈 이름을 유지한다.
 run = _DEFAULT_RUN
 
 T = TypeVar("T")
-UNDERSTANDING_OUTPUTS = frozenset({"markdown", "chunks"})
-KNOWN_OUTPUTS = frozenset({"package", "canonical"}) | UNDERSTANDING_OUTPUTS
 SIGNATURE_HEADER = "x-docengine-signature"
 #: 처리 시간 상한 뒤 error.json을 보낼 여유. 검증 안 됨: 멈춘 클라이언트가 자리를 쥐는 시간을 줄이려고 잡은 값.
 SEND_GRACE_SECONDS = 10.0
 #: 자리·공유 결과를 기다리다 멈춤 요청을 알아채는 주기. 검증 안 됨: 사람이 느끼지 못할 만큼 짧게 잡은 값.
 WAIT_POLL_SECONDS = 0.05
-_TAR_END = b"\0" * 1024
 Converted = tuple[Canonical, dict[str, tuple[bytes, str]]]
 _MEDIA_TYPES = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "bmp": "image/bmp", "svg": "image/svg+xml"}
 
@@ -413,23 +431,6 @@ def _unauthorized(error: PermissionError) -> JSONResponse:
     return JSONResponse({"error": "UNAUTHORIZED", "message": str(error)}, 401)
 
 
-class _BadField(Exception):
-    """폼 필드 값의 형식이 틀렸다. 400(BAD_REQUEST)으로 알린다."""
-
-
-def _package_key(form: Any) -> bytes | None:
-    text = str(form.get("key") or "")
-    if not text:
-        return None
-    try:
-        key = bytes.fromhex(text)
-    except ValueError:
-        key = b""
-    if len(key) != 32:
-        raise _BadField("key는 64자리 16진 문자열(AES-256 키)이어야 한다")
-    return key
-
-
 class _ClientGone(Exception):
     """클라이언트 연결이 끊겼다."""
 
@@ -705,90 +706,6 @@ class _RequestWork:
             self._active = False
             self._gate.leave()
         self.dismiss()
-
-
-def _tar_entry(name: str, content: bytes) -> bytes:
-    info = tarfile.TarInfo(name)
-    info.size, info.mtime, info.mode = len(content), 0, 0o644
-    padding = b"\0" * ((512 - len(content) % 512) % 512)
-    return info.tobuf(format=tarfile.USTAR_FORMAT) + content + padding
-
-
-def _no_output(canonical: Canonical) -> None:
-    return None
-
-
-def _output_of(task: Callable[..., Any], arguments: tuple[Any, ...], canonical: Canonical, images: Any) -> Any:
-    return task(canonical, *arguments)
-
-
-def _package_tail_and_meta(canonical: Canonical) -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
-    """패키지 끝 파일과 complete.json 조립용 메타를 작업자 안에서 함께 만든다."""
-    meta = {
-        "page_count": len(canonical.pages or ()),
-        "toc": table_of_contents(canonical),
-        "page_sizes": _page_sizes(canonical),
-        "metadata": _known_metadata(canonical),
-    }
-    return tail_files(canonical), meta
-
-
-def _stream_pooled_package_files(
-    head: bytes,
-    pages: Iterator[Page],
-    images: Mapping[str, tuple[bytes, str]],
-    finish_tail: Callable[[], tuple[list[tuple[str, bytes]], dict[str, Any]]],
-) -> Iterator[tuple[str, bytes]]:
-    """정본 객체를 서버 힙에 올리지 않고 docengine.package 규칙과 바이트까지 같은 패키지 흐름을 만든다."""
-    digests: dict[str, str] = {}
-
-    def recorded(name: str, content: bytes) -> tuple[str, bytes]:
-        digests[name] = hashlib.sha256(content).hexdigest()
-        return name, content
-
-    yield recorded("head.json", head)
-    stored: set[str] = set()
-    for page in pages:
-        yield recorded(f"pages/{page.page:04d}.svg", page_svg(page, images, _relative_href).encode("utf-8"))
-        for item in iter_draw_items(page.items):
-            if isinstance(item, Image) and item.ref in images and item.ref not in stored:
-                stored.add(item.ref)
-                data, media_type = images[item.ref]
-                yield recorded(_image_name(item.ref, media_type), data)
-    tail, complete_meta = finish_tail()
-    for name, content in tail:
-        yield recorded(name, content)
-    yield "complete.json", _json({**complete_meta, "files": digests})
-
-
-def _outputs_body(canonical: Canonical, outputs: set[str], filename: str) -> tuple[bytes, str]:
-    """(응답 본문, media type). 출력 하나는 그 형식 그대로, 여럿은 출력 이름을 키로 둔 JSON이다."""
-    if outputs == {"canonical"}:
-        return to_json(canonical).encode("utf-8"), "application/json"
-    if outputs == {"markdown"}:
-        return to_markdown(canonical).encode("utf-8"), "text/markdown; charset=utf-8"
-    found: dict[str, Any] = {}
-    if "canonical" in outputs:
-        found["canonical"] = json.loads(to_json(canonical))
-    if "markdown" in outputs:
-        found["markdown"] = to_markdown(canonical)
-    if "chunks" in outputs:
-        found["chunks"] = chunk(canonical, source_name=filename)
-    return bytes(JSONResponse(found["chunks"] if outputs == {"chunks"} else found).body), "application/json"
-
-
-def _tar_chunks(
-    files: Iterator[tuple[str, bytes]], seal: Callable[[str, bytes], bytes] | None, on_failure: Callable[[], None]
-) -> Iterator[bytes]:
-    """첫 쪽 뒤에는 상태 코드를 바꿀 수 없으므로 실패를 끝 항목 error.json으로 알린다(REQ-SRV-023)."""
-    try:
-        for name, content in files:
-            yield _tar_entry(name, seal(name, content) if seal else content)
-    except ParseError as error:
-        on_failure()
-        report = json.dumps({"error": error.code.value, "message": error.message}, ensure_ascii=False).encode("utf-8")
-        yield _tar_entry("error.json", seal("error.json", report) if seal else report)
-    yield _TAR_END
 
 
 class _PackageResponse(Response):
@@ -1172,14 +1089,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
 
         try:
             form = await read_form(request, await read_checked(request))
-            outputs = {item.strip() for item in str(form.get("outputs") or "package").split(",") if item.strip()}
-            unknown = outputs - KNOWN_OUTPUTS
-            if unknown:
-                raise ParseError(ErrorCode.UNSUPPORTED_FORMAT, f"모르는 출력 {sorted(unknown)}")
-            if "package" in outputs and outputs & UNDERSTANDING_OUTPUTS:
-                # 패키지는 쪽을 받는 대로 흘려보내므로 md·청크를 함께 담는 형식을 아직 정하지 않았다.
-                missing = sorted(outputs & UNDERSTANDING_OUTPUTS)
-                raise ParseError(ErrorCode.MISSING_COMPONENT, f"package와 {missing}을 한 응답에 담지 않는다")
+            outputs = _parse_outputs(str(form.get("outputs") or "package"))
             upload = form.get("file")
             if upload is None or isinstance(upload, str):
                 raise ParseError(ErrorCode.CORRUPT, "file 필드에 문서가 없다")
