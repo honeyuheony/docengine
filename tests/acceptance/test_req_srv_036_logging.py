@@ -12,12 +12,19 @@ import subprocess
 import sys
 import time
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
+from jsonschema import Draft202012Validator
 from starlette.testclient import TestClient
 
 from docengine.server import ENV_LOG_FORMAT, ServerConfig, create_app
+
+REPO = Path(__file__).resolve().parents[2]
+OPENAPI_PATH = REPO / "docs" / "spec" / "openapi.yaml"
+API_DOCS_PATH = REPO / "docs" / "api" / "README.md"
 
 REQUIRED_LOG_FIELDS = {
     "ts",
@@ -275,3 +282,112 @@ def _probe_health(base: str) -> bool:
             return bool(r.status == 200)
     except OSError:
         return False
+
+
+def _schema_validator(spec: dict[str, Any], name: str) -> Draft202012Validator:
+    return Draft202012Validator({"$ref": f"#/components/schemas/{name}", "components": spec["components"]})
+
+
+def test_req_srv_036_openapi_and_api_docs_match_jobs_metrics_and_log_contract(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """계약 시험: 실제 /v1/jobs 응답·/metrics 지표 이름·구조화 로그 필드가 openapi.yaml 및 docs/api/README.md와 일치한다."""
+    spec_text = OPENAPI_PATH.read_text(encoding="utf-8")
+    spec = yaml.safe_load(spec_text)
+    api_docs_text = API_DOCS_PATH.read_text(encoding="utf-8")
+
+    app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
+    # 1) 모든 경로와 HTTP 메서드가 openapi.yaml과 일치한다.
+    route_methods: dict[str, set[str]] = {}
+    for route in app.routes:
+        path = getattr(route, "path", None)
+        methods = getattr(route, "methods", None)
+        if path and methods:
+            route_methods.setdefault(path, set()).update(m.lower() for m in methods if m != "HEAD")
+    spec_methods = {
+        path: {k.lower() for k in ops if k.lower() in {"get", "post", "put", "delete", "patch"}}
+        for path, ops in spec["paths"].items()
+    }
+    assert route_methods == spec_methods
+
+    v_created = _schema_validator(spec, "JobCreated")
+    v_status = _schema_validator(spec, "JobStatus")
+    v_notice = _schema_validator(spec, "JobStateNotice")
+    v_error = _schema_validator(spec, "Error")
+
+    with TestClient(app) as client:
+        # 2) 실제 /v1/jobs 응답이 OpenAPI 스키마와 일치한다.
+        created_resp = client.post("/v1/jobs", files={"file": ("ok.txt", b"contract\n")}, data={"outputs": "markdown"})
+        assert created_resp.status_code == 202
+        created = created_resp.json()
+        assert list(v_created.iter_errors(created)) == []
+
+        _wait_until(lambda: client.get(created["status_url"]).json()["status"] == "succeeded")
+        st_ok = client.get(created["status_url"]).json()
+        assert list(v_status.iter_errors(st_ok)) == []
+
+        del_ok = client.delete(created["status_url"]).json()
+        assert list(v_status.iter_errors(del_ok)) == []
+        res_del = client.get(created["result_url"])
+        assert res_del.status_code == 410
+        assert list(v_notice.iter_errors(res_del.json())) == []
+
+        not_found = client.get("/v1/jobs/00000000000000000000000000000000")
+        assert not_found.status_code == 404
+        assert list(v_notice.iter_errors(not_found.json())) == []
+
+        failed_resp = client.post(
+            "/v1/jobs", files={"file": ("bad.pdf", b"%PDF-1.4\nbroken")}, data={"outputs": "markdown"}
+        )
+        failed_urls = failed_resp.json()
+        _wait_until(lambda: client.get(failed_urls["status_url"]).json()["status"] == "failed")
+        st_fail = client.get(failed_urls["status_url"]).json()
+        assert list(v_status.iter_errors(st_fail)) == []
+        res_fail = client.get(failed_urls["result_url"])
+        assert res_fail.status_code == 422
+        assert list(v_error.iter_errors(res_fail.json())) == []
+
+        # 3) 실제 /metrics가 내보내는 모든 지표 이름이 openapi.yaml과 docs/api/README.md에 문서화돼 있다.
+        metrics_text = client.get("/metrics").text
+        emitted_metrics = {line.split()[2] for line in metrics_text.splitlines() if line.startswith("# TYPE ")}
+        assert emitted_metrics >= {
+            "docengine_queue_length",
+            "docengine_active",
+            "docengine_waiting",
+            "docengine_requests_total",
+            "docengine_failures_total",
+            "docengine_duration_seconds",
+            "docengine_http_requests_total",
+            "docengine_errors_total",
+            "docengine_request_duration_seconds",
+            "docengine_jobs",
+            "docengine_job_store_bytes",
+            "docengine_worker_recycles_total",
+            "docengine_worker_start_failures_total",
+            "docengine_ready",
+            "docengine_server_rss_bytes",
+        }
+        for metric_name in emitted_metrics:
+            assert metric_name in spec_text, f"openapi.yaml에 지표 {metric_name}이 없다"
+            assert metric_name in api_docs_text, f"docs/api/README.md에 지표 {metric_name}이 없다"
+
+    # 4) 실제 구조화 로그의 모든 필드와 새 엔드포인트·환경 변수가 openapi.yaml과 docs/api/README.md에 문서화돼 있다.
+    records = _json_lines(capsys.readouterr().err)
+    assert records
+    actual_log_keys = set(records[0].keys())
+    assert actual_log_keys == REQUIRED_LOG_FIELDS
+    for field_name in actual_log_keys:
+        assert field_name in api_docs_text, f"docs/api/README.md에 로그 필드 {field_name}이 없다"
+        assert field_name in spec_text, f"openapi.yaml에 로그 필드 {field_name}이 없다"
+    for required_doc_token in (
+        "/v1/jobs",
+        "/v1/jobs/{job_id}",
+        "/v1/jobs/{job_id}/result",
+        "X-Request-Id",
+        "DOCENGINE_LOG_FORMAT",
+        "DOCENGINE_SERVER_JOB_RETENTION_SECONDS",
+        "DOCENGINE_SERVER_JOB_STORE_MAX_BYTES",
+        "DOCENGINE_SERVER_MAX_QUEUED_JOBS",
+        "DOCENGINE_SERVER_MAX_ACTIVE_JOBS",
+    ):
+        assert required_doc_token in api_docs_text, f"docs/api/README.md에 {required_doc_token}이 없다"

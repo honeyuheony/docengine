@@ -3,8 +3,13 @@ info:
   title: docengine 변환 서버
   version: "1.0"
   description: >-
-    원본·중간 결과를 저장하지 않는 변환 서버(REQ-SRV-020~030). 사용자 인증은 두지 않고, 설정하면 서비스와 공유한 키로
+    원본·중간 결과를 디스크에 저장하지 않는 변환 서버(REQ-SRV-020~036). 사용자 인증은 두지 않고, 설정하면 서비스와 공유한 키로
     본문을 서명한 요청(HMAC-SHA256, x-docengine-signature 머리글, 16진 문자열)만 받는다.
+    비동기 작업(/v1/jobs)은 서버 인스턴스 메모리에만 묶이며, 서버를 재시작하면 모든 작업이 사라지고 모르는 id는 404를 돌려준다.
+    모든 HTTP 응답에는 X-Request-Id 머리글(요청 값이 영문·숫자·-_ 1~128자면 그대로, 아니면 128비트 난수 생성)을 붙이며,
+    요청 끝과 작업 완료마다 표준 오류에 13개 필드(ts, request_id, method, path, status, error_code, format, bytes_in,
+    duration_ms, ttfb_ms, worker_pid, shared, job_id) 한 줄 로그(DOCENGINE_LOG_FORMAT=json|text)를 남긴다.
+    원본 내용·파일 이름·암호·HMAC 서명은 로그에 기록하지 않는다.
 paths:
   /v1/convert:
     post:
@@ -201,7 +206,15 @@ paths:
         "503": {description: 준비 안 됨·필수 형식 실패·종료 중, content: {application/json: {schema: {$ref: "#/components/schemas/Ready"}}}}
   /metrics:
     get:
-      summary: Prometheus 형식 지표(대기열 길이, 처리 시간, 실패 수, 형식별 건수)
+      summary: Prometheus 형식 운영 지표(REQ-SRV-027·035)
+      description: >-
+        기존 호환 지표(이름과 라벨 구성을 유지): docengine_queue_length(docengine_active + docengine_waiting 합),
+        docengine_requests_total{format}, docengine_failures_total, docengine_duration_seconds(_sum·_count, 입장 전 거절 제외).
+        신규 운영 지표: docengine_http_requests_total{endpoint,format,status}, docengine_errors_total{endpoint,code}(503 BUSY 포함),
+        docengine_request_duration_seconds 히스토그램(endpoint·format 라벨, 버킷 0.1~600초, 성공·실패 변환만 기록하고 503·413·401 입장 전 거절 제외),
+        docengine_active, docengine_waiting, docengine_jobs{state}, docengine_job_store_bytes,
+        docengine_worker_recycles_total{reason}, docengine_worker_start_failures_total, docengine_ready(0/1),
+        docengine_server_rss_bytes.
       responses:
         "200": {description: 지표, content: {text/plain: {schema: {type: string}}}}
 components:
