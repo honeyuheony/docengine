@@ -27,6 +27,7 @@ from starlette.testclient import TestClient
 from test_req_srv_020_server import hwp_bytes
 
 from docengine.bench.perf import _multipart
+from docengine.errors import ErrorCode, ParseError
 from docengine.package import decrypt_package, verify_package
 from docengine.server import ServerConfig, create_app
 
@@ -80,6 +81,7 @@ class _PoolController:
         self._orig_run = self._pool.run
         self._lock = threading.Lock()
         self._grants: list[str] = []
+        self._hold_timeouts: list[str] = []
         # 시작 배경 표본 점검이 작업자 풀 배정 순서·대기열 수에 끼어들지 않게 끈다.
         app.state.readiness.start = lambda: None
 
@@ -88,13 +90,22 @@ class _PoolController:
 
         def controlled_run(data: bytes, filename: str | None = None, *args: Any, **kwargs: Any) -> Any:
             stop_event: threading.Event | None = kwargs.get("stop_event")
-            handle = orig_run(data, filename, *args, **kwargs)
+            orig_on_acquired = kwargs.get("on_acquired")
             name = filename or ""
+
+            def tracked_on_acquired(pid: int | None) -> bool:
+                if orig_on_acquired is not None and not orig_on_acquired(pid):
+                    return False
+                with self._lock:
+                    self._grants.append(name)
+                return True
+
+            kwargs["on_acquired"] = tracked_on_acquired
+            handle = orig_run(data, filename, *args, **kwargs)
             with self._lock:
-                self._grants.append(name)
                 hold_event = self._holds.get(name)
             if hold_event is not None:
-                self._wrap_handle(handle, hold_event, stop_event)
+                self._wrap_handle(name, handle, hold_event, stop_event)
             return handle
 
         self._pool.run = controlled_run
@@ -103,12 +114,17 @@ class _PoolController:
         with self._lock:
             return list(self._grants)
 
+    def hold_timeouts(self) -> list[str]:
+        with self._lock:
+            return list(self._hold_timeouts)
+
     def release_all(self) -> None:
         for event in self._holds.values():
             event.set()
 
-    @staticmethod
-    def _wrap_handle(handle: Any, hold_event: threading.Event, stop_event: threading.Event | None) -> None:
+    def _wrap_handle(
+        self, name: str, handle: Any, hold_event: threading.Event, stop_event: threading.Event | None
+    ) -> None:
         unblock = threading.Event()
         orig_kill = handle.kill
         orig_optional_result = handle.optional_result
@@ -120,7 +136,10 @@ class _PoolController:
         def held_optional_result() -> Any:
             deadline = time.monotonic() + 20.0
             while not (hold_event.is_set() or unblock.is_set() or (stop_event is not None and stop_event.is_set())):
-                assert time.monotonic() < deadline, "시험 작업자 보류 해제가 시간 안에 오지 않았다"
+                if time.monotonic() >= deadline:
+                    with self._lock:
+                        self._hold_timeouts.append(name)
+                    raise ParseError(ErrorCode.ENGINE_CRASH, "시험 작업자 보류 해제가 시간 안에 오지 않았다")
                 unblock.wait(timeout=0.01)
             return orig_optional_result()
 
@@ -249,6 +268,7 @@ def test_req_srv_034_result_is_409_while_running_and_returns_error_when_failed()
             release_slow.set()
             wait_until(lambda: client.get(urls["status_url"]).json()["status"] == "succeeded")
             assert client.get(urls["result_url"]).status_code == 200
+            assert controller.hold_timeouts() == []
         finally:
             controller.release_all()
 
@@ -361,6 +381,7 @@ def test_req_srv_034_store_byte_limit_and_queue_limit_reject_with_503_and_retry_
             client.delete(j2.json()["status_url"])
             client.delete(j1.json()["status_url"])
             wait_until(lambda: q_app.state.jobs.store_bytes == 0)
+            assert q_controller.hold_timeouts() == []
         finally:
             q_controller.release_all()
 
@@ -450,6 +471,7 @@ def test_req_srv_034_delete_cancels_queued_and_running_job_and_recycles_worker()
             assert j3.status_code == 202
             wait_until(lambda: client.get(j3.json()["status_url"]).json()["status"] == "succeeded")
             assert "ok after cancel" in client.get(j3.json()["result_url"]).text
+            assert controller.hold_timeouts() == []
         finally:
             controller.release_all()
 
@@ -488,6 +510,7 @@ def test_req_srv_034_timeout_fails_job_with_timeout_and_recycles_worker() -> Non
             ok = client.post("/v1/jobs", files={"file": ("fast.txt", b"recovered\n")}, data={"outputs": "markdown"})
             assert ok.status_code == 202
             wait_until(lambda: client.get(ok.json()["status_url"]).json()["status"] == "succeeded")
+            assert controller.hold_timeouts() == []
         finally:
             controller.release_all()
 
@@ -510,7 +533,12 @@ def test_req_srv_034_interactive_convert_gets_worker_while_jobs_fill_max_active_
                 ).json()
                 for i in range(3)
             ]
-            wait_until(lambda: client.get(submitted[0]["status_url"]).json()["status"] == "running")
+            wait_until(
+                lambda: (
+                    client.get(submitted[0]["status_url"]).json()["status"] == "running"
+                    and "slow0.txt" in controller.grant_order()
+                )
+            )
             assert client.get(submitted[1]["status_url"]).json()["status"] == "queued"
             assert client.get(submitted[2]["status_url"]).json()["status"] == "queued"
 
@@ -524,6 +552,7 @@ def test_req_srv_034_interactive_convert_gets_worker_while_jobs_fill_max_active_
             assert client.get(submitted[1]["status_url"]).json()["status"] == "queued"
             assert client.get(submitted[2]["status_url"]).json()["status"] == "queued"
             assert controller.grant_order() == ["slow0.txt", "small.txt"]
+            assert controller.hold_timeouts() == []
 
             for item in submitted:
                 client.delete(item["status_url"])
@@ -594,6 +623,7 @@ def test_req_srv_034_interactive_convert_preempts_waiting_job_on_same_worker_poo
             assert results["blocker"] == 200
             assert results["interactive"] == 200
             assert controller.grant_order() == ["blocker.txt", "j0.txt", "urgent.txt", "slow_job.txt"]
+            assert controller.hold_timeouts() == []
         finally:
             controller.release_all()
             if t_interactive is not None:
@@ -645,16 +675,71 @@ def test_req_srv_034_queued_job_does_not_starve_under_continuous_interactive_tra
                 thread.join(timeout=10.0)
 
 
-def test_req_srv_034_sigterm_fails_queued_jobs_and_drains_running_jobs() -> None:
+_SIGTERM_HOLD_BOOTSTRAP = """\
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+from docengine.cli import main
+from docengine.errors import ErrorCode, ParseError
+from docengine.server.pool import WorkerPool
+
+hold_name = os.environ["DOCENGINE_TEST_HOLD_FILENAME"]
+ready_file = Path(os.environ["DOCENGINE_TEST_HOLD_READY"])
+release_file = Path(os.environ["DOCENGINE_TEST_HOLD_RELEASE"])
+orig_run = WorkerPool.run
+
+def controlled_run(self, data, filename=None, *args, **kwargs):
+    stop_event = kwargs.get("stop_event")
+    handle = orig_run(self, data, filename, *args, **kwargs)
+    if filename == hold_name:
+        unblock = threading.Event()
+        orig_kill = handle.kill
+        orig_optional_result = handle.optional_result
+
+        def tracked_kill():
+            unblock.set()
+            orig_kill()
+
+        def held_optional_result():
+            ready_file.write_text("ready", encoding="utf-8")
+            deadline = time.monotonic() + 25.0
+            while not (
+                release_file.exists()
+                or unblock.is_set()
+                or (stop_event is not None and stop_event.is_set())
+            ):
+                if time.monotonic() >= deadline:
+                    raise ParseError(ErrorCode.ENGINE_CRASH, "시험 작업자 보류 해제가 시간 안에 오지 않았다")
+                unblock.wait(timeout=0.01)
+            return orig_optional_result()
+
+        handle.kill = tracked_kill
+        handle.optional_result = held_optional_result
+    return handle
+
+WorkerPool.run = controlled_run
+sys.exit(main(sys.argv[1:]))
+"""
+
+
+def test_req_srv_034_sigterm_fails_queued_jobs_and_drains_running_jobs(tmp_path: Path) -> None:
     if not hasattr(signal, "SIGTERM"):
         return
     port = _free_port()
     base = f"http://127.0.0.1:{port}"
+    ready_file = tmp_path / "hold.ready"
+    release_file = tmp_path / "hold.release"
+    env = os.environ.copy()
+    env["DOCENGINE_TEST_HOLD_FILENAME"] = "run.txt"
+    env["DOCENGINE_TEST_HOLD_READY"] = str(ready_file)
+    env["DOCENGINE_TEST_HOLD_RELEASE"] = str(release_file)
     proc = subprocess.Popen(
         [
             sys.executable,
-            "-m",
-            "docengine.cli",
+            "-c",
+            _SIGTERM_HOLD_BOOTSTRAP,
             "serve",
             "--host",
             "127.0.0.1",
@@ -667,26 +752,27 @@ def test_req_srv_034_sigterm_fails_queued_jobs_and_drains_running_jobs() -> None
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env=os.environ.copy(),
+        env=env,
     )
     observed_children: set[int] = set()
     try:
         wait_until(lambda: _safe_ready_status(base) == 200, timeout=30.0)
         observed_children |= _descendant_pids(proc.pid)
 
-        slow_csv = _csv_bytes(35000)
-        body1, ct1 = _multipart({"outputs": "markdown"}, {"file": ("run.csv", slow_csv)})
+        body1, ct1 = _multipart({"outputs": "markdown"}, {"file": ("run.txt", b"running job\n")})
         st1, _, j1 = _http_json("POST", f"{base}/v1/jobs", body=body1, headers={"Content-Type": ct1})
         assert st1 == 202
-        wait_until(lambda: _http_json("GET", f"{base}{j1['status_url']}")[2]["status"] == "running")
+        wait_until(
+            lambda: ready_file.exists() and _http_json("GET", f"{base}{j1['status_url']}")[2]["status"] == "running"
+        )
 
-        body2, ct2 = _multipart({"outputs": "markdown"}, {"file": ("wait.csv", slow_csv)})
+        body2, ct2 = _multipart({"outputs": "markdown"}, {"file": ("wait.txt", b"waiting job\n")})
         st2, _, j2 = _http_json("POST", f"{base}/v1/jobs", body=body2, headers={"Content-Type": ct2})
         assert st2 == 202
         assert _http_json("GET", f"{base}{j2['status_url']}")[2]["status"] == "queued"
 
         proc.send_signal(signal.SIGTERM)
-        wait_until(lambda: _safe_ready_status(base) == 503, timeout=5.0)
+        wait_until(lambda: _safe_ready_status(base) == 503, timeout=20.0)
 
         # SIGTERM 뒤 새 작업 제출은 503 BUSY + Retry-After로 거절한다.
         body3, ct3 = _multipart({"outputs": "markdown"}, {"file": ("new.txt", b"hi\n")})
@@ -696,12 +782,13 @@ def test_req_srv_034_sigterm_fails_queued_jobs_and_drains_running_jobs() -> None
         assert "retry-after" in {k.lower() for k in hdr3}
 
         # 대기 중이던 작업은 failed(BUSY, 종료 메시지)로 바뀐다.
-        wait_until(lambda: _http_json("GET", f"{base}{j2['status_url']}")[2]["status"] == "failed", timeout=5.0)
+        wait_until(lambda: _http_json("GET", f"{base}{j2['status_url']}")[2]["status"] == "failed", timeout=20.0)
         j2_body = _http_json("GET", f"{base}{j2['status_url']}")[2]
         assert j2_body["error"]["error"] == "BUSY"
         assert "종료" in j2_body["error"]["message"]
 
-        # 실행 중이던 작업이 끝난 뒤 서버가 정상 종료하고 자손 0을 남긴다.
+        # 보류 중이던 실행 작업 j1을 놓아 SIGTERM drain 안에서 정상 완료하고 자손 0으로 종료하게 한다.
+        release_file.write_text("release", encoding="utf-8")
         proc.wait(timeout=25.0)
         assert _descendant_pids(proc.pid) == set()
 
@@ -722,6 +809,8 @@ def test_req_srv_034_sigterm_fails_queued_jobs_and_drains_running_jobs() -> None
         assert job_events[j2["job_id"]]["status"] == 503
         assert job_events[j2["job_id"]]["error_code"] == "BUSY"
     finally:
+        if not release_file.exists():
+            release_file.write_text("cleanup", encoding="utf-8")
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5.0)
