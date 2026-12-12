@@ -22,7 +22,7 @@ def test_req_qa_001_requirements_list_has_every_id_with_acceptance_and_milestone
     entries = yaml.safe_load(REQUIREMENTS.read_text(encoding="utf-8"))["requirements"]
 
     ids = [e["id"] for e in entries]
-    assert len(ids) == len(set(ids)) == 242
+    assert len(ids) == len(set(ids)) == 245
     assert all(e["acceptance"] and e["milestone"] in {"m0", "m1", "m2", "m3", "m4"} for e in entries)
 
 
