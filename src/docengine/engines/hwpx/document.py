@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import dataclasses
-import io
 import re
 import zipfile
 from collections.abc import Iterable, Iterator
@@ -16,7 +15,7 @@ from xml.etree import ElementTree
 from docengine.engines.hwp import plain_paragraph_text
 from docengine.engines.hwp.headings import ParagraphLook, look_headings
 from docengine.engines.hwp.markers import is_layout_table
-from docengine.engines.limits import DEFAULT_LIMITS, LimitGuard
+from docengine.engines.limits import DEFAULT_LIMITS, LimitGuard, open_zip_archive
 from docengine.engines.ooxml import parse_part
 from docengine.errors import ErrorCode, ParseError
 from docengine.model import Border, Borders, CellInfo, FormatCode, HeadingSource, Kind, TableInfo, address
@@ -131,15 +130,11 @@ def _parsed_part(archive: zipfile.ZipFile, name: str, guard: LimitGuard) -> Elem
     return collector.root()
 
 
-def _section_roots(data: bytes, guard: LimitGuard) -> list[tuple[int, ElementTree.Element]]:
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            numbered = sorted(
-                (int(match.group(1)), name) for name in archive.namelist() if (match := _SECTION_FILE.fullmatch(name))
-            )
-            return [(number, _parsed_part(archive, name, guard)) for number, name in numbered]
-    except zipfile.BadZipFile as error:
-        raise ParseError(ErrorCode.CORRUPT, f"hwpx 구역 XML을 읽지 못했다: {error}") from error
+def _section_roots(archive: zipfile.ZipFile, guard: LimitGuard) -> list[tuple[int, ElementTree.Element]]:
+    numbered = sorted(
+        (int(match.group(1)), name) for name in archive.namelist() if (match := _SECTION_FILE.fullmatch(name))
+    )
+    return [(number, _parsed_part(archive, name, guard)) for number, name in numbered]
 
 
 @dataclass(frozen=True)
@@ -276,12 +271,8 @@ def _all_text(node: HwpxNode) -> Iterator[str]:
         yield from _all_text(child)
 
 
-def _header_styles(data: bytes, guard: LimitGuard) -> _HeaderStyles:
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            header = _parsed_part(archive, "Contents/header.xml", guard)
-    except zipfile.BadZipFile as error:
-        raise ParseError(ErrorCode.CORRUPT, f"hwpx header.xml을 읽지 못했다: {error}") from error
+def _header_styles(archive: zipfile.ZipFile, guard: LimitGuard) -> _HeaderStyles:
+    header = _parsed_part(archive, "Contents/header.xml", guard)
     levels: dict[str, int] = {}
     char_shapes: dict[str, tuple[float, bool]] = {}
     style_names: dict[str, str] = {}
@@ -302,18 +293,38 @@ def _header_styles(data: bytes, guard: LimitGuard) -> _HeaderStyles:
     return _HeaderStyles(levels, char_shapes, style_names)
 
 
+def _check_xml_declared_size(archive: zipfile.ZipFile, guard: LimitGuard) -> None:
+    """엔진이 읽는 XML 부품(Contents/header.xml·Contents/section*.xml)의 선언 크기 합을 풀기 전에 검사한다."""
+    declared = sum(
+        info.file_size
+        for info in archive.infolist()
+        if info.filename == "Contents/header.xml" or _SECTION_FILE.fullmatch(info.filename)
+    )
+    if declared > guard.limits.max_expanded_bytes:
+        raise ParseError(
+            ErrorCode.LIMIT_EXCEEDED,
+            f"hwpx XML 부품 선언 크기 합({declared}바이트)이 상한 {guard.limits.max_expanded_bytes}바이트를 넘었다",
+        )
+
+
 def read_tree(data: bytes, guard: LimitGuard | None = None) -> HwpxTree:
     """guard가 없으면 hwpx 기본 상한으로 센다. 부품을 상한 없이 통째로 풀지 않기 위해서다."""
     guard = guard or LimitGuard(DEFAULT_LIMITS[FormatCode.HWPX])
-    builder = _TreeBuilder(_header_styles(data, guard))
-    body = [
-        HwpxNode(
-            address.hwp_section(number),
-            Kind.SECTION,
-            children=builder.paragraphs(_children(root, "p"), number, None, Kind.PARAGRAPH),
-        )
-        for number, root in _section_roots(data, guard)
-    ]
+    try:
+        archive = open_zip_archive(data, guard.limits)
+    except zipfile.BadZipFile as error:
+        raise ParseError(ErrorCode.CORRUPT, f"hwpx ZIP을 읽지 못했다: {error}") from error
+    with archive:
+        _check_xml_declared_size(archive, guard)
+        builder = _TreeBuilder(_header_styles(archive, guard))
+        body = [
+            HwpxNode(
+                address.hwp_section(number),
+                Kind.SECTION,
+                children=builder.paragraphs(_children(root, "p"), number, None, Kind.PARAGRAPH),
+            )
+            for number, root in _section_roots(archive, guard)
+        ]
     _promote_by_look(body)
     tree = HwpxTree(body, builder.furniture, builder.notes)
     guard.add_records(ELEMENT_RECORD_WEIGHT * sum(1 for _ in _all_nodes([*tree.body, *tree.furniture, *tree.notes])))

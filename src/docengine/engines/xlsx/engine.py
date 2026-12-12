@@ -1,12 +1,11 @@
 """xlsx를 시트마다 격자 모델과 표 하나인 문서 모델로 옮긴다(REQ-ENG-044·REQ-MOD-044). 수식은 저장된 값만 읽는다."""
 
 import hashlib
-import io
 import zipfile
 
 from docengine.engines.base import Engine, EngineContext, EngineOptions
 from docengine.engines.grid_model import check_sheet_grid, check_sheet_name, grid_sheet, sheet_element
-from docengine.engines.limits import LimitGuard
+from docengine.engines.limits import LimitGuard, open_zip_archive
 from docengine.engines.ooxml import corrupt
 from docengine.engines.render import with_rendered_pages
 from docengine.engines.xlsx.korean_print import korean_print_copy
@@ -61,7 +60,7 @@ class XlsxEngine(Engine):
 
 def _read_sheets(data: bytes, guard: LimitGuard) -> tuple[tuple[Sheet, ...], tuple[Element, ...], bool]:
     try:
-        archive = zipfile.ZipFile(io.BytesIO(data))
+        archive = open_zip_archive(data, guard.limits)
     except zipfile.BadZipFile as error:
         raise corrupt(f"ZIP을 열 수 없다: {error}") from error
     with archive:

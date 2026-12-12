@@ -48,10 +48,10 @@ def test_overlapping_zip_bomb_is_under_1mib_and_declares_multi_gib() -> None:
         infos = zf.infolist()
         total_uncompressed = sum(info.file_size for info in infos)
         doc_entries = [info for info in infos if info.filename == "word/document.xml"]
+        content_types = zf.read("[Content_Types].xml")
     assert len(doc_entries) == 20
     assert total_uncompressed >= 2 * (1024**3)
-    detected = detect(payload, "bomb.docx")
-    assert detected.format is FormatCode.DOCX
+    assert b"wordprocessingml.document.main+xml" in content_types
 
 
 def test_many_members_zip_has_declared_count_and_opens() -> None:

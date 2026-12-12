@@ -3,12 +3,12 @@
 import zipfile
 from collections.abc import Iterator
 
-from docengine.engines.limits import LimitGuard
+from docengine.engines.limits import DEFAULT_MAX_XML_DEPTH, LimitGuard
 from docengine.engines.ooxml import corrupt, local_name, parse_part
 from docengine.errors import ErrorCode, ParseError
 
-#: 읽는 쪽이 재귀로 내려가므로 재귀 한도에 닿기 전에 막는다. 정상 문서의 XML 깊이는 수십 단계이다(표본 측정은 docs/night7/m3.md).
-MAX_XML_DEPTH = 256
+#: limits.DEFAULT_MAX_XML_DEPTH와 같은 값. 측정 근거는 limits.py에 적는다.
+MAX_XML_DEPTH = DEFAULT_MAX_XML_DEPTH
 
 
 class Node:
@@ -53,8 +53,9 @@ class _TreeHandler:
 
     def start(self, name: str, attributes: dict[str, str]) -> None:
         self._flush()
-        if len(self._stack) >= MAX_XML_DEPTH:
-            raise ParseError(ErrorCode.LIMIT_EXCEEDED, f"XML 중첩이 상한 {MAX_XML_DEPTH}단계를 넘었다")
+        max_depth = self._guard.limits.max_xml_depth
+        if len(self._stack) >= max_depth:
+            raise ParseError(ErrorCode.LIMIT_EXCEEDED, f"XML 중첩이 상한 {max_depth}단계를 넘었다")
         self._guard.add_records()
         node = Node(name, self._short_attributes(attributes))
         if self._stack:

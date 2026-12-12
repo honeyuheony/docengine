@@ -9,7 +9,10 @@ import zipfile
 from dataclasses import dataclass, field
 from xml.parsers import expat
 
+from docengine.engines.limits import DEFAULT_LIMITS, LimitGuard, open_zip_archive
 from docengine.engines.ooxml import ZIP_READ_ERRORS
+from docengine.errors import ErrorCode, ParseError
+from docengine.model import FormatCode
 
 _WORD_NAMESPACES = frozenset(
     {"http://schemas.openxmlformats.org/wordprocessingml/2006/main", "http://purl.oclc.org/ooxml/wordprocessingml/main"}
@@ -49,20 +52,21 @@ class _TableStyles:
         return False
 
 
-def match_word_table_layout(data: bytes) -> bytes:
+def match_word_table_layout(data: bytes, guard: LimitGuard | None = None) -> bytes:
     """Word와 배치가 다른 표 설정이 없으면 data를 그대로 돌려준다."""
+    active_guard = guard or LimitGuard(DEFAULT_LIMITS[FormatCode.DOCX])
     try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        with open_zip_archive(data, active_guard.limits) as archive:
             changed: dict[str, bytes] = {}
             styles: _TableStyles | None = None
             for info in archive.infolist():
                 if not info.filename.endswith(".xml") or info.is_dir():
                     continue
-                raw = archive.read(info)
+                raw = active_guard.read_zip_member(archive, info)
                 if not _has_markers(raw):
                     continue
-                styles = styles or _table_styles(archive)
-                rewritten_part = _rewrite_part(raw, styles)
+                styles = styles or _table_styles(archive, active_guard)
+                rewritten_part = _rewrite_part(raw, styles, active_guard.limits.max_xml_depth)
                 if rewritten_part != raw:
                     changed[info.filename] = rewritten_part
             if not changed:
@@ -70,7 +74,12 @@ def match_word_table_layout(data: bytes) -> bytes:
             output = io.BytesIO()
             with zipfile.ZipFile(output, "w") as rewritten:
                 for info in archive.infolist():
-                    rewritten.writestr(info, changed[info.filename] if info.filename in changed else archive.read(info))
+                    content = (
+                        changed[info.filename]
+                        if info.filename in changed
+                        else active_guard.read_zip_member(archive, info)
+                    )
+                    rewritten.writestr(info, content)
     except (*ZIP_READ_ERRORS, expat.ExpatError, _Unrewritable):
         # 고치지 못하는 패키지는 원본 그대로 넘긴다. 문서 모델은 이미 원본으로 읽었고, LibreOffice가 받던 입력과 같다.
         return data
@@ -101,17 +110,20 @@ def _word_name(qualified: str) -> str | None:
     return local if namespace in _WORD_NAMESPACES else None
 
 
-def _table_styles(archive: zipfile.ZipFile) -> _TableStyles:
+def _table_styles(archive: zipfile.ZipFile, guard: LimitGuard) -> _TableStyles:
     styles = _TableStyles()
     names = [name for name in archive.namelist() if name.endswith("/styles.xml")]
     if not names:
         return styles
     parser = _parser()
+    max_depth = guard.limits.max_xml_depth
     path: list[str | None] = []
     # 열린 w:style마다 표 스타일이면 그 id를, 아니면 None을 쌓는다.
     open_styles: list[str | None] = []
 
     def start(qualified: str, attributes: dict[str, str]) -> None:
+        if len(path) >= max_depth:
+            raise ParseError(ErrorCode.LIMIT_EXCEEDED, f"XML 중첩이 상한 {max_depth}단계를 넘었다")
         local = _word_name(qualified)
         values = {key.rpartition("}")[2]: value for key, value in attributes.items()}
         table_style = open_styles[-1] if open_styles else None
@@ -132,11 +144,11 @@ def _table_styles(archive: zipfile.ZipFile) -> _TableStyles:
 
     parser.StartElementHandler = start
     parser.EndElementHandler = end
-    parser.Parse(archive.read(names[0]), True)
+    parser.Parse(guard.read_zip_member(archive, names[0]), True)
     return styles
 
 
-def _rewrite_part(raw: bytes, styles: _TableStyles) -> bytes:
+def _rewrite_part(raw: bytes, styles: _TableStyles, max_depth: int) -> bytes:
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")) or re.match(
         rb"<\?xml[^>]*encoding=[\"'](?!utf-8)", raw, re.IGNORECASE
     ):
@@ -154,6 +166,8 @@ def _rewrite_part(raw: bytes, styles: _TableStyles) -> bytes:
         return match.end()
 
     def start(qualified: str, attributes: dict[str, str]) -> None:
+        if len(path) >= max_depth:
+            raise ParseError(ErrorCode.LIMIT_EXCEEDED, f"XML 중첩이 상한 {max_depth}단계를 넘었다")
         local = _word_name(qualified)
         parent = path[-1] if path else None
         grandparent = path[-2] if len(path) > 1 else None

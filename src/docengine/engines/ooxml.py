@@ -68,12 +68,27 @@ def parse_part(
         # 내부 개체 폭탄과 외부 개체 읽기를 함께 막으려고 DTD가 있는 부품은 받지 않는다.
         raise corrupt("부품에 DTD가 있다", format_name)
 
+    depth = 0
+    max_depth = guard.limits.max_xml_depth
+
+    def on_start(name_: str, attrs: dict[str, str]) -> None:
+        nonlocal depth
+        depth += 1
+        if depth > max_depth:
+            raise ParseError(ErrorCode.LIMIT_EXCEEDED, f"XML 중첩이 상한 {max_depth}단계를 넘었다")
+        handler.start(local_name(name_), attrs)
+
+    def on_end(name_: str) -> None:
+        nonlocal depth
+        depth -= 1
+        handler.end(local_name(name_))
+
     parser = expat.ParserCreate(namespace_separator="}")
     parser.buffer_text = True
     parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
     parser.StartDoctypeDeclHandler = refuse_doctype
-    parser.StartElementHandler = lambda name_, attrs: handler.start(local_name(name_), attrs)
-    parser.EndElementHandler = lambda name_: handler.end(local_name(name_))
+    parser.StartElementHandler = on_start
+    parser.EndElementHandler = on_end
     parser.CharacterDataHandler = handler.text
     try:
         for chunk in _member_chunks(archive, name, guard):

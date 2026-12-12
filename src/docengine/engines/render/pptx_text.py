@@ -10,7 +10,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, fields, replace
 from xml.parsers import expat
 
-from docengine.engines.limits import DEFAULT_LIMITS, LimitGuard
+from docengine.engines.limits import DEFAULT_LIMITS, LimitGuard, open_zip_archive
 from docengine.engines.ooxml import (
     ROOT_RELATIONSHIPS,
     ZIP_READ_ERRORS,
@@ -19,7 +19,7 @@ from docengine.engines.ooxml import (
     resolve_target,
 )
 from docengine.engines.xml_tree import Node, as_int, read_tree
-from docengine.errors import ParseError
+from docengine.errors import ErrorCode, ParseError
 from docengine.model import FormatCode
 
 _POINT_EMU = 12700
@@ -107,18 +107,33 @@ class _Master:
     placeholders: list[_Placeholder]
 
 
-def match_powerpoint_text_position(data: bytes) -> bytes:
+def match_powerpoint_text_position(data: bytes, guard: LimitGuard | None = None) -> bytes:
     """고칠 글 상자가 없으면 data를 그대로 돌려준다."""
+    active_guard = guard or LimitGuard(DEFAULT_LIMITS[FormatCode.PPTX])
     try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            changed = _Package(archive).rewritten_parts()
+        archive = open_zip_archive(data, active_guard.limits)
+    except ZIP_READ_ERRORS:
+        # ZIP을 열지 못하는 패키지는 원본 그대로 넘긴다. 문서 모델은 이미 원본으로 읽었고, LibreOffice가 받던 입력과 같다.
+        return data
+    try:
+        with archive:
+            changed = _Package(archive, active_guard).rewritten_parts()
             if not changed:
                 return data
             output = io.BytesIO()
             with zipfile.ZipFile(output, "w") as rewritten:
                 for info in archive.infolist():
-                    rewritten.writestr(info, changed.get(info.filename) or archive.read(info))
-    except (*ZIP_READ_ERRORS, expat.ExpatError, ParseError, _Unrewritable):
+                    content = (
+                        changed[info.filename]
+                        if info.filename in changed
+                        else active_guard.read_zip_member(archive, info)
+                    )
+                    rewritten.writestr(info, content)
+    except ParseError as error:
+        if error.code is ErrorCode.LIMIT_EXCEEDED:
+            raise
+        return data
+    except (*ZIP_READ_ERRORS, expat.ExpatError, _Unrewritable):
         # 고치지 못하는 패키지는 원본 그대로 넘긴다. 문서 모델은 이미 원본으로 읽었고, LibreOffice가 받던 입력과 같다.
         return data
     return output.getvalue()
@@ -217,9 +232,9 @@ def _merged(chain: list[Levels], level: int) -> _Props:
 
 
 class _Package:
-    def __init__(self, archive: zipfile.ZipFile) -> None:
+    def __init__(self, archive: zipfile.ZipFile, guard: LimitGuard | None = None) -> None:
         self.archive = archive
-        self.guard = LimitGuard(DEFAULT_LIMITS[FormatCode.PPTX])
+        self.guard = guard or LimitGuard(DEFAULT_LIMITS[FormatCode.PPTX])
         self.names = frozenset(archive.namelist())
         self._masters: dict[str, _Master] = {}
         self._layouts: dict[str, tuple[list[_Placeholder], _Master]] = {}
@@ -278,7 +293,7 @@ class _Package:
             for part in [slide, *self.related(slide, "diagramDrawing")]:
                 if part in changed:
                     continue
-                raw = self.archive.read(part)
+                raw = self.guard.read_zip_member(self.archive, part)
                 rewritten_part = self._rewrite(part, raw, layout[0] if part == slide else None, layout[1])
                 if rewritten_part != raw:
                     changed[part] = rewritten_part
@@ -309,7 +324,7 @@ class _Package:
             )
             if (moved := _moved_insets(text, [self.default_style], body, False, master.fonts)) is not None:
                 insets["tcPr", ordinals[id(properties)]] = moved
-        return _set_insets(raw, counts, insets) if insets else raw
+        return _set_insets(raw, counts, insets, self.guard.limits.max_xml_depth) if insets else raw
 
     def _shape_style(
         self, shape: Node, layout: list[_Placeholder] | None, master: _Master
@@ -402,7 +417,9 @@ def _shift_points(size: float, spacing: float, ascent_ratio: float) -> float:
     return office_ascent - size * _LINE_HEIGHT * (ascent_ratio + spacing - 1)
 
 
-def _set_insets(raw: bytes, counts: dict[str, int], insets: dict[tuple[str, int], tuple[int, int]]) -> bytes:
+def _set_insets(
+    raw: bytes, counts: dict[str, int], insets: dict[tuple[str, int], tuple[int, int]], max_depth: int
+) -> bytes:
     """insets는 (요소 이름, 부품 안 차례) → (위, 아래) 여백이다. 시작 태그의 두 속성만 바꾸거나 더한다."""
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")) or re.match(
         rb"<\?xml[^>]*encoding=[\"'](?!utf-8)", raw, re.IGNORECASE
@@ -415,13 +432,23 @@ def _set_insets(raw: bytes, counts: dict[str, int], insets: dict[tuple[str, int]
         raise _Unrewritable("DTD")
 
     starts: dict[str, list[int]] = {name: [] for name in _INSET_NAMES}
+    depth = 0
 
     def start(qualified: str, _attributes: dict[str, str]) -> None:
+        nonlocal depth
+        depth += 1
+        if depth > max_depth:
+            raise ParseError(ErrorCode.LIMIT_EXCEEDED, f"XML 중첩이 상한 {max_depth}단계를 넘었다")
         if (local := qualified.rpartition("}")[2]) in starts:
             starts[local].append(parser.CurrentByteIndex)
 
+    def end(_qualified: str) -> None:
+        nonlocal depth
+        depth -= 1
+
     parser.StartDoctypeDeclHandler = refuse_doctype
     parser.StartElementHandler = start
+    parser.EndElementHandler = end
     parser.Parse(raw, True)
     if {name: len(found) for name, found in starts.items()} != counts:
         raise _Unrewritable("트리와 바이트에서 센 요소 수가 다르다")

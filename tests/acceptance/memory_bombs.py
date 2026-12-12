@@ -74,13 +74,15 @@ def docx_grid_after() -> bytes:
 
 
 def docx_long_element_name(name_mib: int) -> bytes:
-    """document.xml이 이름이 name_mib MiB인 요소 하나를 둔다. 바르게 짜인 XML이고 압축하면 1MiB 안팎이다."""
+    """document.xml이 이름이 name_mib MiB인 요소 하나를 둔다. 압축비 상한이 아닌 expat OOM·메모리 상한을 시험하려고 본문은 비압축(ZIP_STORED)으로 둔다."""
     main = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         archive.writestr("[Content_Types].xml", _content_types([("/word/document.xml", main)]))
         archive.writestr("_rels/.rels", _rels([("rId1", "officeDocument", "word/document.xml")]))
-        with archive.open("word/document.xml", "w") as member:
+        document_info = zipfile.ZipInfo("word/document.xml")
+        document_info.compress_type = zipfile.ZIP_STORED
+        with archive.open(document_info, "w") as member:
             member.write(f'<w:document xmlns:w="{W_NS}"><w:body><w:p><a'.encode())
             block = b"a" * (1 << 20)
             for _ in range(name_mib):
@@ -184,14 +186,15 @@ def html_filler_cells() -> bytes:
 
 
 def hwpx_long_section_number() -> bytes:
-    """구역 항목 이름의 4,300자리 수가 빈 문단 30만 개의 요소 id마다 복사된다."""
+    """구역 항목 이름의 4,300자리 수가 빈 문단 30만 개의 요소 id마다 복사된다. 압축비 상한이 아닌 메모리 상한을 시험하려고 구역 XML은 비압축(ZIP_STORED)으로 둔다."""
     section = f'<hs:sec xmlns:hs="{HS}" xmlns:hp="{HP}">' + "<hp:p/>" * 300_000 + "</hs:sec>"
-    return _zip([
-        ("mimetype", "application/hwp+zip"),
-        ("Contents/content.hpf", "<opf:package xmlns:opf='http://www.idpf.org/2007/opf/'/>"),
-        ("Contents/header.xml", '<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"/>'),
-        (f"Contents/section{'1' * 4300}.xml", section),
-    ])  # fmt: skip
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        archive.writestr("mimetype", "application/hwp+zip", zipfile.ZIP_STORED)
+        archive.writestr("Contents/content.hpf", "<opf:package xmlns:opf='http://www.idpf.org/2007/opf/'/>")
+        archive.writestr("Contents/header.xml", '<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"/>')
+        archive.writestr(f"Contents/section{'1' * 4300}.xml", section, zipfile.ZIP_STORED)
+    return buffer.getvalue()
 
 
 #: 모양 이름 → (파일 이름, 만드는 함수).

@@ -510,7 +510,12 @@ def with_rendered_pages(
     budget = max(ctx.guard.remaining_seconds() - _RESERVED_SECONDS, 1.0)
     configured = float(os.environ.get("DOCENGINE_RENDER_TIMEOUT") or DEFAULT_TIMEOUT_SECONDS)
     output, failures = render_first_working(
-        backends_for(fmt), data, extension or f".{fmt.value}", min(configured, budget * _BACKEND_SHARE), font_aliases
+        backends_for(fmt),
+        data,
+        extension or f".{fmt.value}",
+        min(configured, budget * _BACKEND_SHARE),
+        font_aliases,
+        guard=ctx.guard,
     )
     if output is None:
         reason = "; ".join(failures)[:500]

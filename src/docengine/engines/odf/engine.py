@@ -1,13 +1,13 @@
 """odt·odp·ods를 원본 XML에서 읽어 문서 모델·격자 모델로 옮긴다(REQ-ENG-040·044). odt·odp의 쪽 모델은 조판 백엔드가 만든다."""
 
 import hashlib
-import io
 import zipfile
 from dataclasses import replace
 
 from docengine.engines.base import Engine, EngineContext, EngineOptions
 from docengine.engines.flow_document import flow_canonical, flow_element
 from docengine.engines.grid_model import check_sheet_name, grid_sheet, sheet_element
+from docengine.engines.limits import open_zip_archive
 from docengine.engines.odf.blocks import FORMAT_NAME, INLINE_NODES, SHAPE_NODES, BlockReader, plain_text
 from docengine.engines.odf.sheet import read_sheet, shapes_in_table
 from docengine.engines.odf.styles import Styles, length_points
@@ -58,7 +58,7 @@ class OdfEngine(Engine):
             # ODF 암호화는 표준 라이브러리에 없는 AES·Blowfish를 쓴다. 새 의존성 없이는 풀 수 없다.
             raise ParseError(ErrorCode.ENCRYPTED, f"{ctx.detection.format} 암호 해제는 아직 지원하지 않는다")
         try:
-            archive = zipfile.ZipFile(io.BytesIO(data))
+            archive = open_zip_archive(data, ctx.guard.limits)
         except zipfile.BadZipFile as error:
             raise corrupt(f"ZIP을 열 수 없다: {error}", FORMAT_NAME) from error
         with archive:
