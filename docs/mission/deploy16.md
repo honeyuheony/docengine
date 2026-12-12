@@ -3,7 +3,7 @@
 `mission-10` 노드 **deploy16**의 오프라인 컨테이너 이미지 설계·빌드·실행 검증·부하 측정·운영 안내 문서화 기록이다. 이 노드는 `docs/mission/baseline16.md` 6절의 **B-13**(동시 16에서 서버+자손 RSS 최대 `4,735.4 MiB`, LibreOffice가 외부 Docker 컨테이너로 따로 돌아 컨테이너 배포 시 메모리 설계와 내장 실행 구성이 필요함)을 해결한다.
 
 - **출발점**: `develop` 브랜치(`baseline16`·`harden16`·`pool16`·`jobs16` 병합 상태), 작업 브랜치 `mission/deploy16`.
-- **이미지 빌드·측정 대상 커밋**: `bc83c1c`(1단계 오프라인 묶음 도구 확장 + `deploy/` 정의 + `PATH` 수정). 서버·엔진 코드(`src/`)는 수정하지 않았다.
+- **이미지 빌드·측정 대상 커밋**: 본 부하·hostile·jobs 측정은 `bc83c1c`, 1라운드 검증 지적(`S1`, `O1`~`O3`, `m1`~`m2`) 반영 후 재빌드·`verify.sh`·S1/O1/O2 재측정은 `8443a7c`. 서버·엔진 코드(`src/`)는 수정하지 않았다.
 - **측정 환경**: Linux 7.0.0-44-generic x86_64, AMD Ryzen 5 8600G(논리 코어 12개), 메모리 26.49 GiB(측정 시작 시 가용 `20,701 MiB`), Docker Engine `29.10.1`, cgroup v2(`cgroup2fs`), 컨테이너 포트 `127.0.0.1:18164`. 원자료는 저장소 밖(`data/bench/deploy16/`)에 두었다.
 
 ---
@@ -26,12 +26,12 @@
 | 항목 | 구성 | 근거 파일 |
 |---|---|---|
 | 기반 이미지 | `python:3.12-slim` (CPython 3.12.16, Debian 13.8 trixie, glibc 2.41) | `deploy/Dockerfile` |
-| PID 1 init | `/usr/bin/tini --` (Debian 13 `tini 0.19.0-3+b8`). `SIGTERM` 전달과 `soffice`·작업자 좀비 회수 | `deploy/Dockerfile` |
+| PID 1 init | `/usr/bin/tini -e 143 --` (Debian 13 `tini 0.19.0-3+b8`). `SIGTERM` 전달, `soffice`·작업자 좀비 회수, `uvicorn` 정상 `SIGTERM` 종료 코드 `143`을 `0`으로 매핑 | `deploy/Dockerfile` |
 | 실행 사용자 | 비루트 고정 UID/GID `10001:10001`(`docengine`) | `deploy/Dockerfile` |
 | 종료 신호 | `STOPSIGNAL SIGTERM` | `deploy/Dockerfile` |
 | 헬스체크 | `HEALTHCHECK`(`/opt/venv/bin/python /usr/local/bin/docengine-healthcheck`), `127.0.0.1:${DOCENGINE_PORT:-8000}/v1/ready` HTTP 200 확인(30초 주기, 시작 유예 45초) | `deploy/Dockerfile`, `deploy/healthcheck.py` |
-| 내장 LibreOffice 명령 | `soffice`가 설치된 이미지에서만 `entrypoint.sh`가 미설정 시 `DOCENGINE_SOFFICE_COMMAND="timeout -k 5 {timeout} soffice"`를 설정(미설치 이미지에서는 미설정 유지 → `RENDER_DEGRADED`) | `deploy/entrypoint.sh` |
-| OCR 모델 경로 | `/opt/docengine/ocr-models`가 있을 때만 미설정 시 `DOCENGINE_OCR_MODEL_DIR=/opt/docengine/ocr-models` 설정 | `deploy/entrypoint.sh` |
+| 내장 LibreOffice 명령 | `soffice`가 설치된 이미지에서 `DOCENGINE_SOFFICE_COMMAND`가 미설정 또는 빈 문자열이면 `entrypoint.sh`가 `timeout -k 5 {timeout} soffice`를 설정(미설치 이미지에서는 미설정 유지 → `RENDER_DEGRADED`) | `deploy/entrypoint.sh` |
+| OCR 모델 경로 | `/opt/docengine/ocr-models`가 있을 때 미설정이면 `DOCENGINE_OCR_MODEL_DIR=/opt/docengine/ocr-models` 설정(빈 문자열 `""`은 유지해 런타임 OCR 비활성화 허용) | `deploy/entrypoint.sh` |
 | 읽기 전용 대응 | `PYTHONDONTWRITEBYTECODE=1`, `HOME=/tmp`, `TMPDIR=/tmp`, `XDG_CACHE_HOME=/tmp/.cache`, `XDG_CONFIG_HOME=/tmp/.config` → 단일 `/tmp` tmpfs로 `--read-only` 실행 | `deploy/Dockerfile` |
 | 라이선스 고지 | `tini`·LibreOffice 26.2.6.3·글꼴 6종·직접 지정 Debian 13 라이브러리 13개의 확인 범위와 미확인 범위(전이 의존 31개, LO 내부 서드파티 개별 본문, OCR 모델)를 기록 | `THIRD_PARTY.md` |
 
@@ -92,36 +92,44 @@ docker build --network none --build-arg INCLUDE_LIBREOFFICE=0 --build-arg INCLUD
 | `feature_table_text.odt` | `8.6 KB` | `2,048 MiB` | **200** | `0.509s` | `12.8 KB` | `1` | `true` | `false` |
 | `newspaper_Chicago Tribune_0801@magazinesclubnew_page_032.png` | `8.33 MB` | `3,072 MiB` | **200** | `5.283s` | `8.76 MB` | `1` | `true` | `false` (`OCR_USED`) |
 
-5건 모두 상한 안에서 `complete: true`로 성공했고, 컨테이너 상태는 `OOMKilled=false`, `Health=healthy`였다.
+5건 모두 상한 안에서 `complete: true`로 성공했고, 컨테이너 상태는 `OOMKilled=false`, `Health=healthy`였다. 추가로 `8443a7c` 이미지(`docengine-server:dev-8443a7c`, `--read-only --tmpfs /tmp:rw,nosuid,size=2g`, `--memory 16g --memory-swap 16g`, 기본 상한)에서 `govuk__UKGT_1.27.docx` 단독 구간을 1초 간격 cgroup v2로 계측한 결과(원자료: `data/bench/deploy16/ukgt-cgroup-r2.json`·`ukgt-cgroup-r2.jsonl`), `200 OK`·`1,867쪽`·`complete: true`·`221.76s`였고 **cgroup `memory.peak` `2,826.64 MiB`**, `memory.current` 최대 `2,750.93 MiB`, `anon` 최대 `2,734.21 MiB`, `shmem`(`/tmp` tmpfs 포함) 최대 `129.77 MiB`, `oom_kill=0`, 종료 후 좀비 `0`·`soffice` `0`·컨테이너 `ExitCode=0`이었다.
 
-### 2.2 선택 빌드 동작(`no-lo`·`no-ocr`)과 `SIGTERM` 정상 종료 확인
+### 2.2 선택 빌드 동작(`no-lo`·`no-ocr`)·빈 환경 변수(S1)·`SIGTERM` 정상 종료(O1) 확인
 
 - **LibreOffice 제외 이미지(`dev-bc83c1c-no-lo`, 원자료 `data/bench/deploy16/nolo-bc83c1c.json`)**: `/v1/ready` `200`, `govuk__Encouraging_employers_to_advertise_jobs_as_flexible.docx` `outputs=package` 요청이 `200 OK`(`0.215s`, `complete: true`, `has_flow: true`, `pages: 0`, 경고 `["RENDER_DEGRADED"]`)로 응답했다.
 - **OCR 모델 제외 이미지(`dev-bc83c1c-no-ocr`, 원자료 `data/bench/deploy16/noocr-bc83c1c.json`)**: `/v1/ready` `200`(필수 `hwp5`·`pdf` 통과, `image`만 `MISSING_COMPONENT`), 신문 PNG 요청이 `501 MISSING_COMPONENT`(`DOCENGINE_OCR_MODEL_DIR에 OCR 모델 폴더를 지정하지 않았다`, `0.074s`)로 응답했다.
-- **`SIGTERM` 정상 종료(`docker stop -t 60`, 원자료 `data/bench/deploy16/sigterm-drain-bc83c1c.json`)**: 대형 `oasis__mqtt-v5.0-os.docx`를 변환 중인 컨테이너(`DOCENGINE_SERVER_DRAIN_SECONDS=45`)에 2초 뒤 `docker stop -t 60`을 보낸 결과, 종료 대기 중 `/v1/ready`는 `503`, 새 `/v1/convert`는 `503 BUSY`(`Retry-After`)를 돌려주었고, 진행 중 요청은 끝까지 **HTTP `200`**(`20.305s`, `55.75 MB`)으로 완료된 뒤 컨테이너가 **`18.774s` 만에 종료 코드 0**으로 정상 종료했다.
+- **빈 환경 변수 동작 확인(`dev-8443a7c`, 원자료 `data/bench/deploy16/r2-verify-summary.json`)**: LO·OCR 포함 이미지에 `-e DOCENGINE_SOFFICE_COMMAND=`와 `-e DOCENGINE_OCR_MODEL_DIR=`를 주었을 때, `DOCENGINE_SOFFICE_COMMAND`는 `timeout -k 5 {timeout} soffice` 기본값을 유지했고(맨 `soffice` 실행 방지), `DOCENGINE_OCR_MODEL_DIR=""`는 빈 값으로 남아 신문 PNG 요청이 `501 MISSING_COMPONENT`로 응답했다(`container_exit_code=0`).
+- **`SIGTERM` 정상 종료(`docker stop -t 60`)**:
+  - `bc83c1c` 측정(`data/bench/deploy16/sigterm-drain-bc83c1c.json`)에서는 `docker stop` 명령 자체의 반환값(`docker_stop_rc=0`)만 기록했으나, 실제 컨테이너 `ExitCode`는 `uvicorn 0.54`가 drain 완료 후 `SIGTERM`을 재발생시켜 `143`이었다(1라운드 검증 O1 지적).
+  - `8443a7c`에서 `ENTRYPOINT`를 `tini -e 143`으로 고친 뒤 `oasis__mqtt-v5.0-os.docx` 변환 중 `docker stop -t 60`을 재측정한 결과(`data/bench/deploy16/sigterm-drain-r2.json`): 종료 대기 중 `/v1/ready` `503`·새 `/v1/convert` `503 BUSY`, 진행 중 요청은 끝까지 **HTTP `200`**(`20.189s`, `55.75 MB`) 완료, `docker stop` `18.696s` 완료, **실제 컨테이너 `ExitCode=0`**을 확인했다.
 
 ### 2.3 `deploy/verify.sh` 실행 출력
 
-원자료: `data/bench/deploy16/verify-sh-bc83c1c.log` (`./deploy/verify.sh data/bench/deploy16/bundle-bc83c1c docengine-server:dev-bc83c1c-verify`).
+원자료: `data/bench/deploy16/verify-sh-8443a7c-full.log`(LO=1, OCR=1) 및 `verify-sh-8443a7c-nolo.log`(LO=0, OCR=1).
 
 ```text
-[1/5] 묶음 해시 확인: .../data/bench/deploy16/bundle-bc83c1c
+[1/5] 묶음 해시 확인: .../data/bench/deploy16/bundle-8443a7c
       SHA256SUMS 통과
-[2/5] 오프라인 이미지 빌드(--network none): docengine-server:dev-bc83c1c-verify (LO=1, OCR=1)
+[2/5] 오프라인 이미지 빌드(--network none): docengine-server:dev-8443a7c (LO=1, OCR=1)
 ...
-#13 naming to docker.io/library/docengine-server:dev-bc83c1c-verify done
-#13 DONE 0.1s
+#13 unpacking to docker.io/library/docengine-server:dev-8443a7c 4.0s done
+#13 DONE 24.7s
 [3/5] 컨테이너 실행(--read-only, --memory 4g, 포트 127.0.0.1:18164)
-[4/5] /v1/ready 대기 및 짧은 동시 부하 확인
+[4/5] /v1/ready 대기 및 짧은 동시 부하(hwp·docx 포함) 확인
       /v1/ready 200: workers=2, formats=['csv', 'docx', 'html', 'hwp5', 'hwpx', 'image', 'md', 'pdf', 'txt']
       컨테이너 healthcheck(/v1/ready) 통과
-      /v1/convert 동시 4 짧은 부하: 16/16 성공
-      /v1/jobs 왕복 확인 통과 (job_id=4dffa19cc9e2f0fbd6ce2ad4c7d020af)
+      /v1/convert hwp5 경로 통과 (pages=1)
+      /v1/convert docx 경로 통과 (LO=True, pages=1, degraded=False)
+      /v1/convert 동시 4 짧은 부하(hwp·docx 포함): 12/12 성공
+      /v1/jobs 왕복 확인 통과 (job_id=55fbd3f9c1abff71d1014b596c139c17)
       /metrics 확인 통과
       OOMKilled=false
-[5/5] 정상 정지(docker stop -t 30)
-      검증 완료: docengine-server:dev-bc83c1c-verify
+[5/5] 정상 정지(docker stop -t 30) 및 컨테이너 종료 코드 확인
+      컨테이너 ExitCode=0
+      검증 완료: docengine-server:dev-8443a7c
 ```
+
+같은 묶음으로 `INCLUDE_LIBREOFFICE=0 ./deploy/verify.sh`를 돌린 결과(`verify-sh-8443a7c-nolo.log`)도 `hwp5 pages=1`, `docx (LO=False, pages=0, degraded=True)`, 동시 4 `12/12`, `/v1/jobs`, `OOMKilled=false`, `컨테이너 ExitCode=0`으로 통과했다.
 
 ---
 
@@ -180,7 +188,7 @@ docker build --network none --build-arg INCLUDE_LIBREOFFICE=0 --build-arg INCLUD
 
 ### 3.5 OOM·좀비·정지 확인 요약
 
-3개 측정 컨테이너(`deploy16-stress-b`, `deploy16-stress-a`, `deploy16-stress-ro`) 모두 종료 직전 확인 결과 `OOMKilled=false`, `Health=healthy`, `cgroup memory.events`의 `oom=0`·`oom_kill=0`·`oom_group_kill=0`, `memory.swap.peak=0`, 컨테이너 내부 `zombie_count=0`, `soffice_count=0`이었다(`step3-summary.json`). `docker stop -t 60` 정상 종료 소요 시간은 유휴 상태 `0.497~0.650s`, 대형 docx 진행 중 `18.774s`(진행 중 요청 `200 OK` 완료 뒤 종료)였다.
+3개 측정 컨테이너(`deploy16-stress-b`, `deploy16-stress-a`, `deploy16-stress-ro`) 모두 종료 직전 확인 결과 `OOMKilled=false`, `Health=healthy`, `cgroup memory.events`의 `oom=0`·`oom_kill=0`·`oom_group_kill=0`, `memory.swap.peak=0`, 컨테이너 내부 `zombie_count=0`, `soffice_count=0`이었다(`step3-summary.json`). `docker stop -t 60` 정지 소요 시간은 유휴 상태 `0.497~0.650s`, 대형 docx 진행 중 `18.696s`(`sigterm-drain-r2.json`, 진행 중 요청 `200 OK` 완료, `tini -e 143` 적용 후 실제 컨테이너 `ExitCode=0`)였다.
 
 ---
 

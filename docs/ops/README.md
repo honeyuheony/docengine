@@ -80,7 +80,7 @@ docker build --network none \
 | `0` / `1` (LO 제외) | 513 MB | `200 OK` + `RENDER_DEGRADED` 경고 + 흐름 보기(`flow.html`) | 내장 `/opt/docengine/ocr-models` 사용 |
 | `0` / `0` (최소) | 482 MB | `200 OK` + `RENDER_DEGRADED` 경고 + 흐름 보기(`flow.html`) | `501 MISSING_COMPONENT` |
 
-한 명령으로 묶음 해시 대조 → `--network none` 빌드 → `--read-only` 기동 → `/v1/ready` 대기 → 짧은 동시 4 부하 및 `/v1/jobs` 왕복 → 정상 정지까지 확인하려면 저장소의 `deploy/verify.sh`를 실행한다.
+한 명령으로 묶음 해시 대조 → `--network none` 빌드 → `--read-only` 기동 → `/v1/ready` 대기 → `hwp5`·`docx` 포함 짧은 동시 4 부하 및 `/v1/jobs` 왕복 → 정상 정지 및 컨테이너 `ExitCode=0` 확인까지 돌리려면 저장소의 `deploy/verify.sh`를 실행한다.
 
 ```bash
 deploy/verify.sh docengine-server-bundle docengine-server:verify
@@ -91,9 +91,9 @@ deploy/verify.sh docengine-server-bundle docengine-server:verify
 ### 2.1 컨테이너 기본 구성
 
 - **비루트 사용자**: UID/GID `10001:10001`(`docengine`)으로 실행한다.
-- **PID 1 init**: `/usr/bin/tini --`가 PID 1을 맡아 `SIGTERM`을 서버로 전달하고, `soffice`와 작업자 손자 프로세스의 좀비(끝났지만 부모가 회수하지 않은 프로세스)를 회수한다. `uvicorn`을 직접 PID 1로 두면 좀비가 쌓인다.
+- **PID 1 init**: `/usr/bin/tini -e 143 --`가 PID 1을 맡아 `SIGTERM`을 서버로 전달하고, `soffice`와 작업자 손자 프로세스의 좀비(끝났지만 부모가 회수하지 않은 프로세스)를 회수한다. `uvicorn`을 직접 PID 1로 두면 좀비가 쌓인다. `uvicorn 0.54`는 `SIGTERM` drain을 마친 뒤 `SIGTERM`을 다시 올려 종료 코드 `143`(128+15)으로 끝나므로, `-e 143` 옵션으로 정상 `SIGTERM` 종료를 컨테이너 종료 코드 `0`으로 매핑한다(Kubernetes·Compose가 정상 정지를 오류로 보지 않게 하며, `137`·`139`·`1`·`2` 같은 비정상 종료 코드는 그대로 유지된다).
 - **헬스체크와 정상 종료**: `HEALTHCHECK`는 `/v1/health`가 아니라 `/v1/ready`를 호출해 작업자 풀과 필수 형식(`hwp5`·`pdf`)이 준비됐는지 확인한다(30초 주기, 시작 유예 45초). `STOPSIGNAL SIGTERM`을 사용하며, 서버는 `SIGTERM` 수신 시 즉시 `/v1/ready`와 새 요청을 `503`으로 돌리고 진행 중 요청과 실행 중 작업을 `DOCENGINE_SERVER_DRAIN_SECONDS`(기본값은 `timeout_seconds`인 300초) 동안 마무리한다. 따라서 **`docker stop -t`와 Kubernetes `terminationGracePeriodSeconds`는 반드시 `drain_seconds`보다 길게**(예: `drain_seconds=300`이면 330초 이상) 둔다.
-- **내장 LibreOffice와 OCR 경로**: `entrypoint.sh`는 운영자가 환경 변수를 따로 주지 않은 경우에만 `soffice`가 있을 때 `DOCENGINE_SOFFICE_COMMAND="timeout -k 5 {timeout} soffice"`를, `/opt/docengine/ocr-models`가 있을 때 `DOCENGINE_OCR_MODEL_DIR="/opt/docengine/ocr-models"`를 자동 설정한다. `INCLUDE_LIBREOFFICE=0` 이미지에서는 `DOCENGINE_SOFFICE_COMMAND`를 비워 두어 `RENDER_DEGRADED` 규칙이 그대로 동작한다.
+- **내장 LibreOffice와 OCR 경로**: `entrypoint.sh`는 `soffice`가 설치된 이미지에서 `DOCENGINE_SOFFICE_COMMAND`가 미설정 또는 빈 문자열이면 `timeout -k 5 {timeout} soffice`를 자동 설정하고, `/opt/docengine/ocr-models`가 있는 이미지에서 `DOCENGINE_OCR_MODEL_DIR`이 미설정이면 `/opt/docengine/ocr-models`를 자동 설정한다. `INCLUDE_LIBREOFFICE=0` 이미지에서는 `soffice`가 없으므로 `DOCENGINE_SOFFICE_COMMAND`를 비워 두어 `RENDER_DEGRADED` 규칙이 그대로 동작한다.
 - **읽기 전용 루트 파일시스템(`--read-only`)**: 이미지는 `PYTHONDONTWRITEBYTECODE=1`, `HOME=/tmp`, `TMPDIR=/tmp`, `XDG_CACHE_HOME=/tmp/.cache`, `XDG_CONFIG_HOME=/tmp/.config`로 설정돼 있다. 쓰기가 필요한 경로는 `/tmp` 하나뿐(LibreOffice 임시 프로필·입력/PDF 출력과 fontconfig 사용자 캐시)이므로 `--read-only --tmpfs /tmp:rw,nosuid,size=2g`로 바로 실행된다. 서버와 작업 저장소는 요청 원본과 결과를 디스크에 쓰지 않는다(REQ-SRV-020).
 
 ### 2.2 환경 변수
@@ -115,8 +115,8 @@ deploy/verify.sh docengine-server-bundle docengine-server:verify
 | `DOCENGINE_SERVER_MAX_QUEUED_JOBS` | `64` | `/v1/jobs` 대기 작업 수 상한 |
 | `DOCENGINE_SERVER_MAX_ACTIVE_JOBS` | `max_active - 1` (`1`이면 `1`) | 동시에 실행하는 `/v1/jobs` 작업 수 상한 |
 | `DOCENGINE_MEMORY_LIMIT_MIB` | 미설정(형식별 기본값) | 양의 정수(MiB)를 주면 모든 형식의 작업자 `RLIMIT_AS` 상한을 이 값으로 통일 |
-| `DOCENGINE_OCR_MODEL_DIR` | 이미지 내장 시 `/opt/docengine/ocr-models` | OCR 모델 두 파일이 있는 폴더 경로 |
-| `DOCENGINE_SOFFICE_COMMAND` | LO 내장 시 `timeout -k 5 {timeout} soffice` | LibreOffice 실행 명령 틀(빈 문자열 `""`로 주면 LO 비활성화) |
+| `DOCENGINE_OCR_MODEL_DIR` | 이미지 내장 시 `/opt/docengine/ocr-models` | OCR 모델 두 파일이 있는 폴더 경로(빈 문자열 `""`로 주면 런타임 OCR 비활성화 → 이미지 요청 `501 MISSING_COMPONENT`) |
+| `DOCENGINE_SOFFICE_COMMAND` | LO 내장 시 `timeout -k 5 {timeout} soffice` | LibreOffice 실행 명령 틀. LO 내장 이미지에서는 미설정·빈 문자열 모두 기본 `timeout` 감싸기를 쓰며, LibreOffice를 끄려면 `INCLUDE_LIBREOFFICE=0`으로 빌드한 이미지를 사용한다 |
 | `DOCENGINE_LOG_FORMAT` | `json` | 표준 오류 구조화 로그 형식(`json` 또는 `text`) |
 
 ### 2.3 실행 예와 검증 상태
@@ -155,32 +155,37 @@ docker stop -t 330 docengine-server
 
 ### 3.1 산정식
 
-컨테이너 메모리 상한(`--memory`, `--memory-swap`도 같은 값으로 고정해 스왑 숨김 방지)은 다음 식으로 잡는다.
+컨테이너 메모리 상한(`--memory`, `--memory-swap`도 같은 값으로 고정해 스왑 숨김 방지)은 다음 식을 운영 기준 예산으로 삼는다.
 
 ```text
-컨테이너 메모리 상한
+컨테이너 메모리 운영 기준 예산
   = 서버 본체(512 MiB)
   + max_active × (받는 형식 중 작업자 RLIMIT_AS 상한 최댓값)
   + 작업 보관 총량(job_store_max_bytes)
-  + 업로드 대기분(max_waiting × 예상 동시 업로드 크기, 기본 512 MiB ~ 1,024 MiB)
+  + 업로드 대기분(예상 동시 대기 본문 합, 표 기본 예산 512 MiB ~ 1,024 MiB)
+  + /tmp tmpfs 사용분(LibreOffice 임시 입력·PDF 출력, cgroup shmem으로 계수)
 ```
 
+- **산정식 적용 시 주의할 세 가지 추가 요인**:
+  1. **작업자와 자식 `soffice`의 별도 `RLIMIT_AS`**: `soffice`는 작업자의 `RLIMIT_AS`를 상속받지만 별도 프로세스이므로, 엔진 작업자와 `soffice`가 동시에 살아 있는 동안 이론상 각자 상한까지 쓸 수 있다. 위 식은 실측 작업자+`soffice` 합산 최대치가 단일 상한 아래에 드는 점을 바탕으로 작업자 1개당 상한 1배를 기준 예산으로 잡은 것이며, 절대 상계(hard upper bound)는 아니다.
+  2. **`/tmp` `tmpfs`의 cgroup 메모리 포함**: `--tmpfs /tmp:rw,nosuid,size=2g`(Kubernetes `emptyDir` `medium: Memory` `sizeLimit: 2Gi`)에 쓰는 LibreOffice 임시 파일·출력 PDF는 커널 cgroup 메모리(`shmem`)로 함께 잡힌다(1,867쪽 `govuk__UKGT_1.27.docx` 단독 실측 `shmem` 최대 `129.77 MiB`).
+  3. **업로드 대기분 최악치와 운영 예산의 차이**: 서버 기본 요청 본문 상한이 `100 MB`이므로 `max_waiting=32`에 100 MB 파일이 가득 차면 이론상 대기 본문만 약 `3.1 GiB`가 된다. 3.4절 표의 `512 MiB`~`1,024 MiB`는 일반 평균 크기 기준 운영 예산이며, 수십~100 MB 파일이 동시에 몰리는 환경에서는 `max_waiting`을 낮추거나 대용량 문서를 `/v1/jobs`(`job_store_max_bytes`로 총량 제어)로 분리하고 컨테이너 메모리에 여유를 더한다.
 - **서버 본체(512 MiB) 근거**: `pool16` 2시간 연속 처리(동시 4, 10,833건)에서 서버 본체 RSS는 유휴 `131.8 MiB`, 최대 `431.5 MiB`였다(`docs/mission/pool16.md` 4.2절). 이번 컨테이너 5분 동시 4 부하(`load`·`jobs`)에서도 서버 본체 RSS(`/metrics` `docengine_server_rss_bytes`)는 시작 `62.0 MiB`, 최대 `269.5 MiB`, 유휴 `123.4~126.3 MiB`였다. `512 MiB`는 이 최댓값에 여유를 둔 값이다.
 - **형식별 작업자 `RLIMIT_AS` 상한 근거(`src/docengine/engines/limits.py`)**:
 
 | 형식 | 작업자 `RLIMIT_AS` 상한 | 근거(`limits.py`) | 이번 컨테이너 실측 최대치 |
 |---|---:|---|---|
 | `hwp5` | **6,144 MiB** | 16,384쪽 `sample_hwp__big_file.hwp` 엔진 VmPeak `4,174 MiB`의 약 1.5배 | 구성 (가) `sample_hwp__big_file.hwp` 16,384쪽 `200 OK`(`complete: true`, `134.4s`, cgroup `memory.peak` `3,893.55 MiB`, `oom_kill=0`) |
-| `docx` | **3,584 MiB** | 1,867쪽 `govuk__UKGT_1.27.docx` 엔진 VmPeak `3,090 MiB`(컨테이너 내장 `soffice` 포함 정상 200 확인, 작업자 RSS 약 `1,334 MiB`) | `govuk__UKGT_1.27.docx` 1,867쪽 `200 OK`(`complete: true`, `219.4s`, 컨테이너 메모리 최대 약 `1.71 GiB`) |
+| `docx` | **3,584 MiB** | 1,867쪽 `govuk__UKGT_1.27.docx` 엔진 VmPeak `3,090 MiB` | `govuk__UKGT_1.27.docx` 1,867쪽 단독 `200 OK`(`complete: true`, `221.8s`, cgroup `memory.peak` `2,826.64 MiB`, `memory.current` 최대 `2,750.93 MiB`, `anon` `2,734.21 MiB`, `shmem` `129.77 MiB`, `oom_kill=0`) |
 | `image` | **3,072 MiB** | 10,000×15,000 PNG OCR 엔진 VmPeak `2,297 MiB`의 1.34배 | 8.33 MB 신문 PNG `200 OK`(`5.28s`, `OCR_USED`) |
 | 그 밖의 형식(기본: `pdf`, `pptx`, `xlsx`, `hwpx`, `odt` 등) | **2,048 MiB** | TH-61 단일 문서 RSS 2 GiB 기준(`StructuredRefs` 308쪽 xlsx `14.9s`·`numfmt.pptx` `0.61s`·`odt` `0.51s` 내장 `soffice` 정상 `200 OK`) | 동시 4 혼합 5분 `load` cgroup `memory.peak` `2,092.94 MiB`, `jobs` 5분 `2,366.68 MiB` |
 
 ### 3.2 실측보다 상한 기준으로 잡아야 하는 이유
 
-정상 부하에서 컨테이너 cgroup `memory.peak`(내장 `soffice`·작업자·페이지 캐시 합계)는 동시 4 `load` 5분 `2,092.94 MiB`(상한 16,384 MiB의 12.8%), `jobs` 5분 `2,366.68 MiB`(14.4%)로 산정식의 상한 합보다 훨씬 작다. 그럼에도 컨테이너 메모리를 **실측이 아니라 상한 기준으로 잡아야 하는 이유**는 두 가지다.
+정상 부하에서 컨테이너 cgroup `memory.peak`(내장 `soffice`·작업자·`/tmp` tmpfs·페이지 캐시 합계)는 동시 4 `load` 5분 `2,092.94 MiB`(16 GiB의 12.8%), `jobs` 5분 `2,366.68 MiB`(14.4%)로 산정식의 기준 예산 합보다 훨씬 작다. 그럼에도 컨테이너 메모리를 **평소 실측이 아니라 상한 기준 예산으로 잡아야 하는 이유**는 두 가지다.
 
-1. 깨졌거나 일부러 부풀린 입력 또는 초대형 정상 문서가 `max_active`개 동시에 들어오면 실제 RSS도 각 작업자의 `RLIMIT_AS` 상한 근처까지 올라갈 수 있다.
-2. 컨테이너 cgroup 메모리 상한이 작업자 `RLIMIT_AS` 합보다 작으면, 개별 작업자가 `RLIMIT_AS`에 걸려 `422 LIMIT_EXCEEDED`로 안전하게 끝나기 전에 커널 OOM 킬러가 작동해 작업자나 서버 본체(`uvicorn`)를 강제 종료(`OOMKilled=true`)시킨다. 서버 본체가 죽으면 진행 중이던 다른 정상 요청과 `/v1/jobs` 결과가 한꺼번에 사라진다.
+1. 깨졌거나 일부러 부풀린 입력 또는 초대형 정상 문서(`govuk__UKGT_1.27.docx` 단독 cgroup `memory.peak` `2,826.64 MiB`, `sample_hwp__big_file.hwp` 단독 `3,893.55 MiB`)가 `max_active`개 동시에 들어오면 실제 메모리도 각 작업자 상한 근처까지 올라갈 수 있다.
+2. 컨테이너 cgroup 메모리 상한이 작업자 `RLIMIT_AS` 합보다 작으면, 개별 작업자가 `RLIMIT_AS`에 걸려 `LIMIT_EXCEEDED`로 안전하게 끝나기 전에 커널 OOM 킬러가 작동해 작업자나 서버 본체(`uvicorn`)를 강제 종료(`OOMKilled=true`)시킨다. 서버 본체가 죽으면 진행 중이던 다른 정상 요청과 `/v1/jobs` 결과가 한꺼번에 사라진다.
 
 ### 3.3 두 가지 운용 선택지: `(가)` 기본 상한 유지 vs `(나)` 전역 3,584 MiB
 
@@ -188,21 +193,23 @@ docker stop -t 330 docengine-server
 
 - **선택지 (가) 형식별 기본 상한 유지(`DOCENGINE_MEMORY_LIMIT_MIB` 미설정)**:
   - `hwp5` 상한이 `6,144 MiB`로 유지되므로 16,384쪽급 초대형 한글 문서도 정상 처리된다(실측: `sample_hwp__big_file.hwp` `outputs=package` `200 OK`, `complete: true`, 16,384쪽 559.9 MB, `134.4s`, cgroup `memory.peak` `3,893.55 MiB`, `oom_kill=0`).
-  - 16 GiB 컨테이너에서 상한 기준 OOM-free를 보장하는 `max_active`는 **`2`**(`0.5 + 2×6.0 + 1.0 + 1.0 = 14.5 GiB ≤ 16 GiB`)다.
-  - 같은 16 GiB 컨테이너에서 기본 상한을 유지한 채 `max_active=4`로 올리면 상한 합이 `26.0 GiB`로 컨테이너 상한을 `10 GiB` 넘는다. 평소 실측 cgroup `memory.peak`는 `2,093~2,367 MiB` 수준이라 일반 문서만 돌 때는 OOM이 나지 않지만, 3.8 GiB급 초대형 HWP(`big_file` 단독 peak `3,893.55 MiB`) 4건이 동시에 겹치면 합산 실사용량만 `15.6 GiB`를 넘어 cgroup OOM이 발생할 위험을 감수해야 한다.
+  - 16 GiB 컨테이너에서 기본 산정식 예산 안에 드는 권장 `max_active`는 **`2`**(`0.5 + 2×6.0 + 1.0 + 1.0 = 14.5 GiB`, `/tmp` tmpfs 여유 `1.5 GiB` 확보)다.
+  - 같은 16 GiB 컨테이너에서 기본 상한을 유지한 채 `max_active=4`로 올리면 작업자 상한 합만 `24.0 GiB`(전체 예산 `26.0 GiB`)로 컨테이너 상한을 `10 GiB` 넘는다. 평소 실측 cgroup `memory.peak`는 `2,093~2,367 MiB` 수준이라 일반 문서만 돌 때는 OOM이 나지 않지만, 3.8 GiB급 초대형 HWP(`big_file` 단독 peak `3,893.55 MiB`) 4건이 동시에 겹치면 합산 실사용량만 `15.6 GiB`를 넘어 cgroup OOM이 발생할 위험을 감수해야 한다.
 - **선택지 (나) 전역 상한 축소(`DOCENGINE_MEMORY_LIMIT_MIB=3584`)**:
-  - 모든 형식 작업자 상한이 `3,584 MiB`(3.5 GiB)로 통일되므로 16 GiB 컨테이너에서 **`max_active=4`**가 상한 기준으로 딱 들어간다(`0.5 + 4×3.5 + 1.0 + 0.5 = 16.0 GiB`).
+  - 모든 형식 작업자 상한이 `3,584 MiB`(3.5 GiB)로 통일되므로 16 GiB 컨테이너에서 **`max_active=4`**의 기준 예산 합(`0.5 + 4×3.5 + 1.0 + 0.5 = 16.0 GiB`, tmpfs 별도 여유 없음)을 맞출 수 있다. 다만 위 3.1절에서 적은 세 가지 추가 요인(`soffice` 병행·`/tmp` tmpfs·대형 동시 업로드)이 최악으로 겹치면 16 GiB를 넘을 수 있으므로 절대 OOM-free 보장은 아니며, 이번 동시 4 `load`·`hostile`·`jobs`·`big_file` 실측에서는 `oom_kill=0`이었다.
   - `docx`(1,867쪽 `govuk__UKGT_1.27.docx` 포함), `image`(OCR 포함), 일반 대형 HWP(`exam_kor.hwp` 10.4 MB, VmPeak `416 MiB` 등)는 모두 정상 처리된다.
   - 대신 엔진 VmPeak가 `3,584 MiB`를 넘는 초대형 HWP(`sample_hwp__big_file.hwp`, 16,384쪽, 10.6 MB, VmPeak `4,174 MiB`)는 OOM 대신 `LIMIT_EXCEEDED`로 실패한다(실측: `outputs=package` 요청 시 첫 쪽 스트리밍 뒤 패키지 끝 `error.json`으로 `LIMIT_EXCEEDED`, `complete: false`, `133.1s`, cgroup `memory.peak` `3,991.11 MiB`, `oom_kill=0`·`OOMKilled=false`로 컨테이너와 풀은 정상 유지).
 
 ### 3.4 호스트·컨테이너 크기별 권장 설정표
 
-| 자원 규격 | 운용 선택지 | `max_active` | `max_waiting` | `DOCENGINE_MEMORY_LIMIT_MIB` | `job_store_max_bytes` | 업로드 대기분 예산 | 상한 합(산정식) | 비고 |
+아래 「기준 예산 합」은 `서버 본체(0.5 GiB) + max_active × 작업자 상한 + job_store_max_bytes + 업로드 대기분 예산`의 합이며, `/tmp` tmpfs 사용분과 `soffice` 동시 상한·`max_waiting × 100 MB` 최악 업로드는 별도 여유로 남긴다.
+
+| 자원 규격 | 운용 선택지 | `max_active` | `max_waiting` | `DOCENGINE_MEMORY_LIMIT_MIB` | `job_store_max_bytes` | 업로드 대기분 예산 | 기준 예산 합(여유) | 비고 |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| **4 vCPU · 8 GiB** | (가) 기본 상한 유지(초대형 HWP 포함) | `1` | `8` | 미설정(`hwp5` 6,144) | `512 MiB` | `512 MiB` | `7.5 GiB` (≤ 8 GiB) | 16,384쪽 HWP 허용, 동시성 1 |
-| **4 vCPU · 8 GiB** | (나) 전역 상한 축소(일반 문서·OCR) | `2` | `8` | `3072` (또는 `2560`) | `512 MiB` | `512 MiB` | `7.5 GiB` (`6.5 GiB`) | 1,867쪽급 초대형 docx·초대형 HWP 제외 시 동시성 2 확보 |
-| **8 vCPU · 16 GiB** | (가) 기본 상한 유지(초대형 HWP 포함) | `2` | `16` | 미설정(`hwp5` 6,144) | `1,024 MiB` | `1,024 MiB` | `14.5 GiB` (≤ 16 GiB) | 16,384쪽 HWP 포함 전 형식 OOM-free 보장 |
-| **8 vCPU · 16 GiB** | (나) 전역 상한 축소(높은 처리량) | `4` | `32` | `3584` | `1,024 MiB` | `512 MiB` | `16.0 GiB` (≤ 16 GiB) | 이번 5분 부하·hostile·jobs 검증 구성. 초대형 HWP(`big_file`)는 `422 LIMIT_EXCEEDED` |
+| **4 vCPU · 8 GiB** | (가) 기본 상한 유지(초대형 HWP 포함) | `1` | `8` | 미설정(`hwp5` 6,144) | `512 MiB` | `512 MiB` | `7.5 GiB` (여유 `0.5 GiB`) | 16,384쪽 HWP 허용, 동시성 1 |
+| **4 vCPU · 8 GiB** | (나) 전역 상한 축소(일반 문서·OCR) | `2` | `8` | `3072` (또는 `2560`) | `512 MiB` | `512 MiB` | `7.5 GiB` (`6.5 GiB`) | 1,867쪽급 초대형 docx·초대형 HWP 제외 시 동시성 2 확보(검증자 2분 `load`·`hostile` 실측 peak `1,437 MiB`, OOM 0) |
+| **8 vCPU · 16 GiB** | (가) 기본 상한 유지(초대형 HWP 포함) | `2` | `16` | 미설정(`hwp5` 6,144) | `1,024 MiB` | `1,024 MiB` | `14.5 GiB` (여유 `1.5 GiB`) | 16,384쪽 HWP 포함 전 형식 처리, tmpfs 여유 1.5 GiB |
+| **8 vCPU · 16 GiB** | (나) 전역 상한 축소(높은 처리량) | `4` | `32` | `3584` | `1,024 MiB` | `512 MiB` | `16.0 GiB` (여유 `0 GiB`) | 이번 5분 `load`·`hostile`·`jobs` 실측 구성(peak `2,367 MiB`, OOM 0). 초대형 HWP(`big_file`)는 `LIMIT_EXCEEDED`. 대형 업로드·오피스 동시 집중이 잦으면 `max_waiting`을 줄이거나 메모리를 18~20 GiB로 늘린다 |
 
 > [!NOTE]
 > `max_waiting`이 크고 100 MB에 가까운 대용량 파일이 동시에 몰리는 환경이라면 대기 요청 본문이 서버 메모리에 남으므로(요청 본문 상한 기본 `100 MB`), `max_waiting`을 줄이거나 큰 파일은 `/v1/jobs`(`job_store_max_bytes`로 총량 제한)로 보내도록 클라이언트를 분리한다.
@@ -310,6 +317,28 @@ groups:
 
 - **미기록 항목**: 문서 원본 내용, 파일 이름, 암호, HMAC 서명은 로그에 쓰지 않는다.
 - **로그 열람 권한 주의**: `GET`/`DELETE /v1/jobs/{job_id}*`는 HMAC 서명 없이 128비트 난수 `job_id`로 접근을 허용한다. `job_id`가 로그의 `path`와 `job_id` 필드에 남으므로, 로그 수집기·저장소의 열람 권한은 서비스 호출자와 같은 수준으로 제한해야 한다.
+
+### 5.4 컨테이너 내부 프로세스(좀비·`soffice`·RSS) 점검
+
+경량 기반 이미지(`python:3.12-slim`)에는 `ps`(`procps`)가 들어 있지 않으므로, 컨테이너 안의 좀비 프로세스 수·잔류 `soffice` 수·프로세스별 RSS는 내장 파이썬으로 `/proc/*/status`를 읽어 확인한다.
+
+```bash
+docker exec docengine-server /opt/venv/bin/python -c '
+import pathlib
+zombies = soffice = 0
+for p in sorted(pathlib.Path("/proc").iterdir(), key=lambda x: int(x.name) if x.name.isdigit() else -1):
+    if not p.name.isdigit(): continue
+    try: st = (p / "status").read_text().splitlines()
+    except OSError: continue
+    name = next((l.split(":",1)[1].strip() for l in st if l.startswith("Name:")), "")
+    state = next((l.split(":",1)[1].strip() for l in st if l.startswith("State:")), "")
+    rss = next((int(l.split()[1]) // 1024 for l in st if l.startswith("VmRSS:")), 0)
+    zombies += state.startswith("Z")
+    soffice += ("soffice" in name or "oosplash" in name)
+    print(f"pid={p.name} name={name} state={state} rss={rss}MiB")
+print(f"zombies={zombies} soffice={soffice}")
+'
+```
 
 ## 6. 보안
 
