@@ -215,24 +215,25 @@ def test_req_srv_031_repeated_large_jobs_do_not_raise_rlimit_and_vm_drift_recycl
         return
     from docengine.server.pool import WorkerPool
 
-    pool = WorkerPool(1, max_jobs_per_worker=20, max_worker_vm_growth_mib=96, preload_ocr=False)
+    # 교체 문턱을 200MiB로 두고 140MiB를 힙에 유지하면 작업자 VmSize가 watcher(72MiB)+128MiB=200MiB를
+    # 확실히 넘기면서도 교체되지 않아, 고정 기준(startup_vm_bytes)이 깨진 변이(base=None)를 바로 잡아낸다(O3).
+    pool = WorkerPool(1, max_jobs_per_worker=20, max_worker_vm_growth_mib=200, preload_ocr=False)
     try:
         pool.start()
         assert pool.wait_until_warm(timeout=15.0)
         initial_pids = set(pool.worker_pids())
         assert len(initial_pids) == 1
 
-        # 1회: 일시 할당, 2회: 20MiB를 힙에 유지(교체 문턱 96MiB 미만), 3회: 늘어난 힙 위에서도 같은 RLIMIT_AS여야 한다.
         rlimit_1 = pool.call(_hold_and_report_rlimit, (20 << 20, False), FormatCode.TXT).result()
         assert set(pool.worker_pids()) == initial_pids
-        rlimit_2 = pool.call(_hold_and_report_rlimit, (20 << 20, True), FormatCode.TXT).result()
+        rlimit_2 = pool.call(_hold_and_report_rlimit, (140 << 20, True), FormatCode.TXT).result()
         assert set(pool.worker_pids()) == initial_pids
         rlimit_3 = pool.call(_hold_and_report_rlimit, (20 << 20, False), FormatCode.TXT).result()
         assert set(pool.worker_pids()) == initial_pids
         assert rlimit_1 == rlimit_2 == rlimit_3
 
-        # 128MiB를 힙에 유지시켜 VmSize drift(96MiB)를 넘기면 작업자가 교체되어야 한다.
-        pool.call(_hold_and_report_rlimit, (128 << 20, True), FormatCode.TXT).result()
+        # 140MiB를 한 번 더 힙에 유지해 누적 VmSize 증가(약 +280MiB)가 200MiB를 넘으면 작업자가 교체되어야 한다.
+        pool.call(_hold_and_report_rlimit, (140 << 20, True), FormatCode.TXT).result()
         wait_until(
             lambda: (
                 pool.snapshot().replacements >= 1
@@ -247,7 +248,7 @@ def test_req_srv_031_repeated_large_jobs_do_not_raise_rlimit_and_vm_drift_recycl
 
 
 def test_req_srv_031_shared_request_attaching_mid_flight_without_retention_succeeds() -> None:
-    """보관 꺼짐(retention_seconds=0) 상태에서 진행 중 변환에 두 번째 요청이 합류해도 경합 없이 모두 성공한다."""
+    """보관 꺼짐(retention_seconds=0) 상태에서 공유 합류 시에만 정본을 전달하고 단독 요청은 생략한다(보완 B·O3)."""
     app = create_app(ServerConfig(max_active=2, max_waiting=8, retention_seconds=0, ready_interval_seconds=3600.0))
     data = _csv_bytes(12000, "midflight")
 
@@ -255,6 +256,7 @@ def test_req_srv_031_shared_request_attaching_mid_flight_without_retention_succe
         assert app.state.pool.wait_until_warm(timeout=15.0)
         wait_until(lambda: app.state.readiness.check_count >= 1, timeout=15.0)
 
+        before_snap = app.state.pool.snapshot()
         first_result: dict[str, Any] = {}
         second_result: dict[str, Any] = {}
 
@@ -280,12 +282,26 @@ def test_req_srv_031_shared_request_attaching_mid_flight_without_retention_succe
         _verify_tar_complete(first_result["body"])
         assert second_result.get("status") == 200
         assert "midflight" in second_result.get("text", "")
+        after_shared = app.state.pool.snapshot()
+        # 진행 중 대기자가 합류했으므로 정본 전달이 정확히 1회 일어나고 생략은 늘지 않아야 한다(변이 m3a 검출).
+        assert after_shared.canonical_delivered == before_snap.canonical_delivered + 1
+        assert after_shared.canonical_skipped == before_snap.canonical_skipped
 
-        # 단독 요청(공유 대기자 없음)도 정상 처리되고 보관 켜짐 출력과 바이트가 같아야 한다.
+        # 단독 요청(공유 대기자 없음)은 정본 전달을 생략해야 하며(변이 m3b 검출), 출력 바이트는 같아야 한다.
         solo = client.post("/v1/convert", files={"file": ("solo.csv", b"k,v\n1,alpha\n")}, data={"outputs": "markdown"})
         assert solo.status_code == 200
         expected_md = to_markdown(api.parse(b"k,v\n1,alpha\n", "solo.csv"))
         assert solo.text == expected_md
+        after_solo = app.state.pool.snapshot()
+        assert after_solo.canonical_skipped == after_shared.canonical_skipped + 1
+        assert after_solo.canonical_delivered == after_shared.canonical_delivered
+
+        # 방금 해제된 같은 키로 곧바로 다시 요청해도 경합 없이 정상 처리된다.
+        solo_again = client.post(
+            "/v1/convert", files={"file": ("solo.csv", b"k,v\n1,alpha\n")}, data={"outputs": "markdown"}
+        )
+        assert solo_again.status_code == 200
+        assert solo_again.text == expected_md
 
 
 def test_req_srv_031_external_sigkill_returns_engine_crash_and_next_request_succeeds() -> None:
@@ -311,6 +327,8 @@ def test_req_srv_031_external_sigkill_returns_engine_crash_and_next_request_succ
         req_thread = threading.Thread(target=run_request)
         req_thread.start()
         wait_until(lambda: app.state.pool.snapshot().workers_busy == 1, timeout=10.0)
+        # 작업자가 job_started를 보내고 실제 변환에 들어간 뒤 SIGKILL을 보낸다.
+        time.sleep(0.15)
         os.kill(victim_pid, signal.SIGKILL)
         req_thread.join(timeout=15.0)
 
@@ -379,11 +397,19 @@ def test_req_srv_031_ocr_model_preload_in_pool_workers_matches_direct_output(
         app_ocr = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
         with TestClient(app_ocr) as client:
             assert app_ocr.state.pool.wait_until_warm(timeout=20.0)
+            wait_until(lambda: app_ocr.state.readiness.check_count >= 1, timeout=20.0)
             assert app_ocr.state.pool.snapshot().ocr_preloaded_workers == 1
-            resp = client.post("/v1/convert", files={"file": ("sample.png", png)}, data={"outputs": "markdown"})
-            assert resp.status_code == 200
-            assert "HELLO" in resp.text
-            assert resp.text == direct_md
+            pids_before = set(app_ocr.state.pool.worker_pids())
+            replacements_before = app_ocr.state.pool.snapshot().replacements
+
+            resp1 = client.post("/v1/convert", files={"file": ("sample1.png", png)}, data={"outputs": "markdown"})
+            resp2 = client.post("/v1/convert", files={"file": ("sample2.png", png)}, data={"outputs": "markdown"})
+            assert resp1.status_code == 200 and resp2.status_code == 200
+            assert "HELLO" in resp1.text
+            assert resp1.text == direct_md and resp2.text == direct_md
+            # ONNX 메모리 아레나 축소 덕분에 일반 이미지 OCR 뒤에도 작업자가 교체되지 않고 풀을 재사용한다(O1).
+            assert set(app_ocr.state.pool.worker_pids()) == pids_before
+            assert app_ocr.state.pool.snapshot().replacements == replacements_before
 
 
 def test_req_srv_031_serve_cli_flags_and_env_vars_validate_limits(monkeypatch: pytest.MonkeyPatch) -> None:

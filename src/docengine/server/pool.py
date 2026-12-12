@@ -52,6 +52,7 @@ from docengine.engines.worker import (
     _limit_blas_threads,
     _SubprocessChild,
     apply_job_address_space_limit,
+    configure_server_allocator,
     current_rss_bytes,
     release_unused_heap,
     restore_address_space_limit,
@@ -110,12 +111,34 @@ def _preload_ocr_session() -> bool:
     if not model_dir or not _image_extra_installed():
         return False
     try:
+        import onnxruntime  # type: ignore[import-untyped]
+
         from docengine.engines.image.ocr import OnnxPageOcr
 
         preloaded = OnnxPageOcr.from_environment()
     except (ImportError, ParseError):
         # 모델 파일이 없거나 손상된 경우 작업자 시작을 막지 않고, 이미지 변환 시 기존처럼 MISSING_COMPONENT를 낸다.
         return False
+
+    # ONNX Runtime CPU 메모리 아레나가 첫 추론 뒤 수백 MiB를 유지해 VmSize 교체 문턱에 걸리지 않도록
+    # 추론 완료마다 유휴 아레나를 운영체제로 되돌린다(출력 바이트는 동일, O1).
+    shrink_options = onnxruntime.RunOptions()
+    shrink_options.add_run_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0")
+    for attr_name in vars(preloaded):
+        session = getattr(preloaded, attr_name)
+        if isinstance(session, onnxruntime.InferenceSession):
+            orig_run = session.run
+
+            def _shrinking_run(
+                output_names: Any,
+                input_feed: Any,
+                run_options: Any = None,
+                *,
+                _orig: Any = orig_run,
+            ) -> Any:
+                return _orig(output_names, input_feed, shrink_options if run_options is None else run_options)
+
+            session.run = _shrinking_run
 
     original = OnnxPageOcr.from_environment
 
@@ -276,6 +299,7 @@ def _run_pooled_call_job(
 
 def _pool_worker_loop(inputs: Connection, channel: Connection, preload_ocr: bool) -> None:
     _limit_blas_threads()
+    configure_server_allocator()
     ocr_preloaded = _preload_ocr_session() if preload_ocr else False
     # 작업자 시작과 모델 적재 직후 주소 공간을 한 번 고정해, 뒤 작업이 남긴 힙만큼 상한이 오르지 않게 막는다.
     startup_vm = _current_vm_bytes()
@@ -441,26 +465,34 @@ def _spawn_subprocess_worker(
     start_timeout: float,
     command_factory: WorkerCommandFactory | None = None,
 ) -> _WorkerProcess:
-    preparation = spawn.get_preparation_data("docengine-pool-worker")
-    preparation["authkey"] = bytes(preparation["authkey"])
-    for key in ("init_main_from_name", "init_main_from_path"):
-        preparation.pop(key, None)
-
-    input_read, input_write = os.pipe()
-    result_read, result_write = os.pipe()
-    lifeline_read, lifeline_write = os.pipe()
-    sentinel_read, sentinel_write = os.pipe()
-    child_fds = (input_read, result_write, lifeline_read, sentinel_write)
-    command = (command_factory or _default_worker_command)(child_fds)
+    opened_fds: list[int] = []
     try:
+        preparation = spawn.get_preparation_data("docengine-pool-worker")
+        preparation["authkey"] = bytes(preparation["authkey"])
+        for key in ("init_main_from_name", "init_main_from_path"):
+            preparation.pop(key, None)
+
+        input_read, input_write = os.pipe()
+        opened_fds.extend((input_read, input_write))
+        result_read, result_write = os.pipe()
+        opened_fds.extend((result_read, result_write))
+        lifeline_read, lifeline_write = os.pipe()
+        opened_fds.extend((lifeline_read, lifeline_write))
+        sentinel_read, sentinel_write = os.pipe()
+        opened_fds.extend((sentinel_read, sentinel_write))
+        child_fds = (input_read, result_write, lifeline_read, sentinel_write)
+        command = (command_factory or _default_worker_command)(child_fds)
         popen = subprocess.Popen(command, pass_fds=child_fds)
     except BaseException as exc:
-        for fd in (input_write, result_read, lifeline_write, sentinel_read):
-            os.close(fd)
+        for fd in opened_fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         raise _WorkerStartFailed(f"작업자 프로세스를 띄우지 못했다: {exc}") from exc
-    finally:
-        for fd in child_fds:
-            os.close(fd)
+
+    for fd in child_fds:
+        os.close(fd)
 
     child: _Child = _SubprocessChild(popen, lifeline_write, sentinel_read)
     inputs = Connection(input_write, readable=False)
@@ -473,16 +505,20 @@ def _spawn_subprocess_worker(
 
 
 def _spawn_mp_worker(preload_ocr: bool, start_timeout: float) -> _WorkerProcess:
-    reader, writer = _SPAWN.Pipe(duplex=False)
-    input_reader, input_writer = _SPAWN.Pipe(duplex=False)
-    process = _SPAWN.Process(target=_spawn_pool_worker_main, args=(input_reader, writer, preload_ocr), daemon=True)
+    opened_conns: list[Connection] = []
     try:
+        reader, writer = _SPAWN.Pipe(duplex=False)
+        opened_conns.extend((reader, writer))
+        input_reader, input_writer = _SPAWN.Pipe(duplex=False)
+        opened_conns.extend((input_reader, input_writer))
+        process = _SPAWN.Process(target=_spawn_pool_worker_main, args=(input_reader, writer, preload_ocr), daemon=True)
         process.start()
     except BaseException as exc:
-        reader.close()
-        writer.close()
-        input_reader.close()
-        input_writer.close()
+        for conn in opened_conns:
+            try:
+                conn.close()
+            except OSError:
+                pass
         raise _WorkerStartFailed(f"작업자 프로세스를 띄우지 못했다: {exc}") from exc
     writer.close()
     input_reader.close()
@@ -541,6 +577,8 @@ class PoolSnapshot:
     replacements: int
     consecutive_start_failures: int
     ocr_preloaded_workers: int
+    canonical_delivered: int = 0
+    canonical_skipped: int = 0
 
 
 class PooledEngineRun:
@@ -561,6 +599,7 @@ class PooledEngineRun:
         stream_pages: bool,
         conditional_canonical: bool,
         on_need_canonical: CanonicalNeeded | None,
+        stop_event: threading.Event | None = None,
     ) -> None:
         self._pool = pool
         self._worker = worker
@@ -569,6 +608,7 @@ class PooledEngineRun:
         self._stream_pages = stream_pages
         self._conditional_canonical = conditional_canonical
         self._on_need_canonical = on_need_canonical
+        self._stop_event = stop_event
         self._pages: list[Page] = []
         self.images: dict[str, tuple[bytes, str]] = {}
         self._result: Canonical | None = None
@@ -578,18 +618,19 @@ class PooledEngineRun:
         self._error: ParseError | None = None
         self.in_output_stage = False
         self._started = False
+        self._retried_pre_start = False
         self._killed = False
         self._released = False
         self._tainted = False
         self._lock = threading.Lock()
 
         run_options = RunOptions(memory_limit_bytes(detection.format), warnings, finish, deliver_canonical)
-        payload = ForkingPickler.dumps(
+        self._payload: memoryview | None = ForkingPickler.dumps(
             ("engine", engine, data, options, limits, detection, run_options, stream_pages, conditional_canonical)
         )
         self._send_errors: list[BaseException] = []
         self._sender = threading.Thread(
-            target=_send_bytes_safely, args=(worker.inputs, payload, self._send_errors), daemon=True
+            target=_send_bytes_safely, args=(worker.inputs, self._payload, self._send_errors), daemon=True
         )
         self._sender.start()
         self._deadline = time.monotonic() + limits.max_seconds + _KILL_GRACE_SECONDS
@@ -651,6 +692,37 @@ class PooledEngineRun:
         self._result = None
         self.images = {}
         self._finished = _NOT_FINISHED
+        self._payload = None
+
+    def _retry_with_fresh_worker(self) -> bool:
+        """job_started 이전에 유휴 작업자가 죽은 경우 새 작업자로 한 번 다시 보낸다(m1)."""
+        with self._lock:
+            if self._started or self._killed or self._released or self._retried_pre_start or not self._payload:
+                return False
+            self._retried_pre_start = True
+            dead_worker = self._worker
+            payload = self._payload
+        dead_worker.kill()
+        self._sender.join(timeout=_JOIN_SECONDS)
+        self._pool._discard_busy(dead_worker)
+        try:
+            fresh = self._pool._acquire(
+                self._stop_event,
+                acquire_timeout=max(0.0, self._deadline - time.monotonic()),
+            )
+        except ParseError:
+            return False
+        with self._lock:
+            if self._killed or self._released:
+                self._pool._discard_busy(fresh)
+                return False
+            self._worker = fresh
+        self._send_errors = []
+        self._sender = threading.Thread(
+            target=_send_bytes_safely, args=(fresh.inputs, payload, self._send_errors), daemon=True
+        )
+        self._sender.start()
+        return True
 
     def _release_worker(self, tainted: bool) -> None:
         with self._lock:
@@ -682,12 +754,15 @@ class PooledEngineRun:
         try:
             message = self._worker.reader.recv()
         except _CHANNEL_CLOSED:
+            if self._retry_with_fresh_worker():
+                return
             self._tainted = True
             self._worker.terminate_and_reap(graceful=False)
             self._fail(_crashed(self._worker.exitcode, True))
         kind = message[0]
         if kind == "job_started":
             self._started = True
+            self._payload = None
         elif kind == "page":
             self._pages.append(message[1])
         elif kind == "image":
@@ -717,6 +792,8 @@ class PooledEngineRun:
         elif kind == "done_full":
             self._result = message[1]
             self.images = message[2]
+            if self._conditional_canonical:
+                self._pool._record_canonical_outcome(delivered=True)
             self._ended = True
             self._release_worker(tainted=False)
         elif kind == "done":
@@ -726,6 +803,8 @@ class PooledEngineRun:
                 self._result = _completed(canonical, live_pages, self._warnings)
             else:
                 self._result = None
+                if self._conditional_canonical:
+                    self._pool._record_canonical_outcome(delivered=False)
             self._ended = True
             self._release_worker(tainted=False)
         elif kind == "error":
@@ -754,22 +833,57 @@ class PooledCall:
         task: Callable[..., Any],
         arguments: tuple[Any, ...],
         fmt: FormatCode | None,
+        *,
+        stop_event: threading.Event | None = None,
     ) -> None:
         self._pool = pool
         self._worker = worker
         self._limits = limits_for(fmt)
+        self._stop_event = stop_event
+        self._started = False
+        self._retried_pre_start = False
         self._killed = False
         self._tainted = False
         self._released = False
         self._done = False
         self._lock = threading.Lock()
-        payload = ForkingPickler.dumps(("call", task, arguments, memory_limit_bytes(fmt)))
+        self._payload: memoryview | None = ForkingPickler.dumps(("call", task, arguments, memory_limit_bytes(fmt)))
         self._send_errors: list[BaseException] = []
         self._sender = threading.Thread(
-            target=_send_bytes_safely, args=(worker.inputs, payload, self._send_errors), daemon=True
+            target=_send_bytes_safely, args=(worker.inputs, self._payload, self._send_errors), daemon=True
         )
         self._sender.start()
         self._deadline = time.monotonic() + self._limits.max_seconds + _KILL_GRACE_SECONDS
+
+    def _retry_with_fresh_worker(self) -> bool:
+        with self._lock:
+            if self._started or self._killed or self._released or self._retried_pre_start or not self._payload:
+                return False
+            self._retried_pre_start = True
+            dead_worker = self._worker
+            payload = self._payload
+        dead_worker.kill()
+        self._sender.join(timeout=_JOIN_SECONDS)
+        self._pool._discard_busy(dead_worker)
+        try:
+            fresh = self._pool._acquire(
+                self._stop_event,
+                priority=True,
+                acquire_timeout=max(0.0, self._deadline - time.monotonic()),
+            )
+        except ParseError:
+            return False
+        with self._lock:
+            if self._killed or self._released:
+                self._pool._discard_busy(fresh)
+                return False
+            self._worker = fresh
+        self._send_errors = []
+        self._sender = threading.Thread(
+            target=_send_bytes_safely, args=(fresh.inputs, payload, self._send_errors), daemon=True
+        )
+        self._sender.start()
+        return True
 
     def result(self) -> Any:
         try:
@@ -781,11 +895,15 @@ class PooledCall:
                 try:
                     message = self._worker.reader.recv()
                 except _CHANNEL_CLOSED:
+                    if self._retry_with_fresh_worker():
+                        continue
                     self._tainted = True
                     self._worker.terminate_and_reap(graceful=False)
                     raise _crashed(self._worker.exitcode, True) from None
                 kind = message[0]
                 if kind == "job_started":
+                    self._started = True
+                    self._payload = None
                     continue
                 if kind == "done":
                     self._done = True
@@ -814,6 +932,7 @@ class PooledCall:
             if self._released:
                 return
             self._released = True
+            self._payload = None
             discard = self._tainted or self._killed or not self._done
         if discard:
             self._worker.kill()
@@ -886,6 +1005,7 @@ class WorkerPool:
         self._high_waiters: deque[threading.Event] = deque()
         self._normal_waiters: deque[threading.Event] = deque()
         self._retiring = 0
+        self._lingering_retiring: list[_WorkerProcess] = []
         self._spawning = 0
 
         self._started = False
@@ -893,6 +1013,8 @@ class WorkerPool:
         self._pool_ready = True
         self._consecutive_start_failures = 0
         self._replacements = 0
+        self._canonical_delivered = 0
+        self._canonical_skipped = 0
         self._supervisor: threading.Thread | None = None
 
         self._self_ref = weakref.ref(self)
@@ -913,6 +1035,13 @@ class WorkerPool:
             self._command_factory = factory
         self._wake_supervisor.set()
 
+    def _record_canonical_outcome(self, *, delivered: bool) -> None:
+        with self._lock:
+            if delivered:
+                self._canonical_delivered += 1
+            else:
+                self._canonical_skipped += 1
+
     def snapshot(self) -> PoolSnapshot:
         with self._lock:
             live_idle = [w for w in self._idle if w.is_alive()]
@@ -927,6 +1056,8 @@ class WorkerPool:
                 replacements=self._replacements,
                 consecutive_start_failures=self._consecutive_start_failures,
                 ocr_preloaded_workers=sum(1 for w in all_live if w.ocr_preloaded),
+                canonical_delivered=self._canonical_delivered,
+                canonical_skipped=self._canonical_skipped,
             )
 
     def worker_pids(self) -> list[int]:
@@ -973,10 +1104,17 @@ class WorkerPool:
             return bool(self._high_waiters) and self._high_waiters[0] is ticket
         return not self._high_waiters and bool(self._normal_waiters) and self._normal_waiters[0] is ticket
 
-    def _acquire(self, stop_event: threading.Event | None = None, *, priority: bool = False) -> _WorkerProcess:
+    def _acquire(
+        self,
+        stop_event: threading.Event | None = None,
+        *,
+        priority: bool = False,
+        acquire_timeout: float | None = None,
+    ) -> _WorkerProcess:
         self.ensure_started()
         queue = self._high_waiters if priority else self._normal_waiters
         ticket: threading.Event | None = None
+        deadline = None if acquire_timeout is None else time.monotonic() + acquire_timeout
         try:
             while True:
                 dead_worker: _WorkerProcess | None = None
@@ -985,7 +1123,9 @@ class WorkerPool:
                     if self._closed:
                         raise ParseError(ErrorCode.BUSY, "변환 서버가 종료 중이다")
                     if stop_event is not None and stop_event.is_set():
-                        raise ParseError(ErrorCode.ENGINE_CRASH, "작업이 취소됐다")
+                        raise ParseError(ErrorCode.BUSY, "작업자 슬롯 대기 중 취소됐다")
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise ParseError(ErrorCode.BUSY, "작업자 풀 슬롯 대기 시간을 넘었다")
                     if ticket is None:
                         can_take_now = not self._high_waiters and (priority or not self._normal_waiters)
                         if can_take_now and self._idle:
@@ -1025,7 +1165,10 @@ class WorkerPool:
                     self._finish_retire(dead_worker, graceful=False)
                     continue
                 if wait_ticket is not None:
-                    wait_ticket.wait(timeout=_WAIT_POLL_SECONDS)
+                    wait_s = _WAIT_POLL_SECONDS
+                    if deadline is not None:
+                        wait_s = min(wait_s, max(0.0, deadline - time.monotonic()))
+                    wait_ticket.wait(timeout=wait_s)
         finally:
             if ticket is not None:
                 with self._available:
@@ -1049,9 +1192,10 @@ class WorkerPool:
         conditional_canonical: bool = False,
         on_need_canonical: CanonicalNeeded | None = None,
         stop_event: threading.Event | None = None,
+        acquire_timeout: float | None = None,
     ) -> PooledEngineRun:
         prepared = prepare_run(data, filename, options, registry)
-        worker = self._acquire(stop_event)
+        worker = self._acquire(stop_event, acquire_timeout=acquire_timeout)
         try:
             return PooledEngineRun(
                 self,
@@ -1067,6 +1211,7 @@ class WorkerPool:
                 stream_pages,
                 conditional_canonical,
                 on_need_canonical,
+                stop_event=stop_event,
             )
         except BaseException:
             self._discard_busy(worker)
@@ -1083,7 +1228,7 @@ class WorkerPool:
         # 공유·보관 결과의 짧은 출력 생성은 새 변환 대기자보다 우선 배정해 꼬리 지연을 줄인다.
         worker = self._acquire(stop_event, priority=True)
         try:
-            return PooledCall(self, worker, task, arguments, fmt)
+            return PooledCall(self, worker, task, arguments, fmt, stop_event=stop_event)
         except BaseException:
             self._discard_busy(worker)
             raise
@@ -1131,14 +1276,37 @@ class WorkerPool:
         self._finish_retire(worker, graceful=False)
 
     def _finish_retire(self, worker: _WorkerProcess, *, graceful: bool) -> None:
-        # 반드시 이전 프로세스를 거둔 뒤에 슬롯을 비워 동시 프로세스 수가 max_active를 넘지 않게 지킨다.
-        try:
-            worker.terminate_and_reap(graceful=graceful)
-        finally:
-            with self._available:
+        # 반드시 이전 프로세스를 거둔 뒤에 슬롯을 비워 동시 프로세스 수가 max_active를 넘지 않게 지킨다(m8).
+        worker.terminate_and_reap(graceful=graceful)
+        still_alive = worker.is_alive()
+        with self._available:
+            if still_alive:
+                self._lingering_retiring.append(worker)
+            else:
                 self._retiring -= 1
+            self._available.notify_all()
+        self._wake_supervisor.set()
+
+    def _reap_lingering_retiring(self) -> None:
+        with self._available:
+            if not self._lingering_retiring:
+                return
+            candidates = list(self._lingering_retiring)
+            self._lingering_retiring.clear()
+        still_alive: list[_WorkerProcess] = []
+        reaped = 0
+        for worker in candidates:
+            worker.terminate_and_reap(graceful=False)
+            if worker.is_alive():
+                still_alive.append(worker)
+            else:
+                reaped += 1
+        with self._available:
+            if still_alive:
+                self._lingering_retiring.extend(still_alive)
+            if reaped:
+                self._retiring -= reaped
                 self._available.notify_all()
-            self._wake_supervisor.set()
 
     def _reap_dead_idle_workers(self) -> None:
         dead: list[_WorkerProcess] = []
@@ -1161,6 +1329,7 @@ class WorkerPool:
     def _supervisor_loop(self) -> None:
         while True:
             self._wake_supervisor.clear()
+            self._reap_lingering_retiring()
             self._reap_dead_idle_workers()
             with self._lock:
                 if self._closed:
@@ -1177,7 +1346,7 @@ class WorkerPool:
             spawned: _WorkerProcess | None = None
             try:
                 spawned = _spawn_worker_process(self._preload_ocr, self._start_timeout, command_factory)
-            except _WorkerStartFailed:
+            except Exception:  # noqa: BLE001 - EMFILE 등 예기치 않은 기동 예외로 감독 스레드가 죽지 않게 시작 실패로 집계한다(S1)
                 spawned = None
 
             backoff: float | None = None

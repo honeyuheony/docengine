@@ -82,6 +82,9 @@ docengine serve --host 127.0.0.1 --port 8000 \
 | `--max-waiting` | `DOCENGINE_SERVER_MAX_WAITING` | `8` | 대기열 상한. 넘으면 `503 BUSY`와 `Retry-After`를 돌려준다 |
 | `--timeout-seconds` | `DOCENGINE_SERVER_TIMEOUT_SECONDS` | `300` | 요청 처리 시간 상한(초). 정상 종료 대기(`drain_seconds`)의 기본값이기도 하다 |
 | `--max-jobs-per-worker` | `DOCENGINE_SERVER_MAX_JOBS_PER_WORKER` | `100` | 작업자 하나가 이 건수를 처리하면 교체한다 |
+| (환경 변수 전용) | `DOCENGINE_SERVER_MAX_WORKER_RSS_MIB` | `1024` | 작업 종료 후 작업자 RSS가 이 값(MiB)을 넘으면 교체한다 |
+| (환경 변수 전용) | `DOCENGINE_SERVER_READY_INTERVAL_SECONDS` | `60` | `/v1/ready` 배경 표본 점검 주기(초, `0`이면 시작 시 한 번만 점검) |
+| (환경 변수 전용) | `DOCENGINE_SERVER_DRAIN_SECONDS` | `timeout_seconds` | `SIGTERM` 수신 뒤 진행 중인 요청을 기다리는 상한(초) |
 
 - 같은 설정을 옵션과 환경 변수에 모두 주면 명령줄 옵션이 우선한다. 0 이하이거나 숫자가 아닌 잘못된 값(`--max-waiting`은 음수)을 주면 시작 시 종료 코드 2로 끝난다.
 - **미리 띄운 작업자 풀**: 서버 안의 모든 엔진 실행과 공유·보관 출력 생성은 `max_active`개의 미리 띄운 작업자에서 돌아, 엔진·출력 프로세스 수가 `max_active`를 넘지 않는다(작업자가 띄우는 LibreOffice 컨테이너는 따로 센다). `DOCENGINE_OCR_MODEL_DIR`과 `image` extras가 있으면 작업자 시작 시 OCR 세션을 미리 적재한다. 작업자는 처리 건수 도달, `LIMIT_EXCEEDED`·시간 초과·클라이언트 끊김에 따른 강제 중단, 비정상 종료, 작업 뒤 RSS(`1024MiB`)·주소 공간 증가(`256MiB`) 초과 때 버리고 새 작업자로 교체한다. 작업자 시작이 연속 3회 실패하면 풀은 준비 안 됨 상태가 되며, 지수 간격으로 재시도하다 한 번 성공하면 복구한다.

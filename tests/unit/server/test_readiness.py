@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from typing import Any
 
@@ -27,6 +28,21 @@ class _FailingPdfEngine(Engine):
 
     def parse(self, data: bytes, options: EngineOptions, ctx: EngineContext) -> Canonical:
         raise ParseError(ErrorCode.CORRUPT, "점검 실패 유도")
+
+
+class _HangingPdfEngine(Engine):
+    name = "hanging-pdf"
+    version = "0"
+    formats = frozenset({FormatCode.PDF})
+
+    def parse(self, data: bytes, options: EngineOptions, ctx: EngineContext) -> Canonical:
+        time.sleep(10.0)
+        raise ParseError(ErrorCode.CORRUPT, "unreachable")
+
+
+def _sleep_worker(seconds: float) -> str:
+    time.sleep(seconds)
+    return "slept"
 
 
 def test_probe_samples_includes_docx_only_among_libreoffice_formats() -> None:
@@ -121,6 +137,57 @@ def test_readiness_monitor_returns_503_when_draining_or_pool_not_ready() -> None
         assert status_drain == 503
         assert body_drain["ready"] is False
         assert body_drain["draining"] is True
+    finally:
+        monitor.stop()
+        pool.close()
+
+
+def test_busy_pool_does_not_flip_ready_to_503() -> None:
+    """O2: 풀이 정상 가동 중이고 작업자가 모두 요청 처리로 바빠도 /v1/ready가 503 ENGINE_CRASH로 바뀌지 않는다."""
+    pool = WorkerPool(1, max_jobs_per_worker=50, preload_ocr=False)
+    monitor = ReadinessMonitor(pool, interval_seconds=0.0, probe_timeout=0.8)
+    try:
+        pool.start()
+        assert pool.wait_until_warm(timeout=15.0)
+        monitor.run_once()
+        assert monitor.response(draining=False)[0] == 200
+
+        # 유일한 작업자 1개를 2.5초 동안 점유한 채 probe_timeout=0.8초로 배경 점검을 돌린다.
+        blocker = threading.Thread(target=lambda: pool.call(_sleep_worker, (2.5,), FormatCode.TXT).result())
+        blocker.start()
+        _wait_until(lambda: pool.snapshot().workers_busy == 1, timeout=5.0)
+        try:
+            monitor.run_once()
+            status, body = monitor.response(draining=False)
+            assert status == 200, body
+            assert body["ready"] is True
+            assert body["formats"]["hwp5"]["ok"] is True
+            assert body["formats"]["pdf"]["ok"] is True
+        finally:
+            blocker.join(timeout=10.0)
+    finally:
+        monitor.stop()
+        pool.close()
+
+
+def test_hung_probe_inside_worker_returns_503_timeout() -> None:
+    """O2: 작업자를 배정받은 뒤 극소 표본 변환 자체가 멈추면 TIMEOUT으로 실패해 503을 돌려준다."""
+    registry = EngineRegistry()
+    from docengine.engines.hwp import HwpEngine
+
+    registry.register(HwpEngine())
+    registry.register(_HangingPdfEngine())
+    pool = WorkerPool(1, max_jobs_per_worker=50, preload_ocr=False)
+    monitor = ReadinessMonitor(pool, interval_seconds=0.0, registry=registry, probe_timeout=0.8)
+    try:
+        pool.start()
+        assert pool.wait_until_warm(timeout=15.0)
+        monitor.run_once()
+        status, body = monitor.response(draining=False)
+        assert status == 503
+        assert body["ready"] is False
+        assert body["formats"]["pdf"]["ok"] is False
+        assert body["formats"]["pdf"]["error"] == "TIMEOUT"
     finally:
         monitor.stop()
         pool.close()

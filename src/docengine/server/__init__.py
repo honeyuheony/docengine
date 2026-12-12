@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import dataclasses
 import gc
 import hashlib
 import hmac
@@ -55,7 +54,18 @@ from docengine.model import (
     page_from_json,
     to_json,
 )
-from docengine.package import file_sealer, read_package, stream_files, stream_head, tail_files
+from docengine.package import (
+    _image_name,
+    _json,
+    _known_metadata,
+    _page_sizes,
+    _relative_href,
+    file_sealer,
+    read_package,
+    stream_files,
+    stream_head,
+    tail_files,
+)
 from docengine.server.pool import (
     DEFAULT_MAX_JOBS_PER_WORKER,
     DEFAULT_MAX_WORKER_RSS_MIB,
@@ -86,13 +96,6 @@ WAIT_POLL_SECONDS = 0.05
 _TAR_END = b"\0" * 1024
 Converted = tuple[Canonical, dict[str, tuple[bytes, str]]]
 _MEDIA_TYPES = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "bmp": "image/bmp", "svg": "image/svg+xml"}
-_IMAGE_EXTENSIONS = {
-    "image/png": "png",
-    "image/jpeg": "jpg",
-    "image/gif": "gif",
-    "image/bmp": "bmp",
-    "image/svg+xml": "svg",
-}
 
 ENV_MAX_ACTIVE = "DOCENGINE_SERVER_MAX_ACTIVE"
 ENV_MAX_WAITING = "DOCENGINE_SERVER_MAX_WAITING"
@@ -724,8 +727,8 @@ def _package_tail_and_meta(canonical: Canonical) -> tuple[list[tuple[str, bytes]
     meta = {
         "page_count": len(canonical.pages or ()),
         "toc": table_of_contents(canonical),
-        "page_sizes": [[page.width, page.height] for page in canonical.pages or ()],
-        "metadata": {k: v for k, v in dataclasses.asdict(canonical.metadata).items() if v is not None},
+        "page_sizes": _page_sizes(canonical),
+        "metadata": _known_metadata(canonical),
     }
     return tail_files(canonical), meta
 
@@ -736,7 +739,7 @@ def _stream_pooled_package_files(
     images: Mapping[str, tuple[bytes, str]],
     finish_tail: Callable[[], tuple[list[tuple[str, bytes]], dict[str, Any]]],
 ) -> Iterator[tuple[str, bytes]]:
-    """정본 객체를 서버 힙에 올리지 않고 stream_files와 바이트까지 같은 패키지 흐름을 만든다."""
+    """정본 객체를 서버 힙에 올리지 않고 docengine.package 규칙과 바이트까지 같은 패키지 흐름을 만든다."""
     digests: dict[str, str] = {}
 
     def recorded(name: str, content: bytes) -> tuple[str, bytes]:
@@ -746,24 +749,16 @@ def _stream_pooled_package_files(
     yield recorded("head.json", head)
     stored: set[str] = set()
     for page in pages:
-        yield recorded(
-            f"pages/{page.page:04d}.svg",
-            page_svg(page, images, lambda ref, media: f"../images/{ref}.{_IMAGE_EXTENSIONS.get(media, 'bin')}").encode(
-                "utf-8"
-            ),
-        )
+        yield recorded(f"pages/{page.page:04d}.svg", page_svg(page, images, _relative_href).encode("utf-8"))
         for item in iter_draw_items(page.items):
             if isinstance(item, Image) and item.ref in images and item.ref not in stored:
                 stored.add(item.ref)
                 data, media_type = images[item.ref]
-                yield recorded(f"images/{item.ref}.{_IMAGE_EXTENSIONS.get(media_type, 'bin')}", data)
+                yield recorded(_image_name(item.ref, media_type), data)
     tail, complete_meta = finish_tail()
     for name, content in tail:
         yield recorded(name, content)
-    complete_payload = json.dumps(
-        {**complete_meta, "files": digests}, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    ).encode("utf-8")
-    yield "complete.json", complete_payload
+    yield "complete.json", _json({**complete_meta, "files": digests})
 
 
 def _outputs_body(canonical: Canonical, outputs: set[str], filename: str) -> tuple[bytes, str]:
@@ -1010,7 +1005,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             drain.stop_active(ParseError(ErrorCode.BUSY, "변환 서버가 정상 종료 시간을 넘어 작업을 중단했다"))
             if callable(prev_sigterm):
                 prev_sigterm(signal.SIGTERM, None)
-            elif prev_sigterm == signal.SIG_DFL and installed_sigterm:
+            elif installed_sigterm and prev_sigterm != signal.SIG_IGN:
                 await run_in_threadpool(close_runtime)
                 signal.signal(signal.SIGTERM, signal.SIG_DFL)
                 signal.raise_signal(signal.SIGTERM)
@@ -1018,11 +1013,15 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         def on_sigterm(signum: int, frame: Any) -> None:
             nonlocal drain_task
             if not drain.begin_drain():
-                # 두 번째 SIGTERM이면 대기를 멈추고 즉시 uvicorn 종료로 넘긴다.
+                # 두 번째 SIGTERM이면 대기를 멈추고 즉시 종료로 넘긴다(m5).
                 def _force_stop() -> None:
                     if drain_task is not None:
                         drain_task.cancel()
                     drain.stop_active(ParseError(ErrorCode.BUSY, "변환 서버 종료 신호로 작업을 중단했다"))
+                    if installed_sigterm and not callable(prev_sigterm) and prev_sigterm != signal.SIG_IGN:
+                        close_runtime()
+                        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+                        signal.raise_signal(signum)
 
                 loop.call_soon_threadsafe(_force_stop)
                 if callable(prev_sigterm):
@@ -1038,8 +1037,9 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
 
         if hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread():
             prev_sigterm = signal.getsignal(signal.SIGTERM)
-            signal.signal(signal.SIGTERM, on_sigterm)
-            installed_sigterm = True
+            if prev_sigterm != signal.SIG_IGN:
+                signal.signal(signal.SIGTERM, on_sigterm)
+                installed_sigterm = True
 
         try:
             yield

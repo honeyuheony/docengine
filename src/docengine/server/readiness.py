@@ -18,7 +18,7 @@ from functools import cache
 from typing import Any
 
 from docengine.engines import REGISTRY, EngineOptions, EngineRegistry
-from docengine.errors import ParseError
+from docengine.errors import ErrorCode, ParseError
 from docengine.model import FormatCode
 from docengine.server.pool import WorkerPool
 
@@ -312,6 +312,8 @@ class ReadinessMonitor:
         """설치된 점검 대상 형식을 풀 작업자로 한 번씩 변환해 결과를 저장한다."""
         samples = probe_samples(self._registry)
         results: dict[str, dict[str, Any]] = {}
+        with self._lock:
+            previous_formats = {name: dict(entry) for name, entry in self._formats.items()}
         if not self._pool.wait_until_warm(timeout=min(self._probe_timeout, 10.0)) and not self._pool.is_ready:
             for fmt, _, _ in samples:
                 results[fmt.value] = {"ok": False, "duration_ms": 0.0, "error": "POOL_NOT_READY"}
@@ -322,11 +324,9 @@ class ReadinessMonitor:
             if self._stop_event.is_set():
                 return results
             started = time.monotonic()
-            probe_stop = threading.Event()
-            timer = threading.Timer(self._probe_timeout, probe_stop.set)
-            timer.daemon = True
-            timer.start()
             handle = None
+            exec_timer: threading.Timer | None = None
+            exec_timed_out = threading.Event()
             try:
                 if self._stop_event.is_set() or not self._pool.is_ready:
                     results[fmt.value] = {
@@ -342,26 +342,50 @@ class ReadinessMonitor:
                     registry=self._registry,
                     deliver_canonical=False,
                     stream_pages=False,
-                    stop_event=probe_stop,
+                    stop_event=self._stop_event,
+                    acquire_timeout=self._probe_timeout,
                 )
                 with self._lock:
                     self._active_handle = handle
                 if self._stop_event.is_set():
                     handle.kill()
                     return results
+
+                def _abort_probe(target: Any = handle, flag: threading.Event = exec_timed_out) -> None:
+                    flag.set()
+                    target.kill()
+
+                # 실행 시간 상한은 작업자를 배정받은 뒤부터 센다(포화 대기 시간과 분리, O2).
+                exec_timer = threading.Timer(self._probe_timeout, _abort_probe)
+                exec_timer.daemon = True
+                exec_timer.start()
                 handle.optional_result()
                 results[fmt.value] = {
                     "ok": True,
                     "duration_ms": round((time.monotonic() - started) * 1000.0, 1),
                 }
             except ParseError as error:
+                if self._stop_event.is_set():
+                    return results
+                if handle is None and error.code is ErrorCode.BUSY:
+                    # 풀이 정상 가동 중이지만 모든 작업자가 요청 처리로 바빠 슬롯 대기가 끝난 경우(O2).
+                    pool_snap = self._pool.snapshot()
+                    if pool_snap.ready and pool_snap.workers_alive > 0 and fmt.value in previous_formats:
+                        results[fmt.value] = previous_formats[fmt.value]
+                        continue
+                    err_code = "BUSY" if pool_snap.ready else "POOL_NOT_READY"
+                elif exec_timed_out.is_set():
+                    err_code = ErrorCode.TIMEOUT.value
+                else:
+                    err_code = error.code.value
                 results[fmt.value] = {
                     "ok": False,
                     "duration_ms": round((time.monotonic() - started) * 1000.0, 1),
-                    "error": error.code.value,
+                    "error": err_code,
                 }
             finally:
-                timer.cancel()
+                if exec_timer is not None:
+                    exec_timer.cancel()
                 with self._lock:
                     self._active_handle = None
                 if handle is not None:

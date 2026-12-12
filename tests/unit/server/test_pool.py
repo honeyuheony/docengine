@@ -222,6 +222,8 @@ def test_pool_external_sigkill_returns_engine_crash_and_recovers() -> None:
         worker_thread = threading.Thread(target=run_slow)
         worker_thread.start()
         _wait_until(lambda: pool.snapshot().workers_busy == 1)
+        # 작업자가 job_started를 보낸 뒤 실행 중 상태에서 SIGKILL이 닿도록 잠시 기다린다.
+        time.sleep(0.15)
         os.kill(victim_pid, signal.SIGKILL)
         worker_thread.join(timeout=10.0)
         assert outcome == [ErrorCode.ENGINE_CRASH]
@@ -283,5 +285,67 @@ def test_pool_preloads_and_reuses_ocr_session_when_models_present(monkeypatch: p
         pid2, session2 = pool.call(_ocr_session_identity, (), FormatCode.IMAGE).result()
         assert pid1 == pid2
         assert session1 == session2
+    finally:
+        pool.close()
+
+
+def test_supervisor_survives_os_pipe_emfile_and_recovers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """S1: os.pipe가 EMFILE 등 예기치 않은 예외를 내도 감독 스레드가 죽지 않고 준비 안 됨 전환 뒤 복구한다."""
+    import errno
+
+    if not sys.platform.startswith("linux"):
+        return
+    real_pipe = os.pipe
+    failures_remaining = 4
+
+    def flaky_pipe() -> tuple[int, int]:
+        nonlocal failures_remaining
+        if failures_remaining > 0:
+            failures_remaining -= 1
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real_pipe()
+
+    monkeypatch.setattr(os, "pipe", flaky_pipe)
+    pool = WorkerPool(1, preload_ocr=False, backoff_base=0.05, backoff_max=0.1)
+    try:
+        pool.start()
+        _wait_until(lambda: not pool.is_ready and pool.snapshot().consecutive_start_failures >= 3)
+        assert pool._supervisor is not None and pool._supervisor.is_alive()
+
+        # EMFILE이 풀리면 감독 스레드가 살아 있으므로 자동으로 작업자를 띄워 복구한다.
+        _wait_until(lambda: pool.is_ready and pool.snapshot().workers_idle == 1)
+        assert pool.snapshot().consecutive_start_failures == 0
+        assert pool.run(b"recovered", "a.txt").result().metadata.format is FormatCode.TXT
+    finally:
+        pool.close()
+
+
+def test_pre_start_dead_worker_retries_once_without_engine_crash() -> None:
+    """m1: 유휴 작업자가 _acquire 직후 job_started 이전에 죽어도 새 작업자로 한 번 다시 배정해 성공한다."""
+    if not hasattr(signal, "SIGKILL"):
+        return
+    pool = WorkerPool(1, max_jobs_per_worker=10, preload_ocr=False)
+    try:
+        pool.start()
+        assert pool.wait_until_warm(timeout=15.0)
+        original_acquire = pool._acquire
+        killed_once = False
+
+        def acquire_then_kill(*args: Any, **kwargs: Any) -> Any:
+            nonlocal killed_once
+            worker = original_acquire(*args, **kwargs)
+            if not killed_once:
+                killed_once = True
+                assert worker.pid is not None
+                os.kill(worker.pid, signal.SIGKILL)
+                # 커널이 자식을 종료해 파이프 EOF가 바로 나오도록 잠깐 기다린다.
+                _wait_until(lambda: not worker.is_alive(), timeout=5.0)
+            return worker
+
+        pool._acquire = acquire_then_kill  # type: ignore[method-assign]
+        canonical = pool.run(b"hello retry\n", "retry.txt").result()
+        assert canonical.metadata.format is FormatCode.TXT
+        assert killed_once is True
+        assert pool.snapshot().replacements >= 1
     finally:
         pool.close()
