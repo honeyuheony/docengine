@@ -18,7 +18,6 @@ import signal
 import threading
 import time
 import weakref
-from collections import Counter
 from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
 from concurrent.futures import Future
 from dataclasses import dataclass
@@ -61,8 +60,10 @@ from docengine.server.jobs import (
     DEFAULT_JOB_RETENTION_SECONDS,
     DEFAULT_JOB_STORE_MAX_BYTES,
     DEFAULT_MAX_QUEUED_JOBS,
+    JobCompletionEvent,
     JobStore,
 )
+from docengine.server.observability import MetricsRegistry
 from docengine.server.outputs import (
     KNOWN_OUTPUTS as KNOWN_OUTPUTS,
 )
@@ -357,9 +358,18 @@ class Gate:
         self._active = threading.Semaphore(max_active)
         self._lock = threading.Lock()
         self.admitted = 0
+        self.active = 0
 
     def waiting(self) -> int:
         return self.admitted
+
+    def active_count(self) -> int:
+        with self._lock:
+            return self.active
+
+    def waiting_count(self) -> int:
+        with self._lock:
+            return max(0, self.admitted - self.active)
 
     def admit(self) -> None:
         with self._lock:
@@ -376,9 +386,13 @@ class Gate:
         while not self._active.acquire(timeout=WAIT_POLL_SECONDS):
             if give_up.is_set():
                 return False
+        with self._lock:
+            self.active += 1
         return True
 
     def leave(self) -> None:
+        with self._lock:
+            self.active = max(0, self.active - 1)
         self._active.release()
 
     @contextlib.contextmanager
@@ -386,7 +400,13 @@ class Gate:
         self.admit()
         try:
             with self._active:
-                yield
+                with self._lock:
+                    self.active += 1
+                try:
+                    yield
+                finally:
+                    with self._lock:
+                        self.active = max(0, self.active - 1)
         finally:
             self.dismiss()
 
@@ -491,14 +511,6 @@ class Retained:
         if self._seconds > 0:
             with self._lock:
                 self._items[key] = (time.monotonic() + self._seconds, value)
-
-
-@dataclass
-class _Metrics:
-    requests: Counter[str]
-    failures: int = 0
-    duration_sum: float = 0.0
-    duration_count: int = 0
 
 
 def _error(error: ParseError, retry_after: int | None = None) -> JSONResponse:
@@ -959,7 +971,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
     readiness = ReadinessMonitor(pool, interval_seconds=config.ready_interval_seconds)
     drain = _DrainState()
     runner: _ServerRunner = _PoolRunner(pool)
-    metrics = _Metrics(Counter())
+    metrics = MetricsRegistry()
     result_key_secret = os.urandom(32)
     request_limit = config.max_request_bytes
     trim_lock = threading.Lock()
@@ -999,6 +1011,16 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
 
         trim_timer = loop.call_later(delay, _fire)
 
+    def on_job_finished(event: JobCompletionEvent) -> None:
+        if event.executed:
+            fmt = event.format_name or "unknown"
+            metrics.observe_conversion_duration("/v1/jobs", fmt, event.duration_seconds)
+            if event.status == "succeeded":
+                metrics.record_legacy_conversion_success(fmt)
+        if event.error_code is not None:
+            metrics.record_error("/v1/jobs", event.error_code)
+            metrics.record_legacy_failure()
+
     jobs = JobStore(
         pool,
         max_active_jobs=config.effective_max_active_jobs,
@@ -1009,6 +1031,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         retry_after_seconds=config.retry_after_seconds,
         on_running_change=drain.set_running_jobs,
         on_heap_release=trim_server_heap,
+        on_job_finished=on_job_finished,
     )
 
     def close_runtime() -> None:
@@ -1159,6 +1182,8 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         started = time.monotonic()
         work = _RequestWork(gate, runner)
         if not drain.enter_convert(work):
+            metrics.record_http_request("/v1/convert", "unknown", 503)
+            metrics.record_error("/v1/convert", ErrorCode.BUSY.value)
             return _error(
                 ParseError(ErrorCode.BUSY, "변환 서버가 종료 중이다. Retry-After 뒤에 다시 보낸다"),
                 config.retry_after_seconds,
@@ -1167,6 +1192,9 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         flight: Future[Any] | None = None
         ready: Converted | None = None
         handed_off = False
+        admitted_conversion = False
+        detected_format = "unknown"
+        recorded_status = 200
         timer: asyncio.TimerHandle | None = None
         watcher: asyncio.Task[None] | None = None
         ended = False
@@ -1185,14 +1213,17 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 flight = None
             ready = None
             work.release()
-            metrics.duration_sum += time.monotonic() - started
-            metrics.duration_count += 1
+            metrics.record_http_request("/v1/convert", detected_format, recorded_status)
+            if admitted_conversion:
+                metrics.observe_conversion_duration("/v1/convert", detected_format, time.monotonic() - started)
             schedule_heap_trim()
 
-        def count_failure() -> None:
-            metrics.failures += 1
+        def count_stream_failure(error: ParseError) -> None:
+            metrics.record_legacy_failure()
+            metrics.record_error("/v1/convert", error.code.value)
 
         def conclude_conversion() -> Canonical:
+            nonlocal detected_format
             converted = ready
             if converted is None:
                 assert flight is not None
@@ -1200,10 +1231,13 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 retained.put(cache_key, converted)
                 shared.settle(cache_key, flight, value=converted)
             canonical = converted[0]
-            metrics.requests[canonical.metadata.format.value if canonical.metadata.format else "unknown"] += 1
+            fmt_name = canonical.metadata.format.value if canonical.metadata.format else "unknown"
+            detected_format = fmt_name
+            metrics.record_legacy_conversion_success(fmt_name)
             return canonical
 
         def conclude_pooled_unretained() -> None:
+            nonlocal detected_format
             assert flight is not None
             converted = work.optional_result()
             if converted is not None:
@@ -1212,7 +1246,8 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 fmt_name = canonical.metadata.format.value if canonical.metadata.format else "unknown"
             else:
                 fmt_name = work.format_label
-            metrics.requests[fmt_name] += 1
+            detected_format = fmt_name
+            metrics.record_legacy_conversion_success(fmt_name)
 
         try:
             form = await read_form(request, await read_checked(request))
@@ -1232,6 +1267,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             send_deadline = time.monotonic() + config.timeout_seconds + SEND_GRACE_SECONDS
 
             ready, flight = await retained_or_shared(cache_key, work)
+            admitted_conversion = True
             use_conditional = ready is None and config.retention_seconds == 0 and run is _DEFAULT_RUN
             first_page = None
             if "package" in outputs:
@@ -1252,6 +1288,8 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                     conditional_canonical=use_conditional,
                     on_need_canonical=want_cb,
                 )
+                if work.format_label != "unknown":
+                    detected_format = work.format_label
             if "package" not in outputs:
                 if use_conditional and work.is_pooled_engine:
                     await run_in_threadpool(conclude_pooled_unretained)
@@ -1267,7 +1305,9 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 pages = iter(ready[0].pages or ())
                 first_page = next(iter(ready[0].pages or ()), None)
                 images = ready[1]
-            head = stream_head(detect(data, filename).format, hashlib.sha256(data).hexdigest(), first_page)
+            detected_fmt = detect(data, filename).format
+            detected_format = detected_fmt.value
+            head = stream_head(detected_fmt, hashlib.sha256(data).hexdigest(), first_page)
             if use_conditional and work.is_pooled_engine:
 
                 def finish_pooled_package() -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
@@ -1280,20 +1320,27 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 files = work.guarded(stream_files(head, pages, images, conclude_conversion, work.produce))
             handed_off = True
             return _PackageResponse(
-                _tar_chunks(files, seal, count_failure),
+                _tar_chunks(files, seal, count_stream_failure),
                 send_deadline,
                 end_request,
                 on_sent=lambda: drain.leave_convert(work),
             )
         except _ClientGone:
             # 받을 쪽이 없는 응답이다. 상태 코드는 기록용으로만 남는다.
+            recorded_status = 499
             return Response(status_code=499)
         except PermissionError as error:
+            recorded_status = 401
+            metrics.record_error("/v1/convert", "UNAUTHORIZED")
             return _unauthorized(error)
         except _BadField as error:
+            recorded_status = 400
+            metrics.record_error("/v1/convert", "BAD_REQUEST")
             return JSONResponse({"error": "BAD_REQUEST", "message": str(error)}, 400)
         except ParseError as error:
-            metrics.failures += 1
+            recorded_status = error.http_status
+            metrics.record_legacy_failure()
+            metrics.record_error("/v1/convert", error.code.value)
             if flight is not None:
                 # 출력 단계의 실패는 이 요청의 outputs 탓이다. 기다리던 요청은 그 오류 대신 스스로 다시 변환한다(중복 변환 한 번).
                 shared.settle(cache_key, flight, error=_ConversionAbandoned() if work.failed_in_output_stage else error)
@@ -1305,10 +1352,13 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
 
     async def render_endpoint(request: Request) -> Response:
         if not drain.enter_render():
+            metrics.record_http_request("/v1/render", "none", 503)
+            metrics.record_error("/v1/render", ErrorCode.BUSY.value)
             return _error(
                 ParseError(ErrorCode.BUSY, "변환 서버가 종료 중이다. Retry-After 뒤에 다시 보낸다"),
                 config.retry_after_seconds,
             )
+        status_code = 200
         try:
             form = await read_form(request, await read_checked(request))
             text, images = await _canonical_text_input(form)
@@ -1341,13 +1391,19 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 ErrorCode.MISSING_COMPONENT, f"{output} 출력에는 래스터 백엔드가 필요하다(아직 정하지 않음)"
             )
         except PermissionError as error:
+            status_code = 401
+            metrics.record_error("/v1/render", "UNAUTHORIZED")
             return _unauthorized(error)
         except ParseError as error:
+            status_code = error.http_status
+            metrics.record_error("/v1/render", error.code.value)
             return _error(error)
         finally:
+            metrics.record_http_request("/v1/render", "none", status_code)
             drain.leave_render()
 
     async def locate_endpoint(request: Request) -> Response:
+        status_code = 200
         try:
             form = await read_form(request, await read_checked(request))
             canonical, _ = await _document_input(form)
@@ -1366,16 +1422,25 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 raise ParseError(ErrorCode.CORRUPT, f"모르는 조회 {operation}")
             return JSONResponse({"results": [list(item) for item in results]})
         except PermissionError as error:
+            status_code = 401
+            metrics.record_error("/v1/locate", "UNAUTHORIZED")
             return _unauthorized(error)
         except ParseError as error:
+            status_code = error.http_status
+            metrics.record_error("/v1/locate", error.code.value)
             return _error(error)
+        finally:
+            metrics.record_http_request("/v1/locate", "none", status_code)
 
     async def submit_job_endpoint(request: Request) -> Response:
         if drain.draining:
+            metrics.record_http_request("/v1/jobs", "unknown", 503)
+            metrics.record_error("/v1/jobs", ErrorCode.BUSY.value)
             return _error(
                 ParseError(ErrorCode.BUSY, "변환 서버가 종료 중이다. Retry-After 뒤에 다시 보낸다"),
                 config.retry_after_seconds,
             )
+        status_code = 202
         try:
             body = await read_checked(request)
             form = await read_form(request, body)
@@ -1396,16 +1461,25 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             )
             return JSONResponse(created, status_code=202)
         except PermissionError as error:
+            status_code = 401
+            metrics.record_error("/v1/jobs", "UNAUTHORIZED")
             return _unauthorized(error)
         except _BadField as error:
+            status_code = 400
+            metrics.record_error("/v1/jobs", "BAD_REQUEST")
             return JSONResponse({"error": "BAD_REQUEST", "message": str(error)}, 400)
         except ParseError as error:
+            status_code = error.http_status
+            metrics.record_error("/v1/jobs", error.code.value)
             return _error(error, config.retry_after_seconds if error.code is ErrorCode.BUSY else None)
+        finally:
+            metrics.record_http_request("/v1/jobs", "unknown", status_code)
 
     async def job_status_endpoint(request: Request) -> Response:
         job_id = str(request.path_params["job_id"])
         snapshot = jobs.get_status(job_id)
         if snapshot is None:
+            metrics.record_http_request("/v1/jobs/{job_id}", "none", 404)
             return JSONResponse(
                 {
                     "job_id": job_id,
@@ -1414,17 +1488,20 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 },
                 status_code=404,
             )
+        metrics.record_http_request("/v1/jobs/{job_id}", "none", 200)
         return JSONResponse(snapshot)
 
     async def job_result_endpoint(request: Request) -> Response:
         job_id = str(request.path_params["job_id"])
-        status, headers, payload, media_type, _err_code, _fmt = jobs.get_result(job_id)
+        status, headers, payload, media_type, _err_code, fmt = jobs.get_result(job_id)
+        metrics.record_http_request("/v1/jobs/{job_id}/result", fmt or "none", status)
         return Response(payload, status_code=status, media_type=media_type, headers=headers)
 
     async def delete_job_endpoint(request: Request) -> Response:
         job_id = str(request.path_params["job_id"])
         snapshot = jobs.delete_job(job_id)
         if snapshot is None:
+            metrics.record_http_request("/v1/jobs/{job_id}", "none", 404)
             return JSONResponse(
                 {
                     "job_id": job_id,
@@ -1433,10 +1510,12 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 },
                 status_code=404,
             )
+        metrics.record_http_request("/v1/jobs/{job_id}", "none", 200)
         return JSONResponse(snapshot)
 
     async def health_endpoint(request: Request) -> Response:
         engines = [{"name": e.name, "version": e.version} for e in REGISTRY.engines()]
+        metrics.record_http_request("/v1/health", "none", 200)
         return JSONResponse(
             {
                 "engine_version": version("docengine"),
@@ -1450,21 +1529,20 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
 
     async def ready_endpoint(request: Request) -> Response:
         status, body = readiness.response(draining=drain.draining)
+        metrics.record_http_request("/v1/ready", "none", status)
         return JSONResponse(body, status_code=status)
 
     async def metrics_endpoint(request: Request) -> Response:
-        lines = [
-            "# TYPE docengine_queue_length gauge",
-            f"docengine_queue_length {gate.waiting()}",
-            "# TYPE docengine_requests_total counter",
-            *(f'docengine_requests_total{{format="{fmt}"}} {count}' for fmt, count in sorted(metrics.requests.items())),
-            "# TYPE docengine_failures_total counter",
-            f"docengine_failures_total {metrics.failures}",
-            "# TYPE docengine_duration_seconds summary",
-            f"docengine_duration_seconds_sum {metrics.duration_sum:.3f}",
-            f"docengine_duration_seconds_count {metrics.duration_count}",
-        ]
-        return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
+        ready_status, _ = readiness.response(draining=drain.draining)
+        body = metrics.render_prometheus(
+            active=gate.active_count() + jobs.active_count(),
+            waiting=gate.waiting_count() + jobs.queued_count(),
+            job_counts=jobs.counts_by_state(),
+            job_store_bytes=jobs.store_bytes,
+            pool_snapshot=pool.snapshot(),
+            is_ready=ready_status == 200,
+        )
+        return PlainTextResponse(body, media_type="text/plain; version=0.0.4")
 
     app = Starlette(
         routes=[

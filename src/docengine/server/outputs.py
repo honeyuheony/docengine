@@ -136,14 +136,14 @@ def outputs_body(canonical: Canonical, outputs: set[str], filename: str) -> tupl
 def tar_chunks(
     files: Iterator[tuple[str, bytes]],
     seal: Callable[[str, bytes], bytes] | None,
-    on_failure: Callable[[], None],
+    on_failure: Callable[[ParseError], None],
 ) -> Iterator[bytes]:
     """첫 쪽 뒤에는 상태 코드를 바꿀 수 없으므로 실패를 끝 항목 error.json으로 알린다(REQ-SRV-023)."""
     try:
         for name, content in files:
             yield tar_entry(name, seal(name, content) if seal else content)
     except ParseError as error:
-        on_failure()
+        on_failure(error)
         report = json.dumps({"error": error.code.value, "message": error.message}, ensure_ascii=False).encode("utf-8")
         yield tar_entry("error.json", seal("error.json", report) if seal else report)
     yield TAR_END
