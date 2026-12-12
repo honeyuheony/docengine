@@ -199,3 +199,137 @@ def get_text(base_url: str, path: str, timeout: float = 5.0) -> tuple[int, str, 
         return 0, "", f"{type(error).__name__}: {error}"
     finally:
         conn.close()
+
+
+@dataclass(frozen=True)
+class JobExchange:
+    submit_status: int
+    final_status: str
+    result_status: int
+    error_code: str | None
+    submit_seconds: float
+    total_seconds: float
+    response_bytes: int
+    retry_after: float | None = None
+
+
+def run_job_roundtrip(
+    base_url: str,
+    payload: bytes,
+    filename: str,
+    output_kind: str = "package",
+    password: str | None = None,
+    timeout: float = perf.HTTP_TIMEOUT_SECONDS,
+    poll_interval: float = 0.25,
+) -> JobExchange:
+    """POST /v1/jobs -> 상태 폴링 -> 결과 내려받기 -> DELETE 정리를 한 번 수행한다."""
+    fields = {"outputs": output_kind}
+    if password is not None:
+        fields["password"] = password
+    body, content_type = perf._multipart(fields, {"file": (filename, payload)})
+    started = time.perf_counter()
+    conn, prefix = _connection(base_url, timeout)
+    try:
+        conn.request(
+            "POST",
+            f"{prefix}/v1/jobs",
+            body=body,
+            headers={"Content-Type": content_type, "Content-Length": str(len(body))},
+        )
+        resp = conn.getresponse()
+        submit_status = resp.status
+        retry_after = _parse_retry_after(resp.getheader("Retry-After"))
+        raw = resp.read()
+        submit_seconds = time.perf_counter() - started
+    except (OSError, http.client.HTTPException) as error:
+        return JobExchange(
+            submit_status=0,
+            final_status="connection_error",
+            result_status=0,
+            error_code=f"CONNECTION:{type(error).__name__}",
+            submit_seconds=time.perf_counter() - started,
+            total_seconds=time.perf_counter() - started,
+            response_bytes=0,
+        )
+    finally:
+        conn.close()
+
+    if submit_status != 202:
+        err_code: str | None = None
+        try:
+            err_code = str(json.loads(raw.decode("utf-8", "replace")).get("error") or f"HTTP_{submit_status}")
+        except ValueError:
+            err_code = f"HTTP_{submit_status}"
+        return JobExchange(
+            submit_status=submit_status,
+            final_status="rejected",
+            result_status=submit_status,
+            error_code=err_code,
+            submit_seconds=submit_seconds,
+            total_seconds=submit_seconds,
+            response_bytes=len(raw),
+            retry_after=retry_after,
+        )
+
+    created = json.loads(raw.decode("utf-8"))
+    status_url = str(created["status_url"])
+    result_url = str(created["result_url"])
+
+    deadline = started + timeout
+    final_status = "timeout"
+    error_code: str | None = None
+    while time.perf_counter() < deadline:
+        st_code, st_body, st_err = get_text(base_url, status_url, timeout=min(10.0, timeout))
+        if st_err is not None or st_code != 200:
+            return JobExchange(
+                submit_status=submit_status,
+                final_status="poll_error",
+                result_status=st_code,
+                error_code=st_err or f"HTTP_{st_code}",
+                submit_seconds=submit_seconds,
+                total_seconds=time.perf_counter() - started,
+                response_bytes=0,
+            )
+        parsed = json.loads(st_body)
+        status = str(parsed.get("status") or "")
+        if status in ("succeeded", "failed", "cancelled", "expired", "deleted"):
+            final_status = status
+            if isinstance(parsed.get("error"), dict):
+                error_code = str(parsed["error"].get("error") or "")
+            break
+        time.sleep(poll_interval)
+
+    result_status = 0
+    response_bytes = 0
+    if final_status == "succeeded":
+        rconn, rprefix = _connection(base_url, timeout)
+        try:
+            rconn.request("GET", f"{rprefix}{result_url}")
+            rresp = rconn.getresponse()
+            result_status = rresp.status
+            while chunk := rresp.read(65536):
+                response_bytes += len(chunk)
+        except (OSError, http.client.HTTPException) as error:
+            error_code = f"RESULT:{type(error).__name__}"
+        finally:
+            rconn.close()
+
+    # 측정 중 보관 메모리 한도에 걸리지 않도록 완료된 작업 결과는 즉시 DELETE로 정리한다.
+    dconn, dprefix = _connection(base_url, 5.0)
+    try:
+        dconn.request("DELETE", f"{dprefix}{status_url}")
+        dconn.getresponse().read()
+    except (OSError, http.client.HTTPException):
+        pass
+    finally:
+        dconn.close()
+
+    return JobExchange(
+        submit_status=submit_status,
+        final_status=final_status,
+        result_status=result_status,
+        error_code=error_code,
+        submit_seconds=submit_seconds,
+        total_seconds=time.perf_counter() - started,
+        response_bytes=response_bytes,
+    )

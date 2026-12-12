@@ -19,7 +19,7 @@ from stress.hostile import generate_hostile_suite, run_hostile_suite
 from stress.inputs import DEFAULT_FORMAT_COUNTS, InputSample, collect_corpus_samples, write_inputs_csv
 from stress.monitor import DEFAULT_LO_IMAGE
 from stress.server import ManagedServerConfig, build_server_env
-from stress.workload import parse_profile, run_load_suite, run_soak_suite
+from stress.workload import parse_profile, run_jobs_suite, run_load_suite, run_soak_suite
 
 
 def _add_common_args(parser: argparse.ArgumentParser) -> None:
@@ -70,6 +70,17 @@ def _parser() -> argparse.ArgumentParser:
     hostile_p.add_argument("--max-waiting", type=int, default=None, help="서버 max_waiting(미지정 시 기본값)")
     hostile_p.add_argument("--only", default="", help="쉼표로 고른 악성 입력 이름(또는 접두어)만 실행")
     hostile_p.add_argument("--no-canary", action="store_true", help="사이사이 정상 문서 확인 생략")
+
+    jobs_p = sub.add_parser("jobs", help="B-11 재현: 큰 문서는 /v1/jobs, 작은 hwpx·pdf는 /v1/convert 동시 측정")
+    _add_common_args(jobs_p)
+    jobs_p.add_argument("--minutes", type=float, default=10.0, help="측정 시간(분, 기본 10)")
+    jobs_p.add_argument("--job-concurrency", type=int, default=4, help="/v1/jobs 큰 문서 동시 제출 수(기본 4)")
+    jobs_p.add_argument("--interactive-concurrency", type=int, default=4, help="/v1/convert 작은 문서 동시 수(기본 4)")
+    jobs_p.add_argument("--max-active", type=int, default=4, help="서버 max_active(기본 4)")
+    jobs_p.add_argument("--max-waiting", type=int, default=32, help="서버 max_waiting(기본 32)")
+    jobs_p.add_argument(
+        "--unique-filenames", action="store_true", help="요청마다 다른 파일 이름을 써 InFlight 결과 공유를 끈다"
+    )
 
     all_p = sub.add_parser("all", help="load, soak, hostile 전체를 차례로 실행")
     _add_common_args(all_p)
@@ -208,6 +219,27 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "hostile":
         _run_hostile(args, samples, hwp_corpus, server_env, args.out, args.out / "hostile")
+        return 0
+
+    if args.command == "jobs":
+        run_jobs_suite(
+            samples=samples,
+            out_dir=args.out,
+            minutes=args.minutes,
+            job_concurrency=args.job_concurrency,
+            interactive_concurrency=args.interactive_concurrency,
+            max_active=args.max_active,
+            max_waiting=args.max_waiting,
+            port=args.port,
+            url=args.url,
+            server_pid=args.server_pid,
+            server_env=server_env,
+            timeout_seconds=args.timeout_seconds,
+            http_timeout=args.http_timeout,
+            settle_seconds=args.settle_seconds,
+            docker_image=args.docker_image,
+            unique_filenames=args.unique_filenames,
+        )
         return 0
 
     if args.command == "all":
