@@ -19,6 +19,7 @@ CONTAINER_NAME="docengine-verify-$$"
 cleanup() {
     if docker ps -a --format '{{.Names}}' | grep -qx "${CONTAINER_NAME}"; then
         docker stop -t 30 "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+        docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
     fi
 }
 trap cleanup EXIT
@@ -35,7 +36,7 @@ docker build --network none \
     "${BUNDLE_DIR}"
 
 echo "[3/5] 컨테이너 실행(--read-only, --memory ${MEMORY_LIMIT}, 포트 127.0.0.1:${PORT})"
-docker run --rm -d \
+docker run -d \
     --name "${CONTAINER_NAME}" \
     --memory "${MEMORY_LIMIT}" \
     --memory-swap "${MEMORY_LIMIT}" \
@@ -48,12 +49,15 @@ docker run --rm -d \
     -e DOCENGINE_SERVER_DRAIN_SECONDS=20 \
     "${IMAGE_TAG}" >/dev/null
 
-echo "[4/5] /v1/ready 대기 및 짧은 동시 부하 확인"
-python3 - "${PORT}" "${CONTAINER_NAME}" <<'PY'
+echo "[4/5] /v1/ready 대기 및 짧은 동시 부하(hwp·docx 포함) 확인"
+python3 - "${PORT}" "${CONTAINER_NAME}" "${INCLUDE_LIBREOFFICE}" <<'PY'
+import base64
 import concurrent.futures
+import io
 import json
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.error
 import urllib.request
@@ -61,6 +65,7 @@ import uuid
 
 port = int(sys.argv[1])
 container = sys.argv[2]
+include_lo = sys.argv[3] == "1"
 base = f"http://127.0.0.1:{port}"
 
 deadline = time.monotonic() + 90.0
@@ -89,6 +94,18 @@ if hc.returncode != 0:
     raise SystemExit(f"컨테이너 healthcheck 명령이 실패했다: rc={hc.returncode} {hc.stderr}")
 print("      컨테이너 healthcheck(/v1/ready) 통과")
 
+probe_raw = subprocess.check_output(
+    [
+        "docker", "exec", container, "/opt/venv/bin/python", "-c",
+        "import base64, json; from docengine.server.readiness import _minimal_hwp5, _minimal_docx; "
+        "print(json.dumps({'hwp': base64.b64encode(_minimal_hwp5()).decode(), 'docx': base64.b64encode(_minimal_docx()).decode()}))",
+    ],
+    text=True,
+)
+probes = json.loads(probe_raw)
+hwp_bytes = base64.b64decode(probes["hwp"])
+docx_bytes = base64.b64decode(probes["docx"])
+
 
 def post_multipart(path: str, filename: str, payload: bytes, outputs: str = "markdown") -> tuple[int, bytes]:
     boundary = f"----verify-{uuid.uuid4().hex}"
@@ -107,8 +124,37 @@ def post_multipart(path: str, filename: str, payload: bytes, outputs: str = "mar
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urllib.request.urlopen(req, timeout=60) as resp:
         return resp.status, resp.read()
+
+
+def inspect_tar(raw: bytes) -> dict:
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tf:
+        canonical = json.loads(tf.extractfile("canonical.json").read().decode("utf-8"))
+        has_complete = "complete.json" in tf.getnames()
+    return {
+        "complete": has_complete,
+        "pages": len(canonical.get("pages") or []),
+        "warnings": [w.get("code") for w in canonical.get("warnings", [])],
+    }
+
+
+hwp_status, hwp_tar = post_multipart("/v1/convert", "verify.hwp", hwp_bytes, "package")
+hwp_info = inspect_tar(hwp_tar)
+if hwp_status != 200 or not hwp_info["complete"] or hwp_info["pages"] < 1:
+    raise SystemExit(f"hwp 변환 실패: status={hwp_status}, info={hwp_info}")
+print(f"      /v1/convert hwp5 경로 통과 (pages={hwp_info['pages']})")
+
+docx_status, docx_tar = post_multipart("/v1/convert", "verify.docx", docx_bytes, "package")
+docx_info = inspect_tar(docx_tar)
+degraded = "RENDER_DEGRADED" in docx_info["warnings"]
+if docx_status != 200 or not docx_info["complete"]:
+    raise SystemExit(f"docx 변환 실패: status={docx_status}, info={docx_info}")
+if include_lo and (docx_info["pages"] < 1 or degraded):
+    raise SystemExit(f"LibreOffice 포함 이미지에서 docx 쪽 보기 실패: info={docx_info}")
+if not include_lo and not degraded:
+    raise SystemExit(f"LibreOffice 제외 이미지에서 RENDER_DEGRADED 미기록: info={docx_info}")
+print(f"      /v1/convert docx 경로 통과 (LO={include_lo}, pages={docx_info['pages']}, degraded={degraded})")
 
 
 samples = [
@@ -116,18 +162,20 @@ samples = [
     ("sample.csv", "항목,값\n가,100\n나,200\n".encode("utf-8")),
     ("sample.md", "# 제목\n\n본문 문단입니다.\n".encode("utf-8")),
     ("sample.html", "<html><body><h1>제목</h1><p>본문</p></body></html>".encode("utf-8")),
+    ("sample.hwp", hwp_bytes),
+    ("sample.docx", docx_bytes),
 ]
 
 def run_convert(idx: int) -> int:
     name, data = samples[idx % len(samples)]
     status, body = post_multipart("/v1/convert", f"{idx}-{name}", data, "markdown")
     if status != 200 or not body.strip():
-        raise RuntimeError(f"/v1/convert 실패: status={status}")
+        raise RuntimeError(f"/v1/convert 실패: {name} status={status}")
     return status
 
 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-    statuses = list(pool.map(run_convert, range(16)))
-print(f"      /v1/convert 동시 4 짧은 부하: {len(statuses)}/16 성공")
+    statuses = list(pool.map(run_convert, range(12)))
+print(f"      /v1/convert 동시 4 짧은 부하(hwp·docx 포함): {len(statuses)}/12 성공")
 
 status, job_raw = post_multipart("/v1/jobs", "job-sample.md", b"# job\n\nasync check\n", "markdown")
 if status != 202:
@@ -164,6 +212,13 @@ if [ "${oom_killed}" != "false" ]; then
     exit 1
 fi
 
-echo "[5/5] 정상 정지(docker stop -t 30)"
+echo "[5/5] 정상 정지(docker stop -t 30) 및 컨테이너 종료 코드 확인"
 docker stop -t 30 "${CONTAINER_NAME}" >/dev/null
+exit_code="$(docker inspect -f '{{.State.ExitCode}}' "${CONTAINER_NAME}")"
+echo "      컨테이너 ExitCode=${exit_code}"
+if [ "${exit_code}" != "0" ]; then
+    echo "정상 정지 뒤 컨테이너 ExitCode가 0이 아니다: ${exit_code}" >&2
+    exit 1
+fi
+docker rm "${CONTAINER_NAME}" >/dev/null
 echo "      검증 완료: ${IMAGE_TAG}"

@@ -94,4 +94,5 @@ STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
     CMD ["/opt/venv/bin/python", "/usr/local/bin/docengine-healthcheck"]
 
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docengine-entrypoint"]
+# -e 143: uvicorn이 SIGTERM 정상 종료(drain 완료) 뒤 재발생시키는 종료 코드 143을 0으로 매핑한다.
+ENTRYPOINT ["/usr/bin/tini", "-e", "143", "--", "/usr/local/bin/docengine-entrypoint"]

@@ -30,7 +30,7 @@ def test_dockerfile_enforces_offline_build_and_container_hardening_defaults() ->
     assert "ARG INCLUDE_OCR_MODELS=1" in text
     assert f"ARG LIBREOFFICE_SHA256={bundle.LIBREOFFICE_SHA256}" in text
     assert "--no-index" in text and "--require-hashes" in text
-    assert 'ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docengine-entrypoint"]' in text
+    assert 'ENTRYPOINT ["/usr/bin/tini", "-e", "143", "--", "/usr/local/bin/docengine-entrypoint"]' in text
     assert "STOPSIGNAL SIGTERM" in text
     assert "USER 10001:10001" in text
     assert "HEALTHCHECK" in text and "/usr/local/bin/docengine-healthcheck" in text
@@ -133,13 +133,23 @@ def test_entrypoint_sets_soffice_command_only_when_soffice_is_present_and_respec
     assert res_override.returncode == 0
     assert res_override.stdout == "custom soffice|/custom/ocr"
 
+    # 빈 문자열로 넘겨도 LO가 있는 이미지에서는 timeout 감싸기 기본값을 유지해 맨 soffice 실행을 막는다.
     res_empty = run_ep(
         bin_with_lo,
         {"DOCENGINE_SOFFICE_COMMAND": ""},
-        ["/bin/sh", "-c", 'printf "[%s]" "${DOCENGINE_SOFFICE_COMMAND-<UNSET>}"'],
+        ["/bin/sh", "-c", 'printf "%s" "${DOCENGINE_SOFFICE_COMMAND-<UNSET>}"'],
     )
     assert res_empty.returncode == 0
-    assert res_empty.stdout == "[]"
+    assert res_empty.stdout == "timeout -k 5 {timeout} soffice"
+
+    # 반면 DOCENGINE_OCR_MODEL_DIR=""는 빈 문자열을 유지해 런타임 OCR 비활성화를 허용한다.
+    res_ocr_empty = run_ep(
+        bin_without_lo,
+        {"DOCENGINE_OCR_MODEL_DIR": ""},
+        ["/bin/sh", "-c", 'printf "[%s]" "${DOCENGINE_OCR_MODEL_DIR-<UNSET>}"'],
+    )
+    assert res_ocr_empty.returncode == 0
+    assert res_ocr_empty.stdout == "[]"
 
     # 인자가 없으면 DOCENGINE_HOST·DOCENGINE_PORT로 docengine serve를 실행한다.
     fake_docengine = bin_without_lo / "docengine"
