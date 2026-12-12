@@ -298,3 +298,21 @@ uv run --python 3.12 python tools/stress/run.py hostile \
 4. **시험과 정적 검사**:
    - `tests/unit/engines/test_hostile_hardening.py`와 공통 확인 4개 파일(`test_req_srv_020_server.py`, `test_req_srv_023_streaming.py`, `test_req_srv_025_result_keys.py`, `test_req_eng_004_memory_limit.py`) 합계 **135 passed**(755.78초, 원자료 `data/bench/harden16-d1/check_pytest.txt`).
    - `uv run --python 3.12 ruff check src tests tools`, `uv run --python 3.12 ruff format --check src tests tools`(418개 파일), `uv run --python 3.12 mypy src`(162개 소스 파일) 모두 오류 없이 통과했다.
+
+### 검토 지적 반영: 세 정합 조건 단독 위반 시험과 변이 확인
+
+`d1` 검토에서 B-03 우회나 정상 파일 거부는 없었으나, `check_zip_bounds`의 세 정합 조건(첫 로컬 헤더 0바이트·중앙 디렉터리 끝 일치·EOCD 항목 수 일치)을 각각 지우는 변이를 적용해도 기존 `test_hostile_hardening.py` 51건이 모두 통과하는 시험 공백이 지적됐다. 소스(`src/`)는 고치지 않고 `tests/unit/engines/test_hostile_hardening.py`(커밋 `e1d877a`)에 다른 두 조건을 정상으로 유지한 채 각 조건만 어기는 바이트 입력 `CORRUPT` 시험 8건(4개 함수)을 추가했다.
+
+- **조건 (1) 첫 로컬 헤더 0바이트 위반** — `test_b03_rejects_zip_when_first_local_header_offset_is_nonzero_only[leading-bytes-absolute-offsets|nonzero-first-entry-offset-no-prefix]`: 앞에 36바이트를 붙이고 중앙 디렉터리·로컬 헤더 오프셋을 절대 위치(+36)로 옮긴 docx와, 앞 바이트 없이 첫 비핵심 항목(`word/unused.txt`)의 로컬 헤더 오프셋만 16으로 바꾼 docx가 `detect()`·`DocxEngine.parse()`에서 `CORRUPT`인지 확인한다.
+- **조건 (2) 중앙 디렉터리 끝과 EOCD 불일치** — `test_b03_rejects_zip_when_central_directory_end_exceeds_eocd_only`, `test_b03_rejects_zip_with_gap_between_central_directory_and_eocd_only`: `cd_offset`과 각 중앙 디렉터리 오프셋을 16씩 올려 파이썬 `zipfile`의 `concat=-16` 보정 뒤에도 `first_offset == 0`·항목 수 일치를 유지한 채 `cd_offset + cd_size != eocd_pos`만 어기는 docx와, 빈 ZIP(`cd_offset=0, cd_size=0, entries=0`)에서 중앙 디렉터리 끝과 EOCD 사이에 16바이트를 끼운 입력이 `CORRUPT`인지 확인한다.
+- **조건 (3) EOCD 항목 수 불일치** — `test_b03_rejects_zip_when_eocd_entry_count_mismatches_central_directory_only[larger|smaller|disk-only-mismatch|total-only-mismatch]`: 정상 docx의 EOCD 항목 수(`entries_disk`·`entries_total`)만 실제보다 크게·작게·한쪽만 어긋나게 바꾼 입력 4종이 `CORRUPT`인지 확인한다.
+
+실행 중 `sitecustomize.py`로 `docengine.engines.limits.check_zip_bounds`에서 세 조건을 하나씩 제거한 변이 3종을 돌려(원자료 `data/bench/harden16-tests/mut-*.txt`), 각 변이가 대응하는 새 시험만 `Failed: DID NOT RAISE ParseError`로 실패시킴을 확인했다.
+
+| 변이(제거한 조건) | pytest 결과 (`test_hostile_hardening.py`) | 실패한 시험 | 원자료 |
+|---|---|---|---|
+| `no_first_offset` (조건 1 제거) | 2 failed, 57 passed (1.90s) | `test_b03_rejects_zip_when_first_local_header_offset_is_nonzero_only[leading-bytes-absolute-offsets]`, `[nonzero-first-entry-offset-no-prefix]` | `data/bench/harden16-tests/mut-no_first_offset.txt` |
+| `no_cd_end` (조건 2 제거) | 2 failed, 57 passed (1.92s) | `test_b03_rejects_zip_when_central_directory_end_exceeds_eocd_only`, `test_b03_rejects_zip_with_gap_between_central_directory_and_eocd_only` | `data/bench/harden16-tests/mut-no_cd_end.txt` |
+| `no_entries` (조건 3 제거) | 4 failed, 55 passed (1.93s) | `test_b03_rejects_zip_when_eocd_entry_count_mismatches_central_directory_only[larger\|smaller\|disk-only-mismatch\|total-only-mismatch]` | `data/bench/harden16-tests/mut-no_entries.txt` |
+
+보강 뒤 `tests/unit/engines/test_hostile_hardening.py` **59 passed**, `uv run --python 3.12 ruff check tests`·`uv run --python 3.12 ruff format --check tests` 모두 오류 없이 통과했다.
