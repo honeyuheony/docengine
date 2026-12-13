@@ -46,7 +46,7 @@ harden16과 pool16은 둘 다 1cc7838에서 갈라졌고, pool16은 harden16을 
 |---|---|---|---|---|
 | T-1 | jobs16 | 전체 pytest (가)에서 `tests/acceptance/test_req_srv_034_jobs.py::test_req_srv_034_interactive_convert_preempts_waiting_job_on_same_worker_pool`이 한 번 실패했다. 시험은 작업 j0(CSV 2만 줄)가 작업자를 붙든 동안 작업 j1이 작업자 풀 대기열에 들어간다고 가정한다. 실패한 실행의 구조화 로그에서 j0는 754ms 만에 끝났고 j1은 그 시각부터 같은 작업자에서 바로 돌았다. 곧 j1이 대기열에 들어가기 전에 j0가 작업자를 돌려줘, 대기열 수가 1이 되는 순간이 없었다. 그때 운영자의 다른 작업(파이썬 8프로세스)이 같은 기계에서 돌아 1분 부하가 11 안팎이었다 | `pytest-a.out`. 같은 시험 단독 25회(부하 6~11에서 20회 포함)와 파일 전체 3회는 모두 통과(`together16/flaky/`) | 지휘자가 jobs16을 다시 열어(d1) 배정 순서를 기준으로 판정하게 고쳤다(facb998). 56e5fc4의 (가)에서 통과 |
 | T-2 | harden16 | parse-gold의 정상 pptx 3건(Apache POI 시험 자료 `au.asn.aes…Maloney.pptx`, `ca.ubc.cs…HowWeRefactor.pptx`, `bug62513.pptx`)이 `CORRUPT: ZIP 끝 디렉터리(EOCD)가 파일 끝과 맞지 않는다`로 거부된다. 76b8d0d에서는 셋 다 채점됐다. 세 파일 모두 끝 디렉터리(주석 길이 0) 뒤에 1바이트가 더 붙어 있고, 첫 로컬 헤더는 0바이트이며 파이썬 `zipfile`의 `testzip`도 통과한다. `src/docengine/engines/limits.py`의 `check_zip_bounds`가 「파일 길이 − 22 − 주석 길이」 자리에서만 끝 디렉터리 서명을 찾기 때문이다 | `pq-diff-76b8d0d.out`, 이 기계의 공개 ZIP 입력 852개를 같은 함수로 검사한 `together16/zip-bounds-scan.tsv`(거부 4개 = 위 3개 + harden16 기록에 있는 POI 퍼징 시험 xlsx 1개) | 지휘자가 harden16을 다시 열어(d1) 끝 디렉터리를 `zipfile`처럼 찾고 덧붙은 바이트는 허용하되 첫 로컬 헤더 0·중앙 디렉터리 정합 조건은 지키게 고쳤다(56e5fc4). 세 pptx가 다시 채점되고 잘린 docx는 계속 422 |
-| T-3 | pool16 | 확장 설정(`max_active=4`) A/B의 p95가 동시 4에서 14.196 → 16.032초, 동시 8에서 19.235 → 20.836초로 세 번의 범위가 겹치지 않게 늘었다. OCR이 도는 큰 hwp 두 건은 동시 1에서도 16~19% 느리다. 작업자를 시작할 때 glibc mmap 문턱을 128KiB로 고정하는 설정(`configure_server_allocator`)을 환경 변수로 건너뛰면 차이가 3~6%로 줄어든다 | `together16/ab-table-final.md`, `single-doc.jsonl`, `diag-bighwp.jsonl` | 지휘자가 pool16을 다시 열어(d1) 작업자 할당자 설정을 서버 본체와 나누고 OCR 아레나 축소를 작업 뒤 한 번으로 바꿨다(254a3c2). 예상 병합 트리 47f13c1에서 해소, develop 병합은 이 기록을 쓸 때 아직 |
+| T-3 | pool16 | 확장 설정(`max_active=4`) A/B의 p95가 동시 4에서 14.196 → 16.032초, 동시 8에서 19.235 → 20.836초로 세 번의 범위가 겹치지 않게 늘었다. OCR이 도는 큰 hwp 두 건은 동시 1에서도 16~19% 느리다. 작업자를 시작할 때 glibc mmap 문턱을 128KiB로 고정하는 설정(`configure_server_allocator`)을 환경 변수로 건너뛰면 차이가 3~6%로 줄어든다 | `together16/ab-table-final.md`, `single-doc.jsonl`, `diag-bighwp.jsonl` | 지휘자가 pool16을 다시 열어(d1) 작업자 할당자 설정을 서버 본체와 나누고 OCR 아레나 축소를 작업 뒤 한 번으로 바꿨다(254a3c2). develop 병합 커밋 a04245f(트리 47f13c1)에서 해소 |
 
 harden16은 상한값 근거로 o-office의 ZIP 기반 88건, hwpx 46건, 확장 공개 말뭉치 491건을 쟀고 parse-gold의 pptx는 넣지 않았다. T-2는 그 밖의 문서에서 드러났다. T-3은 pool16의 끝선 「p95가 기준선보다 좋거나 같음」이 같은 조건의 A/B에서 지켜지지 않은 것으로, 근거와 원인 가르기는 「A/B 비교」와 「큰 문서 지연」에 있다.
 
@@ -359,7 +359,7 @@ develop에 합쳐지기를 기다리는 동안, 56e5fc4와 pool16 끝 254a3c2를
 
 같은 트리 사본에서 서버 시험 묶음(`tests/unit/server`, `tests/acceptance/test_req_srv_03*.py`)과 공통 확인 넷(`test_req_srv_020`·`023`·`025`, `test_req_eng_004`)을 돌리니 186 통과, 실패 1이었다(`data/bench/srvtests-pm47f13c1.out`, 12분 12초). 실패 1건은 `test_req_srv_036_openapi_and_api_docs_match_jobs_metrics_and_log_contract`가 `docs/api/README.md`를 찾지 못한 것으로, 이 노드가 사본에 `docs/api`를 풀지 않아 생겼다. 사본에 넣고 그 파일을 다시 돌리니 5건 모두 통과했다(`srvtests-pm47f13c1-036.out`).
 
-이 기록을 쓸 때(12-13 22:50) pool16 d1은 검토를 통과했지만 develop에는 아직 합쳐지지 않았다. 합쳐진 병합 커밋의 트리가 47f13c1과 같으면 위 측정이 그 커밋의 값이다. 트리 비교와 그 커밋 작업 폴더에서의 서버 시험 묶음은 남은 일이다(「남은 것」).
+그 뒤 지휘자가 pool16 d1을 develop에 합친 병합 커밋 a04245f의 트리가 47f13c1과 같다(`git rev-parse a04245f^{tree}`). 그래서 위 A/B·단일 문서·서버 시험 값이 a04245f의 값이다. 이 브랜치에 develop을 합친 09e7f2e(a04245f와는 이 기록과 README만 다름) 작업 폴더에서 같은 서버 시험 묶음과 공통 확인을 다시 돌리니 187 통과, 실패 0, 건너뜀 0이었고(12분 15초, `data/bench/srvtests-09e7f2e.out`), ruff·format·mypy도 통과했다(`lint-09e7f2e.out`). pool16 d1은 서버 작업자 코드(`src/docengine/server/pool.py`)와 시험·문서만 바꿨으므로, 서버를 거치지 않는 bench(H1·parse-gold·오피스·ODL)와 56e5fc4의 전체 pytest 결과는 그대로 쓴다.
 
 ## 공개 저장소 점검
 
@@ -395,12 +395,12 @@ develop에 합쳐지기를 기다리는 동안, 56e5fc4와 pool16 끝 254a3c2를
 ## 남은 것
 
 - 기본 설정(`max_active=2`, `max_waiting=8`)은 그대로라, 동시 16에서는 503 `BUSY`가 76b8d0d와 비슷하게 난다(694건, 첫 시도~성공 p99 144초). 기본값을 올릴지는 컨테이너 메모리 예산과 함께 정할 일이고 이번 묶음의 범위가 아니었다. 운영 안내 `docs/ops/README.md`는 환경 변수 `DOCENGINE_SERVER_MAX_ACTIVE`(기본 2)와 8 vCPU·16GiB에서 `max_active=4`로 띄우는 예를 적는다.
-- pool16 d1을 develop에 합친 병합 커밋의 트리가 47f13c1과 같은지 확인하고, 그 커밋 작업 폴더에서 서버 시험 묶음을 한 번 돌리는 일이 남았다. 트리가 다르면 A/B 확장 동시 4·8과 단일 문서를 다시 잰다.
 - 220bec7에서 처리량 차이는 A/B 세 번의 범위가 겹쳐 결론 내지 못했다(pool16 수정 뒤 트리에서는 확장 설정 처리량이 범위가 겹치지 않게 늘었다).
 - 220bec7의 큰 문서 지연 가운데 mmap 문턱으로 설명되지 않은 3~6%의 원인은 따로 가리지 않았다. pool16 수정 뒤 트리에서는 76b8d0d보다 3~4% 빠르다.
 
 ## 확인하지 못한 것
 
+- 최종 develop(a04245f)에서는 전체 pytest를 다시 돌리지 않았다. 그 앞 56e5fc4의 전체 pytest(3,581 통과)와, a04245f에서 바뀐 서버 작업자 코드를 덮는 서버 시험 묶음(187 통과)에 기댄다. 이 범위는 지휘자가 정했다.
 - 76b8d0d 기준선 실행(baseline16)은 부하 평균을 기록하지 않았으므로, 한 번씩 잰 load·soak 표의 두 커밋이 같은 부하 조건이었는지는 확인하지 못했다. 같은 조건의 비교는 A/B와 단일 문서 측정뿐이다.
 - 이 노드의 stress 측정 가운데 일부는 운영자의 다른 프로젝트 작업과 겹쳤다(load 단계 일부, soak 90~100분 구간, jobs). 겹친 정도는 표마다 적었지만 그 몫을 빼지는 못했다.
 - 컨테이너 이미지(deploy16)로 띄운 서버는 이 노드에서 다시 재지 않았다. deploy16 기록의 측정(bc83c1c·8443a7c)에 기댄다.
