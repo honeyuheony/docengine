@@ -9,6 +9,7 @@ from __future__ import annotations
 import atexit
 import ctypes
 import gc
+import logging
 import os
 import pickle
 import subprocess
@@ -41,6 +42,8 @@ from docengine.engines.worker import (
     _CHANNEL_CLOSED,
     _JOIN_SECONDS,
     _KILL_GRACE_SECONDS,
+    _M_ARENA_MAX,
+    _M_MMAP_THRESHOLD,
     _NOT_FINISHED,
     _SPAWN,
     _USES_SUBPROCESS,
@@ -79,9 +82,7 @@ _DEFAULT_BACKOFF_MAX_SECONDS = 30.0
 _SUPERVISOR_POLL_SECONDS = 1.0
 _WAIT_POLL_SECONDS = 0.05
 _MIB = 1 << 20
-#: 리눅스 glibc mallopt 상수(<malloc.h>). 서버 본체(worker.configure_server_allocator)와 분리해 작업자만 조정한다.
-_M_MMAP_THRESHOLD = -3
-_M_ARENA_MAX = -8
+_logger = logging.getLogger(__name__)
 #: 측정함(2026-12-13, d1): 미적용 시 스레드 아레나 증식으로 단일 문서 24건 중 vm_growth 26~27회 교체. 2로 고정해 0회로 유지.
 WORKER_ARENA_MAX: int | None = 2
 #: 측정함(2026-12-13, d1): 128KiB·1·4MiB 고정 시 큰 HWP +2~18% 지연. None(glibc 동적 문턱)에서 4대형 문서 -1.5~-4.4%·soak p95 13.48s(76b8d0d 14.03s)·유휴 서버 RSS 130.8MiB.
@@ -145,6 +146,7 @@ def configure_worker_allocator(
     if arena_max is None and mmap_threshold_bytes is None:
         return {}
     if mallopt_fn is None and not sys.platform.startswith("linux"):
+        _logger.debug("작업자 glibc mallopt를 건너뛴다: 비리눅스 환경(%s)", sys.platform)
         return {}
     source_env = os.environ if env is None else env
     pending: list[tuple[int, int]] = []
@@ -161,13 +163,17 @@ def configure_worker_allocator(
             c_mallopt.argtypes = [ctypes.c_int, ctypes.c_int]
             c_mallopt.restype = ctypes.c_int
             mallopt_fn = c_mallopt
-        except (OSError, AttributeError):
+        except (OSError, AttributeError) as exc:
             # musl 등 glibc가 아닌 환경에서는 mallopt가 없어 건너뛴다.
+            _logger.warning("작업자 glibc mallopt를 적재하지 못해 건너뛴다: %s: %s", type(exc).__name__, exc)
             return {}
     applied: dict[int, int] = {}
     for param, value in pending:
-        mallopt_fn(param, value)
-        applied[param] = value
+        result = mallopt_fn(param, value)
+        if result:
+            applied[param] = value
+        else:
+            _logger.warning("작업자 glibc mallopt(%d, %d) 적용에 실패했다(반환값=%r)", param, value, result)
     return applied
 
 
@@ -198,7 +204,7 @@ def _preload_ocr_session(*, shrink_arena: bool = WORKER_OCR_ARENA_SHRINKAGE) -> 
     if shrink_arena:
         shrink_options = onnxruntime.RunOptions()
         shrink_options.add_run_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0")
-        tracked: list[tuple[Any, str, Any, list[bool]]] = []
+        tracked: list[tuple[str, Any, str, Any, list[bool]]] = []
         for attr_name in vars(preloaded):
             session = getattr(preloaded, attr_name)
             if isinstance(session, onnxruntime.InferenceSession):
@@ -207,7 +213,7 @@ def _preload_ocr_session(*, shrink_arena: bool = WORKER_OCR_ARENA_SHRINKAGE) -> 
                 input_name = session.get_inputs()[0].name
                 height = 48 if attr_name == "_recognizer" else 32
                 dummy = numpy.zeros((1, 3, height, 32), dtype=numpy.float32)
-                tracked.append((orig_run, input_name, dummy, used_flag))
+                tracked.append((attr_name, orig_run, input_name, dummy, used_flag))
 
                 def _tracking_run(
                     output_names: Any,
@@ -224,16 +230,15 @@ def _preload_ocr_session(*, shrink_arena: bool = WORKER_OCR_ARENA_SHRINKAGE) -> 
 
         def _shrink_used_sessions() -> int:
             shrunk = 0
-            for orig_run, input_name, dummy, used_flag in tracked:
+            for attr_name, orig_run, input_name, dummy, used_flag in tracked:
                 if not used_flag[0]:
                     continue
                 used_flag[0] = False
                 try:
                     orig_run(None, {input_name: dummy}, shrink_options)
                     shrunk += 1
-                except (RuntimeError, ValueError):
-                    # 모델 입력 규격이 다르면 축소를 건너뛰고 VmSize 교체 조건에 맡긴다.
-                    pass
+                except Exception as exc:  # noqa: BLE001 - ORT 예외(InvalidArgument 등)가 Exception을 직접 상속하므로 작업자를 죽이지 않고 VmSize 교체에 맡긴다
+                    _logger.warning("작업자 OCR 아레나 축소 실패(%s): %s: %s", attr_name, type(exc).__name__, exc)
             return shrunk
 
         _post_job_ocr_shrink = _shrink_used_sessions

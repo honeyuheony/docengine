@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import ctypes
+import json
+import logging
 import mmap
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -75,14 +78,55 @@ def _ocr_session_identity() -> tuple[int, int]:
     return os.getpid(), id(OnnxPageOcr.from_environment())
 
 
-def _ocr_session_shrink_wrapped() -> tuple[str, str]:
+def _run_large_ocr_detector_once() -> int:
+    import numpy
+
     from docengine.engines.image.ocr import OnnxPageOcr
 
     ocr = OnnxPageOcr.from_environment()
-    return (
-        getattr(ocr._detector.run, "__name__", ""),
-        getattr(ocr._recognizer.run, "__name__", ""),
-    )
+    big = numpy.zeros((1, 3, 1120, 1600), dtype=numpy.float32)
+    ocr._detector.run(None, {"x": big})
+    wide = numpy.zeros((1, 3, 48, 640), dtype=numpy.float32)
+    ocr._recognizer.run(None, {"x": wide})
+    return os.getpid()
+
+
+def _run_small_ocr_sessions_once() -> int:
+    import numpy
+
+    from docengine.engines.image.ocr import OnnxPageOcr
+
+    ocr = OnnxPageOcr.from_environment()
+    ocr._detector.run(None, {"x": numpy.zeros((1, 3, 64, 64), dtype=numpy.float32)})
+    ocr._recognizer.run(None, {"x": numpy.zeros((1, 3, 48, 64), dtype=numpy.float32)})
+    return os.getpid()
+
+
+def _read_worker_ocr_run_log() -> list[str | None]:
+    import onnxruntime  # type: ignore[import-untyped]
+
+    return list(getattr(onnxruntime, "_docengine_test_run_log", []))
+
+
+def _worker_command_with_preamble(preamble: str) -> Any:
+    def _factory(child_fds: tuple[int, int, int, int]) -> list[str]:
+        script = (
+            "import os, sys\n"
+            "input_fd, result_fd, lifeline_fd, sentinel_fd = map(int, sys.argv[1:5])\n"
+            "for fd in (input_fd, result_fd, lifeline_fd, sentinel_fd):\n"
+            "    os.set_inheritable(fd, False)\n"
+            "from multiprocessing.connection import Connection\n"
+            "from multiprocessing.spawn import prepare\n"
+            "inputs = Connection(input_fd, writable=False)\n"
+            "preparation, preload_ocr = inputs.recv()\n"
+            "prepare(preparation)\n"
+            f"{preamble}\n"
+            "from docengine.server.pool import _subprocess_pool_worker_main\n"
+            "_subprocess_pool_worker_main(inputs, Connection(result_fd, readable=False), lifeline_fd, preload_ocr)\n"
+        )
+        return [sys.executable, "-c", script, *map(str, child_fds)]
+
+    return _factory
 
 
 def _probe_thread_arena_vm_growth_mib(thread_count: int = 6) -> float | None:
@@ -120,19 +164,6 @@ def _probe_thread_arena_vm_growth_mib(thread_count: int = 6) -> float | None:
     for t in threads:
         t.join()
     return (vm_during - vm_before) / (1 << 20)
-
-
-def _run_large_ocr_detector_once() -> int:
-    import numpy
-
-    from docengine.engines.image.ocr import OnnxPageOcr
-
-    ocr = OnnxPageOcr.from_environment()
-    big = numpy.zeros((1, 3, 1120, 1600), dtype=numpy.float32)
-    ocr._detector.run(None, {"x": big})
-    wide = numpy.zeros((1, 3, 48, 640), dtype=numpy.float32)
-    ocr._recognizer.run(None, {"x": wide})
-    return os.getpid()
 
 
 class _GlibcMallinfo2(ctypes.Structure):
@@ -463,7 +494,9 @@ def test_pre_start_dead_worker_retries_once_without_engine_crash() -> None:
         pool.close()
 
 
-def test_configure_worker_allocator_applies_settings_and_respects_env_overrides() -> None:
+def test_configure_worker_allocator_applies_settings_and_respects_env_overrides(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     calls: list[tuple[int, int]] = []
 
     def record(param: int, value: int) -> int:
@@ -506,6 +539,93 @@ def test_configure_worker_allocator_applies_settings_and_respects_env_overrides(
     assert partial == {arena_key: 2}
     assert calls == [(arena_key, 2)]
 
+    # mallopt가 0(실패)을 돌려주면 applied에 넣지 않고 경고를 남긴다(m1).
+    with caplog.at_level(logging.WARNING, logger=pool_mod.__name__):
+        failed = configure(arena_max=2, mmap_threshold_bytes=None, env={}, mallopt_fn=lambda _p, _v: 0)
+    assert failed == {}
+    assert any("mallopt" in rec.message for rec in caplog.records)
+
+    # 리눅스에서 libc.so.6 적재에 실패해도 예외로 죽지 않고 경고를 남긴다(m1).
+    if sys.platform.startswith("linux"):
+        caplog.clear()
+
+        def fail_cdll(_name: str) -> Any:
+            raise OSError("libc unavailable")
+
+        monkeypatch.setattr(pool_mod.ctypes, "CDLL", fail_cdll)
+        with caplog.at_level(logging.WARNING, logger=pool_mod.__name__):
+            assert configure(arena_max=2, mmap_threshold_bytes=None, env={}) == {}
+        assert any("적재하지 못해" in rec.message for rec in caplog.records)
+
+
+def test_create_app_applies_server_allocator_separately_from_workers(monkeypatch: pytest.MonkeyPatch) -> None:
+    import docengine.server as server_mod
+
+    if sys.platform.startswith("linux"):
+        # 새 프로세스에서 create_app()을 띄워 서버 본체(128KiB·아레나 2)와 작업자(동적 문턱)의 실제 glibc 분리를 확인한다(O2).
+        probe_script = (
+            "import json, sys\n"
+            "from docengine.model import FormatCode\n"
+            "from docengine.server import ServerConfig, create_app\n"
+            "from tests.unit.server.test_pool import _probe_glibc_mmap_blocks, _probe_thread_arena_vm_growth_mib\n"
+            "app = create_app(ServerConfig(max_active=1, ready_interval_seconds=0))\n"
+            "server_hblks = _probe_glibc_mmap_blocks(512 * 1024, 4)\n"
+            "server_arena_vm = _probe_thread_arena_vm_growth_mib(6)\n"
+            "pool = app.state.pool\n"
+            "worker_hblks = None\n"
+            "if sys.argv[1] == 'with_worker':\n"
+            "    pool.start()\n"
+            "    assert pool.wait_until_warm(timeout=15.0)\n"
+            "    try:\n"
+            "        worker_hblks = pool.call(_probe_glibc_mmap_blocks, (512 * 1024, 4), FormatCode.TXT).result()\n"
+            "    finally:\n"
+            "        pool.close()\n"
+            "print(json.dumps({'server_hblks': server_hblks, 'server_arena_vm': server_arena_vm, 'worker_hblks': worker_hblks}))\n"
+        )
+        repo_root = str(Path(__file__).resolve().parents[3])
+        base_env = dict(os.environ)
+        base_env.pop("MALLOC_MMAP_THRESHOLD_", None)
+        base_env.pop("MALLOC_ARENA_MAX", None)
+        existing_pp = base_env.get("PYTHONPATH", "")
+        base_env["PYTHONPATH"] = f"{existing_pp}{os.pathsep}{repo_root}" if existing_pp else repo_root
+
+        res = subprocess.run(
+            [sys.executable, "-c", probe_script, "with_worker"],
+            env=base_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        measured = json.loads(res.stdout.strip().splitlines()[-1])
+        if measured["server_hblks"] is not None:
+            assert measured["server_hblks"] == 4
+            assert measured["server_arena_vm"] < 220.0
+            assert measured["worker_hblks"] == 0
+
+            override_env = dict(base_env)
+            override_env["MALLOC_MMAP_THRESHOLD_"] = str(32 << 20)
+            res_override = subprocess.run(
+                [sys.executable, "-c", probe_script, "server_only"],
+                env=override_env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=True,
+            )
+            measured_override = json.loads(res_override.stdout.strip().splitlines()[-1])
+            assert measured_override["server_hblks"] == 0
+
+    called = 0
+
+    def spy_server_allocator() -> None:
+        nonlocal called
+        called += 1
+
+    monkeypatch.setattr(server_mod, "configure_server_allocator", spy_server_allocator)
+    server_mod.create_app(server_mod.ServerConfig(max_active=1, ready_interval_seconds=0))
+    assert called == 1
+
 
 def test_worker_process_uses_worker_allocator_not_server_128k_mmap_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
     if not sys.platform.startswith("linux"):
@@ -546,59 +666,254 @@ def test_worker_process_uses_worker_allocator_not_server_128k_mmap_threshold(mon
         pool_override.close()
 
 
+def test_preload_ocr_session_keeps_inference_run_options_and_shrinks_once_after_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import numpy
+    import onnxruntime  # type: ignore[import-untyped]
+
+    from docengine.engines.image.models import DETECTION_MODEL
+    from docengine.engines.image.ocr import OnnxPageOcr
+
+    recorded: list[tuple[str, tuple[int, ...], Any]] = []
+
+    class _FakeInput:
+        name = "x"
+
+    class _FakeSession:
+        def __init__(self, tag: str) -> None:
+            self._tag = tag
+
+        def get_inputs(self) -> list[_FakeInput]:
+            return [_FakeInput()]
+
+        def run(self, output_names: Any, input_feed: Any, run_options: Any = None) -> list[Any]:
+            arr = input_feed["x"]
+            recorded.append((self._tag, tuple(arr.shape), run_options))
+            return [arr]
+
+    class _FakeOcr:
+        def __init__(self) -> None:
+            self._detector = _FakeSession("det")
+            self._recognizer = _FakeSession("rec")
+
+    monkeypatch.setenv(MODEL_DIR_ENV, "fake-ocr-models")
+    monkeypatch.setattr(pool_mod, "_image_extra_installed", lambda: True)
+    monkeypatch.setattr(onnxruntime, "InferenceSession", _FakeSession)
+    original_from_env = OnnxPageOcr.from_environment
+    original_shrink = pool_mod._post_job_ocr_shrink
+    try:
+        monkeypatch.setattr(OnnxPageOcr, "from_environment", classmethod(lambda cls: _FakeOcr()))
+        assert _preload_ocr_session(shrink_arena=False) is True
+        ocr_no_shrink = OnnxPageOcr.from_environment()
+        ocr_no_shrink._detector.run(None, {"x": numpy.zeros((1, 3, 64, 64), dtype=numpy.float32)})
+        assert pool_mod._shrink_preloaded_ocr_arenas() == 0
+        assert len(recorded) == 1 and recorded[0][2] is None
+
+        recorded.clear()
+        monkeypatch.setattr(OnnxPageOcr, "from_environment", classmethod(lambda cls: _FakeOcr()))
+        assert _preload_ocr_session(shrink_arena=True) is True
+        ocr_shrink = OnnxPageOcr.from_environment()
+        assert pool_mod._shrink_preloaded_ocr_arenas() == 0
+        assert recorded == []
+
+        # 평소 추론은 호출자 run_options(None 또는 사용자 지정 객체)를 그대로 넘겨야 한다(S1·mB3 검출).
+        custom_opts = onnxruntime.RunOptions()
+        ocr_shrink._detector.run(None, {"x": numpy.zeros((1, 3, 64, 64), dtype=numpy.float32)})
+        ocr_shrink._detector.run(None, {"x": numpy.zeros((1, 3, 64, 64), dtype=numpy.float32)}, custom_opts)
+        ocr_shrink._recognizer.run(None, {"x": numpy.zeros((1, 3, 48, 96), dtype=numpy.float32)})
+        assert [row[2] for row in recorded] == [None, custom_opts, None]
+
+        # 작업 뒤 축소는 사용된 세션당 1회만 cpu:0 축소 옵션과 최소 입력으로 호출된다.
+        assert pool_mod._shrink_preloaded_ocr_arenas() == 2
+        shrink_calls = recorded[3:]
+        assert [(tag, shape) for tag, shape, _ in shrink_calls] == [
+            ("det", (1, 3, 32, 32)),
+            ("rec", (1, 3, 48, 32)),
+        ]
+        for _, _, run_opts in shrink_calls:
+            assert run_opts is not None
+            assert run_opts.get_run_config_entry("memory.enable_memory_arena_shrinkage") == "cpu:0"
+
+        # 직후 다시 부르면 중복 축소하지 않는다.
+        assert pool_mod._shrink_preloaded_ocr_arenas() == 0
+        assert len(recorded) == 5
+    finally:
+        OnnxPageOcr.from_environment = original_from_env  # type: ignore[method-assign]
+        pool_mod._post_job_ocr_shrink = original_shrink
+
+    # 실제 PP-OCRv5 모델 파일이 있으면 실제 onnxruntime.InferenceSession.run 기록으로도 S1 계약을 확인한다.
+    model_dir = Path(__file__).resolve().parents[3] / "data" / "models" / "ocr"
+    if (model_dir / DETECTION_MODEL.name).is_file():
+        monkeypatch.undo()
+        monkeypatch.setenv(MODEL_DIR_ENV, str(model_dir))
+        real_orig_run = onnxruntime.InferenceSession.run
+        real_calls: list[Any] = []
+
+        def recording_real_run(self: Any, output_names: Any, input_feed: Any, run_options: Any = None) -> Any:
+            real_calls.append(run_options)
+            return real_orig_run(self, output_names, input_feed, run_options)
+
+        monkeypatch.setattr(onnxruntime.InferenceSession, "run", recording_real_run)
+        try:
+            assert _preload_ocr_session(shrink_arena=True) is True
+            ocr_real = OnnxPageOcr.from_environment()
+            ocr_real._detector.run(None, {"x": numpy.zeros((1, 3, 64, 64), dtype=numpy.float32)})
+            ocr_real._recognizer.run(None, {"x": numpy.zeros((1, 3, 48, 64), dtype=numpy.float32)})
+            assert real_calls == [None, None]
+            assert pool_mod._shrink_preloaded_ocr_arenas() == 2
+            assert len(real_calls) == 4
+            assert [ro.get_run_config_entry("memory.enable_memory_arena_shrinkage") for ro in real_calls[2:]] == [
+                "cpu:0",
+                "cpu:0",
+            ]
+            assert pool_mod._shrink_preloaded_ocr_arenas() == 0
+        finally:
+            OnnxPageOcr.from_environment = original_from_env  # type: ignore[method-assign]
+            pool_mod._post_job_ocr_shrink = original_shrink
+
+
 def test_pool_ocr_preload_shrinks_arena_once_after_job_without_recycling(monkeypatch: pytest.MonkeyPatch) -> None:
     from docengine.engines.image.models import DETECTION_MODEL
 
     model_dir = Path(__file__).resolve().parents[3] / "data" / "models" / "ocr"
-    if not (model_dir / DETECTION_MODEL.name).is_file():
-        return
-    monkeypatch.setenv(MODEL_DIR_ENV, str(model_dir))
-    pool = WorkerPool(1, max_jobs_per_worker=10, preload_ocr=True)
+    has_real_models = (model_dir / DETECTION_MODEL.name).is_file()
+    if has_real_models:
+        monkeypatch.setenv(MODEL_DIR_ENV, str(model_dir))
+        preamble = (
+            "import onnxruntime as _ort\n"
+            "_log = []\n"
+            "_ort._docengine_test_run_log = _log\n"
+            "_orig = _ort.InferenceSession.run\n"
+            "def _rec(self, output_names, input_feed, run_options=None):\n"
+            "    _log.append(None if run_options is None else run_options.get_run_config_entry('memory.enable_memory_arena_shrinkage'))\n"
+            "    return _orig(self, output_names, input_feed, run_options)\n"
+            "_ort.InferenceSession.run = _rec\n"
+        )
+        job_fn = _run_large_ocr_detector_once
+    else:
+        monkeypatch.setenv(MODEL_DIR_ENV, "fake-ocr-models")
+        preamble = (
+            "import onnxruntime as _ort\n"
+            "from docengine.engines.image.ocr import OnnxPageOcr\n"
+            "_log = []\n"
+            "_ort._docengine_test_run_log = _log\n"
+            "class _In: name = 'x'\n"
+            "class _FakeSess:\n"
+            "    def get_inputs(self): return [_In()]\n"
+            "    def run(self, output_names, input_feed, run_options=None):\n"
+            "        _log.append(None if run_options is None else run_options.get_run_config_entry('memory.enable_memory_arena_shrinkage'))\n"
+            "        return [input_feed['x']]\n"
+            "class _FakeOcr:\n"
+            "    def __init__(self):\n"
+            "        self._detector = _FakeSess()\n"
+            "        self._recognizer = _FakeSess()\n"
+            "_ort.InferenceSession = _FakeSess\n"
+            "OnnxPageOcr.from_environment = classmethod(lambda cls: _FakeOcr())\n"
+        )
+        job_fn = _run_small_ocr_sessions_once
+
+    pool = WorkerPool(
+        1,
+        max_jobs_per_worker=10,
+        preload_ocr=True,
+        worker_command_factory=_worker_command_with_preamble(preamble),
+    )
     try:
         pool.start()
         assert pool.wait_until_warm(timeout=30.0)
-        det_name, rec_name = pool.call(_ocr_session_shrink_wrapped, (), FormatCode.IMAGE).result()
-        assert det_name == "_tracking_run"
-        assert rec_name == "_tracking_run"
-
-        # 대형 OCR 추론을 두 번 연달아 실행해도 작업 종료 뒤 1회 아레나 축소 덕분에 vm_growth 교체 없이 재사용된다.
-        pid1 = pool.call(_run_large_ocr_detector_once, (), FormatCode.IMAGE).result()
-        pid2 = pool.call(_run_large_ocr_detector_once, (), FormatCode.IMAGE).result()
+        # 작업 중 평소 추론은 None, 작업 종료 뒤 1회만 cpu:0 축소가 실행되며 2회 연속 대형 추론도 교체 0회다(S1).
+        pid1 = pool.call(job_fn, (), FormatCode.IMAGE).result()
+        pid2 = pool.call(job_fn, (), FormatCode.IMAGE).result()
+        run_log = pool.call(_read_worker_ocr_run_log, (), FormatCode.TXT).result()
         assert pid1 == pid2
         assert pool.snapshot().replacements == 0
+        assert run_log == [None, None, "cpu:0", "cpu:0", None, None, "cpu:0", "cpu:0"]
     finally:
         pool.close()
 
 
-def test_preload_ocr_session_toggles_arena_shrinkage_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
-    from docengine.engines.image.models import DETECTION_MODEL
+def test_ocr_arena_shrink_exception_is_logged_and_does_not_crash_worker(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import numpy
+    import onnxruntime  # type: ignore[import-untyped]
+
     from docengine.engines.image.ocr import OnnxPageOcr
 
-    model_dir = Path(__file__).resolve().parents[3] / "data" / "models" / "ocr"
-    if not (model_dir / DETECTION_MODEL.name).is_file():
-        return
-    monkeypatch.setenv(MODEL_DIR_ENV, str(model_dir))
+    class _DirectOrtError(Exception):
+        pass
+
+    class _FakeInput:
+        name = "x"
+
+    class _FailingShrinkSession:
+        def get_inputs(self) -> list[_FakeInput]:
+            return [_FakeInput()]
+
+        def run(self, output_names: Any, input_feed: Any, run_options: Any = None) -> list[Any]:
+            if run_options is not None:
+                raise _DirectOrtError("invalid shrink input shape")
+            return [input_feed["x"]]
+
+    class _FakeOcr:
+        def __init__(self) -> None:
+            self._detector = _FailingShrinkSession()
+            self._recognizer = _FailingShrinkSession()
+
+    # 1) 프로세스 내부: Exception을 직접 상속한 ORT 예외도 잡히고 한 줄 경고를 남긴다(O1).
+    monkeypatch.setenv(MODEL_DIR_ENV, "fake-ocr-models")
+    monkeypatch.setattr(pool_mod, "_image_extra_installed", lambda: True)
+    monkeypatch.setattr(onnxruntime, "InferenceSession", _FailingShrinkSession)
     original_from_env = OnnxPageOcr.from_environment
     original_shrink = pool_mod._post_job_ocr_shrink
     try:
-        assert _preload_ocr_session(shrink_arena=False) is True
-        ocr_no_shrink = OnnxPageOcr.from_environment()
-        assert getattr(ocr_no_shrink._detector.run, "__name__", "") != "_tracking_run"
-        assert getattr(ocr_no_shrink._recognizer.run, "__name__", "") != "_tracking_run"
-        assert pool_mod._shrink_preloaded_ocr_arenas() == 0
-
-        OnnxPageOcr.from_environment = original_from_env  # type: ignore[method-assign]
+        monkeypatch.setattr(OnnxPageOcr, "from_environment", classmethod(lambda cls: _FakeOcr()))
         assert _preload_ocr_session(shrink_arena=True) is True
-        ocr_shrink = OnnxPageOcr.from_environment()
-        assert getattr(ocr_shrink._detector.run, "__name__", "") == "_tracking_run"
-        assert getattr(ocr_shrink._recognizer.run, "__name__", "") == "_tracking_run"
-        # 추론 전에는 축소할 세션이 0개이며, 추론 뒤에는 실행된 세션만 1회 축소한다.
-        assert pool_mod._shrink_preloaded_ocr_arenas() == 0
-        import numpy
-
-        ocr_shrink._detector.run(None, {"x": numpy.zeros((1, 3, 32, 32), dtype=numpy.float32)})
-        assert pool_mod._shrink_preloaded_ocr_arenas() == 1
-        assert pool_mod._shrink_preloaded_ocr_arenas() == 0
+        ocr = OnnxPageOcr.from_environment()
+        ocr._detector.run(None, {"x": numpy.zeros((1, 3, 64, 64), dtype=numpy.float32)})
+        with caplog.at_level(logging.WARNING, logger=pool_mod.__name__):
+            assert pool_mod._shrink_preloaded_ocr_arenas() == 0
+        assert any(
+            "작업자 OCR 아레나 축소 실패" in rec.message and "_DirectOrtError" in rec.message for rec in caplog.records
+        )
     finally:
         OnnxPageOcr.from_environment = original_from_env  # type: ignore[method-assign]
         pool_mod._post_job_ocr_shrink = original_shrink
+
+    # 2) 실제 작업자 풀 프로세스: 축소 시 ORT InvalidArgument가 나도 작업자가 죽지 않고 crash=0으로 유지된다(O1).
+    preamble = (
+        "import onnxruntime as _ort\n"
+        "from onnxruntime.capi import onnxruntime_pybind11_state as _ort_c\n"
+        "from docengine.engines.image.ocr import OnnxPageOcr\n"
+        "class _In: name = 'x'\n"
+        "class _FailSess:\n"
+        "    def get_inputs(self): return [_In()]\n"
+        "    def run(self, output_names, input_feed, run_options=None):\n"
+        "        if run_options is not None:\n"
+        "            raise _ort_c.InvalidArgument('bad shrink dims')\n"
+        "        return [input_feed['x']]\n"
+        "class _FailOcr:\n"
+        "    def __init__(self):\n"
+        "        self._detector = _FailSess()\n"
+        "        self._recognizer = _FailSess()\n"
+        "_ort.InferenceSession = _FailSess\n"
+        "OnnxPageOcr.from_environment = classmethod(lambda cls: _FailOcr())\n"
+    )
+    pool = WorkerPool(
+        1,
+        max_jobs_per_worker=10,
+        preload_ocr=True,
+        worker_command_factory=_worker_command_with_preamble(preamble),
+    )
+    try:
+        pool.start()
+        assert pool.wait_until_warm(timeout=15.0)
+        pid1 = pool.call(_run_small_ocr_sessions_once, (), FormatCode.IMAGE).result()
+        pid2 = pool.call(_run_small_ocr_sessions_once, (), FormatCode.IMAGE).result()
+        snap = pool.snapshot()
+        assert pid1 == pid2
+        assert snap.replacements == 0
+        assert dict(snap.recycles_by_reason)["crash"] == 0
+    finally:
+        pool.close()
