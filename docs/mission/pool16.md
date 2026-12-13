@@ -242,7 +242,7 @@ uvicorn 기본 종료 절차(`Server.shutdown`)는 `SIGTERM`을 받자마자 수
 1. **`mallopt(M_MMAP_THRESHOLD, 128KiB)` 고정**: `configure_server_allocator()`는 서버 본체(`uvicorn`)의 RSS 고착(B-08)을 막기 위해 `M_ARENA_MAX=2`와 `M_MMAP_THRESHOLD=128KiB`를 함께 고정한다. 작업자 프로세스에서도 `128KiB`가 고정되면서 glibc 동적 `mmap` 문턱 조정이 꺼졌고, OCR·HWP·DOCX 변환 중 `128KiB` 이상 임시 버퍼가 매번 `mmap`·페이지 폴트·`munmap`을 반복해 큰 문서 지연의 주된 몫을 만들었다.
 2. **매 추론 ONNX CPU 아레나 축소**: `M_MMAP_THRESHOLD`를 풀어도 그림이 여러 장 든 HWP(`3-09월_교육_통합_2024-구분선아래20.hwp`)에서는 그림마다 `_detector.run()`이 끝날 때 ONNX CPU 메모리 아레나를 운영체제에 반납했다가 다음 그림에서 다시 할당·초기화해 `+5.5~6.9%` 지연이 남았다. 반대로 아레나 축소를 아예 끄면 지연은 기준선보다 빨라지지만, OCR 작업이 끝난 뒤 `VmSize`가 `+256MiB` 넘게 남아 OCR 요청마다 `vm_growth` 교체가 일어났다.
 
-이에 서버 본체(`src/docengine/server/__init__.py`의 `configure_server_allocator()`, `M_ARENA_MAX=2`·`M_MMAP_THRESHOLD=128KiB`)는 그대로 유지해 B-08 RSS 해소를 지키고, 작업자 프로세스(`src/docengine/server/pool.py`)의 설정만 아래와 같이 분리했다.
+이에 서버 본체(`src/docengine/server/__init__.py`의 `create_app()`이 호출하는 `configure_server_allocator()`, 정의: `src/docengine/engines/worker.py`, `M_ARENA_MAX=2`·`M_MMAP_THRESHOLD=128KiB`)는 그대로 유지해 B-08 RSS 해소를 지키고, 작업자 프로세스(`src/docengine/server/pool.py`)의 설정만 아래와 같이 분리했다.
 
 - **`configure_worker_allocator()`**: 작업자에서는 `WORKER_ARENA_MAX = 2`만 `mallopt(M_ARENA_MAX, 2)`로 적용해 glibc 스레드 아레나(스레드당 `64MiB`) 증식에 따른 `VmSize` 조기 교체를 막고, `WORKER_MMAP_THRESHOLD_BYTES = None`으로 두어 `M_MMAP_THRESHOLD`는 `mallopt`를 호출하지 않고 glibc 동적 문턱(최대 `32MiB`)에 맡긴다. `MALLOC_ARENA_MAX`·`MALLOC_MMAP_THRESHOLD_` 환경 변수가 있으면 해당 `mallopt` 호출을 건너뛰어 운영자 값을 존중한다.
 - **작업 종료 뒤 1회 OCR 아레나 축소(`_shrink_preloaded_ocr_arenas()`)**: `_preload_ocr_session()`은 각 `InferenceSession.run`을 실행 여부만 표시하는 `_tracking_run`으로 감싸 문서 안의 여러 그림 추론 동안에는 ONNX CPU 아레나를 그대로 재사용하게 한다. 작업이 끝나 결과를 보낸 뒤 `_pool_worker_loop()`가 `gc.collect()`·`release_unused_heap()` 직전에 이번 작업에서 실제로 실행된 세션만 최소 입력(`_detector` `1×3×32×32`, `_recognizer` `1×3×48×32`)으로 `memory.enable_memory_arena_shrinkage="cpu:0"`을 1회 실행한다(실측 약 `23.6ms`: 검출기 `18.1ms`로 `+255.9MiB → -0.1MiB`, 인식기 `5.5ms`로 `+123.9MiB → -0.1MiB`, 비OCR 작업은 `0ms`). 형식 엔진(`src/docengine/engines/`)은 수정하지 않았다.
@@ -303,11 +303,20 @@ uvicorn 기본 종료 절차(`Server.shutdown`)는 `SIGTERM`을 받자마자 수
 
 - **선택값**: 작업자는 `WORKER_ARENA_MAX = 2`, `WORKER_MMAP_THRESHOLD_BYTES = None`(glibc 동적 문턱), `WORKER_OCR_ARENA_SHRINKAGE = True`(작업 종료 뒤 1회 축소)를 채택했다(`src/docengine/server/pool.py`).
 - **합격선 대조**: (1) 큰 문서 4종 단일 문서 지연이 `76b8d0d` 대비 `-1.5% ~ -4.4%`로 전 항목이 5% 기준 안이자 기준선보다 빠르고, `expanded c4 --unique-filenames` p95도 `14.261s`(기준선 `14.321s` 대비 `-0.4%`)·`soak 20분` p95 `13.484s`(기준선 `14.030s` 대비 `-3.9%`)다. (2) `soak 20분` 뒤 서버 본체 유휴 RSS는 `130.8MiB`로 기존 `pool16` 기록(`131.8MiB`)과 같고 기준선(`742.5MiB`의 절반 `371.2MiB`)을 크게 밑돈다. (3) 작업자 `vm_growth` 교체는 단일 문서 24건 `0회`, `expanded c4` 424건 `0회`, `soak 20분` 1,819건 `21회`(요청의 `1.15%`, `220bec7`의 `34회` 대비 `-38%`)로 잦지 않다.
-- **운영 문서 갱신(`docs/ops/README.md` 2.2절)**: `MALLOC_ARENA_MAX`와 `MALLOC_MMAP_THRESHOLD_` 환경 변수의 기본 분리 동작(서버 본체 `128KiB`·아레나 `2` vs 작업자 동적 문턱·아레나 `2`)과 덮어쓰기 시 주의점(자식 작업자가 환경을 물려받으므로 큰 `MALLOC_MMAP_THRESHOLD_`를 주면 서버 본체의 `128KiB` 고정도 함께 해제돼 서버 RSS가 커질 수 있음)을 추가했다.
+- **운영 문서 갱신(`docs/ops/README.md` 2.2절)**: `MALLOC_ARENA_MAX`와 `MALLOC_MMAP_THRESHOLD_` 환경 변수의 기본 분리 동작(서버 본체 `128KiB`·아레나 `2` vs 작업자 동적 문턱·아레나 `2`)과 덮어쓰기 시 주의점(값의 크기와 상관없이 `MALLOC_MMAP_THRESHOLD_`를 설정하면 서버 본체는 `128KiB` 고정을 건너뛰고 자식 작업자도 동적 문턱 대신 지정한 고정 문턱을 쓰게 됨)을 추가했다.
 
-### 6.4 추가 시험과 확인하지 못한 것
+### 6.4 추가 시험·검토 보완과 확인하지 못한 것
 
-- **단위 시험(`tests/unit/server/test_pool.py`)**: `configure_worker_allocator` 기본값·환경 변수 덮어쓰기 검증, 실제 `WorkerPool(1)` 자식 프로세스 안에서 glibc `mallinfo2()`(`512KiB`·`2MiB` 힙 재사용, `36MiB` `mmap`, `MALLOC_MMAP_THRESHOLD_=131072` 덮어쓰기)와 6스레드 `VmSize` 증가(`M_ARENA_MAX=2` vs `MALLOC_ARENA_MAX=8` 덮어쓰기) 실측, 작업 뒤 1회 OCR 아레나 축소와 0교체 재사용 검증을 추가했다.
-- **수정 전 커밋(`220bec7`) RED 확인**: `git archive 220bec7` 사본에서 새 작업자 할당자·OCR 후축소 단위 시험 2건을 실행해 모두 단언 실패(`assert 4 == 0`, `assert '_shrinking_run' == '_tracking_run'`)를 확인했다.
-- **통과 확인(`5cfdac3`)**: `tests/unit/server/`·`test_req_srv_031_worker_pool.py` 75건 통과(`test_req_srv_031~036` 전체 서버 적합성 포함 101건 통과), 공통 확인(`test_req_srv_020_server.py`·`test_req_srv_023_streaming.py`·`test_req_srv_025_result_keys.py`·`test_req_eng_004_memory_limit.py`) 84건 통과, `ruff check`·`ruff format --check`·`mypy src` 통과.
+- **단위 시험(`tests/unit/server/test_pool.py`)**:
+  - `configure_worker_allocator`: 기본값(`WORKER_ARENA_MAX=2`, `WORKER_MMAP_THRESHOLD_BYTES=None`), 환경 변수 덮어쓰기, `mallopt` `0` 반환 시 미적용 및 경고 로그, `libc.so.6` 적재 실패 경고 로그를 검증한다(`m1`, 상수 `_M_ARENA_MAX`·`_M_MMAP_THRESHOLD`는 `worker.py`에서 직접 가져와 중복 제거).
+  - 서버 본체·작업자 실제 glibc 분리(`test_create_app_applies_server_allocator_separately_from_workers`, `test_worker_process_uses_worker_allocator_not_server_128k_mmap_threshold`, `O2`): 새 프로세스에서 `create_app()`을 띄워 서버 본체(`512KiB×4` `hblks_delta==4`, 6스레드 아레나 `<220MiB`)와 작업자(`512KiB×4`·`2MiB×2` `hblks_delta==0`, `36MiB` `1`, 6스레드 아레나 `<220MiB`)의 분리 및 `MALLOC_MMAP_THRESHOLD_`·`MALLOC_ARENA_MAX` 덮어쓰기를 실측한다.
+  - 작업 중 `run_options` 불변 및 작업 뒤 1회 OCR 아레나 축소(`S1`·`m2`): 모델 파일 유무와 관계없이 실행되는 단위 시험과 실제 `WorkerPool(1)`·PP-OCRv5 `onnxruntime.InferenceSession.run` 기록 시험으로, 평소 추론에는 호출자의 `run_options`(`None` 또는 사용자 지정 객체)가 그대로 넘어가고 작업 종료 뒤 1회만 `memory.enable_memory_arena_shrinkage="cpu:0"`이 넘어가며 대형 추론 2회 연속에도 교체가 `0회`임을 단언한다.
+  - OCR 아레나 축소 예외 처리(`O1`): `_shrink_used_sessions`의 예외 포착을 `except Exception`으로 넓혀 `Exception`을 직접 상속하는 `onnxruntime` 예외(`InvalidArgument` 등)가 작업자 루프 밖으로 새지 않고 경고 한 줄을 남기며 `crash=0`·`replacements=0`으로 작업자를 유지함을 프로세스 내부와 실제 `WorkerPool(1)`에서 모두 검증한다.
+- **변이 검출·재현 및 RED 확인**:
+  - `mB3`(평소 추론 `_tracking_run`에 `shrink_options` 전달): 새 시험 3건 실패(`assert [RunOptions, ...] == [None, custom_opts, None]`, `WorkerPool` `run_log` 불일치 등).
+  - `mA`(작업자 루프에서 `configure_server_allocator()` 호출): 2건 실패(`assert 4 == 0`).
+  - `mS`(`create_app()`에서 `configure_server_allocator()` 제거): 1건 실패(새 프로세스 서버 본체 `assert 0 == 4`).
+  - `O1`/`mE` 재현(축소 최소 입력 `(1, 4, height, 32)`로 실제 `onnxruntime` `InvalidArgument` 유발): 수정 전 `5cfdac3`에서는 `same_pid=False`, `replacements=2`, `crash=2`로 작업자가 죽었으나, 보완 뒤에는 `same_pid=True`, `replacements=0`, `crash=0`과 함께 `작업자 OCR 아레나 축소 실패` 경고를 남기고 정상 유지했다.
+  - 수정 전 커밋 `220bec7` 사본에서 새 할당자·서버 분리·작업 뒤 OCR 축소 시험 3건이 모두 단언 실패했고, `5cfdac3` 사본에서 `O1` 축소 예외 시험이 실패함을 확인했다.
+- **통과 확인**: `tests/unit/server/`·`test_req_srv_031_worker_pool.py` 77건(`test_req_srv_031~036` 전체 서버 적합성 포함 103건), 공통 확인(`test_req_srv_020_server.py`·`test_req_srv_023_streaming.py`·`test_req_srv_025_result_keys.py`·`test_req_eng_004_memory_limit.py`) 84건, `ruff check`·`ruff format --check`·`mypy src` 통과.
 - **확인하지 못한 것**: 리눅스 glibc 외 환경(musl·macOS·Windows)의 할당자 동작은 실행하지 못했다. 2시간 전체 `soak`과 `expanded c8` 5분×3 A/B는 20분 `soak`과 5분 `expanded c4` 대조로 갈음했으며, 전체 말뭉치·장시간 재확인은 `together16` 범위다.
