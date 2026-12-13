@@ -118,6 +118,8 @@ deploy/verify.sh docengine-server-bundle docengine-server:verify
 | `DOCENGINE_OCR_MODEL_DIR` | 이미지 내장 시 `/opt/docengine/ocr-models` | OCR 모델 두 파일이 있는 폴더 경로(빈 문자열 `""`로 주면 런타임 OCR 비활성화 → 이미지 요청 `501 MISSING_COMPONENT`) |
 | `DOCENGINE_SOFFICE_COMMAND` | LO 내장 시 `timeout -k 5 {timeout} soffice` | LibreOffice 실행 명령 틀. LO 내장 이미지에서는 미설정·빈 문자열 모두 기본 `timeout` 감싸기를 쓰며, LibreOffice를 끄려면 `INCLUDE_LIBREOFFICE=0`으로 빌드한 이미지를 사용한다 |
 | `DOCENGINE_LOG_FORMAT` | `json` | 표준 오류 구조화 로그 형식(`json` 또는 `text`) |
+| `MALLOC_ARENA_MAX` | 미설정(서버 본체 `2`, 작업자 `2`) | 리눅스 glibc 할당자 아레나 상한 덮어쓰기. 설정하면 서버 본체와 작업자 모두 코드의 `mallopt(M_ARENA_MAX, 2)`를 건너뛰고 이 값을 적용한다 |
+| `MALLOC_MMAP_THRESHOLD_` | 미설정(서버 본체 `128 KiB`, 작업자 glibc 동적 문턱) | 리눅스 glibc `mmap` 문턱 덮어쓰기(끝 밑줄 `_` 포함, 바이트 단위 정수). 설정하면 서버 본체와 작업자 모두 환경 변수 값을 따른다. 작업자 프로세스가 환경을 물려받으므로 큰 값으로 덮어쓰면 서버 본체의 `128 KiB` 고정도 해제돼 장시간 부하 뒤 서버 본체 RSS가 커질 수 있어, 평소에는 미설정(서버·작업자 분리 기본값)을 유지한다 |
 
 ### 2.3 실행 예와 검증 상태
 

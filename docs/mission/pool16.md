@@ -228,3 +228,86 @@ uvicorn 기본 종료 절차(`Server.shutdown`)는 `SIGTERM`을 받자마자 수
 - **macOS·Windows 실행 미검증**: 이 작업은 리눅스 x86_64 환경에서 수행했으므로 macOS와 Windows에서의 작업자 풀(`spawn` 경로), `SIGTERM` 전달, `RLIMIT_AS` 미적용 환경 동작은 직접 실행해 확인하지 못했다. 다만 `pool.py`와 `worker.py`는 `sys.platform` 분기와 Windows용 `spawn` 경로(`_spawn_pool_worker_main`)를 유지하고, 리눅스 전용 `RLIMIT_AS`·`mallopt`·`malloc_trim`·`/proc` 읽기는 비리눅스에서 안전하게 건너뛰도록 작성했다.
 - **`tools/stress` 30초 안정화 시점의 유휴 작업자 상주와 주기 점검**: `tools/stress`의 `after_settle` 스냅샷은 서버가 살아 있는 상태에서 요청 종료 30초 뒤 한 시점을 잰다. 미리 띄운 작업자 풀 특성상 서버 생존 중에는 유휴 작업자 `max_active`개가 상주하고(초과 자손·좀비 0), 우연히 `ready_interval_seconds=60` 주기 점검의 `probe.docx` 실행(약 1.1초)과 스냅샷 시각이 겹치면 순간적으로 `docker` LO 1건이 찍힐 수 있다(`hostile-91e99b1`). `load` 4단계와 `soak`의 `after_settle`은 모두 `soffice=0`, `docker_lo_delta=0`이었고, 서버 종료(`SIGTERM`) 뒤에는 모든 작업자와 자손 프로세스 및 LO 컨테이너가 `0`이다.
 - **형식 엔진 자체 취약점(B-01~B-06)**: `harden16` 노드 범위이므로 이 노드에서는 수정하지 않았다.
+
+---
+
+## 6. 합친 뒤 고친 작업자 할당자 설정
+
+`develop`에 합쳐진 뒤 합쳐 확인(`together16`) 단계에서 큰 문서 처리 지연 결함(`d1`)이 보고됐다. 기준 커밋 `76b8d0d`와 `develop` 끝(`220bec7`)의 5분×3 A/B 비교에서 처리량은 같았지만 `expanded` p95가 `c4` `14.20 → 16.03초`, `c8` `19.24 → 20.84초`로 범위가 겹치지 않게 늘었고, 2시간 `soak` p95도 `13.62 → 15.74초`로 커졌다. 단일 문서(동시 1) 비교에서도 OCR(광학 문자 인식)이 도는 큰 HWP(`exam_kor.hwp` `+16%`, `3-09월_교육_통합_2024-구분선아래20.hwp` `+18%`)가 느려진 반면 서버 없는 명령줄(`docengine md`)은 두 커밋이 같았다. 출발 커밋은 `develop` 빨리 감기 끝인 `220bec7`이며, 수정 코드·시험 커밋은 **`5cfdac3`**이다.
+
+### 6.1 원인과 분리 구조
+
+1차 검토 보완(`47b2c7a`)에서 작업자의 가상 주소 공간(`VmSize`) 증가 교체를 줄이려고 `_pool_worker_loop()`에 서버 본체용 `configure_server_allocator()`를 그대로 호출하고, `_preload_ocr_session()`에서 모든 `InferenceSession.run` 호출마다 `RunOptions("memory.enable_memory_arena_shrinkage", "cpu:0")`을 걸었던 것이 겹쳐 지연을 키웠다.
+
+1. **`mallopt(M_MMAP_THRESHOLD, 128KiB)` 고정**: `configure_server_allocator()`는 서버 본체(`uvicorn`)의 RSS 고착(B-08)을 막기 위해 `M_ARENA_MAX=2`와 `M_MMAP_THRESHOLD=128KiB`를 함께 고정한다. 작업자 프로세스에서도 `128KiB`가 고정되면서 glibc 동적 `mmap` 문턱 조정이 꺼졌고, OCR·HWP·DOCX 변환 중 `128KiB` 이상 임시 버퍼가 매번 `mmap`·페이지 폴트·`munmap`을 반복해 큰 문서 지연의 주된 몫을 만들었다.
+2. **매 추론 ONNX CPU 아레나 축소**: `M_MMAP_THRESHOLD`를 풀어도 그림이 여러 장 든 HWP(`3-09월_교육_통합_2024-구분선아래20.hwp`)에서는 그림마다 `_detector.run()`이 끝날 때 ONNX CPU 메모리 아레나를 운영체제에 반납했다가 다음 그림에서 다시 할당·초기화해 `+5.5~6.9%` 지연이 남았다. 반대로 아레나 축소를 아예 끄면 지연은 기준선보다 빨라지지만, OCR 작업이 끝난 뒤 `VmSize`가 `+256MiB` 넘게 남아 OCR 요청마다 `vm_growth` 교체가 일어났다.
+
+이에 서버 본체(`src/docengine/server/__init__.py`의 `configure_server_allocator()`, `M_ARENA_MAX=2`·`M_MMAP_THRESHOLD=128KiB`)는 그대로 유지해 B-08 RSS 해소를 지키고, 작업자 프로세스(`src/docengine/server/pool.py`)의 설정만 아래와 같이 분리했다.
+
+- **`configure_worker_allocator()`**: 작업자에서는 `WORKER_ARENA_MAX = 2`만 `mallopt(M_ARENA_MAX, 2)`로 적용해 glibc 스레드 아레나(스레드당 `64MiB`) 증식에 따른 `VmSize` 조기 교체를 막고, `WORKER_MMAP_THRESHOLD_BYTES = None`으로 두어 `M_MMAP_THRESHOLD`는 `mallopt`를 호출하지 않고 glibc 동적 문턱(최대 `32MiB`)에 맡긴다. `MALLOC_ARENA_MAX`·`MALLOC_MMAP_THRESHOLD_` 환경 변수가 있으면 해당 `mallopt` 호출을 건너뛰어 운영자 값을 존중한다.
+- **작업 종료 뒤 1회 OCR 아레나 축소(`_shrink_preloaded_ocr_arenas()`)**: `_preload_ocr_session()`은 각 `InferenceSession.run`을 실행 여부만 표시하는 `_tracking_run`으로 감싸 문서 안의 여러 그림 추론 동안에는 ONNX CPU 아레나를 그대로 재사용하게 한다. 작업이 끝나 결과를 보낸 뒤 `_pool_worker_loop()`가 `gc.collect()`·`release_unused_heap()` 직전에 이번 작업에서 실제로 실행된 세션만 최소 입력(`_detector` `1×3×32×32`, `_recognizer` `1×3×48×32`)으로 `memory.enable_memory_arena_shrinkage="cpu:0"`을 1회 실행한다(실측 약 `23.6ms`: 검출기 `18.1ms`로 `+255.9MiB → -0.1MiB`, 인식기 `5.5ms`로 `+123.9MiB → -0.1MiB`, 비OCR 작업은 `0ms`). 형식 엔진(`src/docengine/engines/`)은 수정하지 않았다.
+
+### 6.2 후보 비교 측정
+
+모든 측정은 커밋·후보별 격리 사본(`git archive` 또는 상수만 바꾼 사본)을 `PYTHONPATH`에 앞세워 포트 `18162`, `TMPDIR=data/tmp`, `DOCENGINE_OCR_MODEL_DIR=data/models/ocr`, Docker LibreOffice(`docengine-lo:26.2.6`) 조건에서 수행했고 매 실행 1분 부하(`/proc/loadavg`)를 함께 기록했다. 원자료 폴더는 `data/bench/pool16/d1-bench/`다.
+
+#### 1) 단일 문서 지연 비교(동시 1, 큰 문서 4종 × `markdown`·`package` × 3회)
+
+원자료: `data/bench/pool16/d1-bench/single-doc-r1/{single-doc.jsonl,single-doc-meta.jsonl}`(`total_seconds` 3회 중앙값, `76b8d0d` 대비 백분율, `recycles_by_reason`, `proc_snapshot.workers`). 16회 실행 전체의 1분 부하 평균은 `1.43~1.74`(최대 `1.66~2.05`)로 균일했다.
+
+| 후보(작업자 설정) | `exam_kor.hwp` md / pkg | `3-09월...20.hwp` md / pkg | `govuk__Annex...docx` md / pkg | `StructuredRefs...xlsx` md / pkg | 1분 부하 평균/최대 | 교체(24건, 이유별) | 유휴 작업자 VmSize/RSS(MiB) |
+|---|---:|---:|---:|---:|---:|---|---|
+| `76b8d0d` (기준선) | 12.040 / 12.486s | 11.641 / 11.965s | 12.306 / 12.597s | 10.005 / 13.027s | 1.48 / 1.88 | - | - |
+| `220bec7` (`arena=2, 128K, 추론별 축소`) | +15.5% / +15.2% | +18.0% / +18.6% | +4.2% / +4.3% | -2.5% / -0.2% | 1.52 / 1.72 | `vm_growth=2` | 531/281, 467/218 |
+| `nomallopt-shrink-on` (glibc 기본, 추론별) | +2.7% / +2.8% | +7.2% / +8.5% | -1.9% / -2.9% | -2.7% / -0.8% | 1.63 / 1.95 | `vm_growth=27` | 757/137, 69/41 |
+| `nomallopt-shrink-off` (glibc 기본, 축소 끔) | -3.0% / -3.2% | -3.3% / -2.6% | -3.4% / -2.8% | -4.1% / -1.6% | 1.56 / 1.83 | `vm_growth=26` | 757/137, 69/41 |
+| `arena2-dyn-shrink-on` (`arena=2, 동적, 추론별`) | -0.2% / +1.2% | +5.5% / +6.5% | -4.4% / -3.6% | -4.0% / -1.7% | 1.61 / 1.88 | `vm_growth=2` | 547/263, 544/246 |
+| `arena2-dyn-shrink-off` (`arena=2, 동적, 축소 끔`) | -3.3% / -3.9% | -3.5% / -2.7% | -4.0% / -3.6% | -4.0% / -2.6% | 1.43 / 1.66 | `vm_growth=12` | 483/199, 455/200 |
+| `mmap1m-shrink-on` (`arena=2, 1MiB, 추론별`) | +13.0% / +12.6% | +16.6% / +16.9% | +3.3% / +3.9% | -3.8% / -0.8% | 1.54 / 1.84 | `vm_growth=2` | 531/281, 474/222 |
+| `mmap4m-shrink-on` (`arena=2, 4MiB, 추론별`) | +11.6% / +7.0% | +14.8% / +16.8% | +3.5% / +2.8% | -3.9% / -1.4% | 1.74 / 2.05 | `vm_growth=2` | 510/251, 537/286 |
+| `mmap32m-shrink-on` (`arena=2, 32MiB, 추론별`) | +4.5% / +4.3% | +5.6% / +8.5% | -3.9% / -3.3% | -2.7% / -1.5% | 1.45 / 1.69 | `vm_growth=2` | 575/291, 564/241 |
+| `mmap1m-shrink-off` (`arena=2, 1MiB, 축소 끔`) | +4.6% / +4.2% | +3.7% / +4.5% | +3.8% / +3.8% | -3.5% / -2.7% | 1.52 / 1.92 | `vm_growth=12` | 448/197, 462/208 |
+| `mmap4m-shrink-off` (`arena=2, 4MiB, 축소 끔`) | +3.2% / +2.8% | +2.9% / +3.6% | +2.9% / +2.4% | -3.0% / -3.4% | 1.43 / 1.70 | `vm_growth=12` | 457/205, 459/202 |
+| `mmap32m-shrink-off` (`arena=2, 32MiB, 축소 끔`) | -2.0% / -1.5% | -2.9% / -1.9% | -0.1% / +1.7% | -3.8% / -2.7% | 1.51 / 1.90 | `vm_growth=12` | 452/180, 484/218 |
+| `arena2-dyn-shrink-det` (`arena=2, 동적, 검출기 추론별`) | +1.1% / +0.9% | +6.0% / +6.9% | -4.0% / -3.6% | -3.6% / -1.7% | 1.54 / 1.73 | `vm_growth=3` | 550/247, 500/232 |
+| `mmap4m-shrink-postjob` (`arena=2, 4MiB, 작업 뒤 1회`) | +3.0% / +2.6% | +1.7% / +2.4% | +2.8% / +3.0% | -3.4% / -1.1% | 1.61 / 1.91 | **`0`** | 514/257, 512/256 |
+| `mmap32m-shrink-postjob` (`arena=2, 32MiB, 작업 뒤 1회`) | -2.2% / -4.5% | -3.6% / -2.0% | -3.9% / -3.6% | -3.5% / -1.8% | 1.55 / 1.78 | **`0`** | 564/254, 565/256 |
+| **`arena2-dyn-shrink-postjob` (선택: `arena=2, 동적, 작업 뒤 1회`)** | **11.509 (-4.4%) / 11.977s (-4.1%)** | **11.261 (-3.3%) / 11.655s (-2.6%)** | **11.883 (-3.4%) / 12.133s (-3.7%)** | **9.592 (-4.1%) / 12.827s (-1.5%)** | **1.46 / 1.79** | **`0`** | **566/256, 548/250** |
+
+- **관찰**: (가) 작업자 `mallopt`를 완전히 끄면(`nomallopt-*`) 스레드 아레나 증식으로 `VmSize`가 `757MiB`까지 올라 24건 중 `26~27회` 조기 교체가 발생한다. (나) 매 추론 아레나 축소(`*-shrink-on`, 검출기 단독 `shrink-det`)는 `3-09월` HWP가 모두 `+5.5~18.6%`로 5% 기준을 넘는다. (다) 아레나 축소를 끄면(`*-shrink-off`) 5% 안에 들지만 12건의 OCR 작업마다 `vm_growth` 교체(`12회`)가 일어난다. (라) 작업 종료 뒤 1회만 축소하는 `postjob` 3종은 모두 교체 **`0회`**와 5% 이내 지연을 함께 만족한다.
+
+#### 2) `soak 20분` 비교(동시 4, `max_active=4`, `max_waiting=32`)
+
+지휘자 범위 조정에 따라 단일 문서 5% 안 통과 후보 가운데 보수적인 셋(`mmap4m`·`mmap32m`·`arena2-dyn` × `postjob`)과 `76b8d0d`·`220bec7`을 `tools/stress/run.py soak --minutes 20 --concurrency 4 --max-active 4 --max-waiting 32`로 측정했다. 원자료: `data/bench/pool16/d1-bench/soak20-r2/<후보>/{summary.json,metrics.jsonl,loadavg.txt}`.
+
+| 후보 | 성공/실패/503 | 처리량(고유, 문서/분) | p50 / p95 / p99(s) | `hwp` p95 / `docx` p95(s) | 서버 RSS 시작/최대/끝/유휴30초(MiB) | 전체 RSS 최대(MiB) | 1분 부하 평균/최대 | 작업자 교체(이유별) | 30초 뒤 자손/좀비/soffice/LO |
+|---|---:|---:|---:|---:|---:|---:|---:|---|---|
+| `76b8d0d` (기준선) | 1,595 / 0 / 0 | 79.60 (71.86) | 1.335 / 14.030 / 18.773 | 13.840 / 19.629 | 54.4 / 785.8 / 624.2 / 624.2 | 3,053.2 | 4.66 / 5.79 | - | 0 / 0 / 0 / 0 |
+| `220bec7` (develop 끝) | 1,677 / 0 / 0 | 83.16 (72.35) | 1.006 / 15.394 (+9.7%) / 19.925 | 15.539 / 19.640 | 55.6 / 348.5 / 134.2 / 126.6 | 1,954.7 | 4.48 / 5.54 | 합 36 (`max_jobs=2, vm_growth=34`) | 4 / 0 / 0 / 0 |
+| `mmap4m-shrink-postjob` | 1,789 / 0 / 0 | 88.60 (62.15) | 0.943 / 13.939 (-0.6%) / 18.453 | 13.543 / 18.388 | 55.5 / 442.8 / 173.7 / 141.0 | 2,665.0 | 3.59 / 4.67 | 합 23 (`max_jobs=15, vm_growth=8`) | 4 / 0 / 0 / 0 |
+| `mmap32m-shrink-postjob` | 1,841 / 0 / 0 | 91.83 (65.50) | 0.916 / 13.397 (-4.5%) / 18.590 | 13.002 / 18.581 | 55.3 / 373.5 / 309.6 / 146.2 | 2,866.1 | 3.50 / 5.91 | 합 34 (`max_jobs=6, vm_growth=28`) | 5 / 0 / 1 / 1 (주기 점검 겹침, 종료 뒤 LO 0) |
+| **`arena2-dyn-shrink-postjob` (선택)** | **1,819 / 0 / 0** | **89.82 (65.77)** | **0.935 / 13.484 (-3.9%) / 18.525** | **12.911 / 18.766** | **55.4 / 436.9 / 142.9 / 130.8** | **3,177.5** | **3.86 / 7.53** | **합 32 (`max_jobs=11, vm_growth=21`)** | **4 / 0 / 0 / 0** |
+
+#### 3) `expanded c4 --unique-filenames`(5분) 최종 커밋 대조(`5cfdac3` vs `76b8d0d`)
+
+`soak` 기본 실행은 고정 파일명에서 `InFlight` 공유가 겹치므로, `together16`이 `d1`을 발견한 `--unique-filenames` 조건에서 `mmap4m`과 `arena2-dyn`을 추가로 대조했다. `ab-exp-c4-r2`(`data/bench/pool16/d1-bench/ab-exp-c4-r2/`)에서 `mmap4m-shrink-postjob`은 `p95=15.219s`(부하 `5.30/6.51`, `411건`, `max_jobs=4`)로 기준선(`14.2~14.3s`)보다 약 1초 높았고, `arena2-dyn-shrink-postjob`은 `p95=14.253s`(부하 `5.09/5.88`, `424건`, `max_jobs=3, vm_growth=1`)로 기준선 수준을 회복했다(당시 `ab-exp-c4-r2`의 `76b8d0d` 실행은 외부 시험과 겹쳐 부하 `7.18/10.73`이라 제외).
+
+확정한 코드를 커밋한 **`5cfdac3`** 사본(`git archive 5cfdac3`)과 `76b8d0d` 사본을 조용한 조건에서 다시 짝지어 측정한 결과(`data/bench/pool16/d1-bench/ab-exp-c4-5cfdac3/{76b8d0d,5cfdac3}/expanded_c4/summary.json`, `metrics.jsonl`, `loadavg.txt`)는 아래와 같다.
+
+| 커밋 | 성공 / 실패 / 503 | 고유 처리량(문서/분) | p50(s) | p95(s) | p99(s) | 서버 유휴 RSS(MiB) | 전체 RSS 최대(MiB) | 1분 부하 평균/최대 | 작업자 교체(이유별) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `76b8d0d` (기준선) | 386 / 0 / 0 | 74.31 | 1.381 | 14.321 | 20.369 | 448.5 | 2,514.2 | 4.67 / 6.52 | - |
+| **`5cfdac3` (수정 커밋)** | **424 / 0 / 0** | **80.38 (+8.2%)** | **1.068 (-22.7%)** | **14.261 (-0.4%)** | **20.352 (-0.1%)** | **63.6 (-85.8%)** | **3,099.2** | **5.42 / 6.43** | **합 4 (`max_jobs=4`, `vm_growth=0`)** |
+
+### 6.3 선택한 값과 운영 문서 반영
+
+- **선택값**: 작업자는 `WORKER_ARENA_MAX = 2`, `WORKER_MMAP_THRESHOLD_BYTES = None`(glibc 동적 문턱), `WORKER_OCR_ARENA_SHRINKAGE = True`(작업 종료 뒤 1회 축소)를 채택했다(`src/docengine/server/pool.py`).
+- **합격선 대조**: (1) 큰 문서 4종 단일 문서 지연이 `76b8d0d` 대비 `-1.5% ~ -4.4%`로 전 항목이 5% 기준 안이자 기준선보다 빠르고, `expanded c4 --unique-filenames` p95도 `14.261s`(기준선 `14.321s` 대비 `-0.4%`)·`soak 20분` p95 `13.484s`(기준선 `14.030s` 대비 `-3.9%`)다. (2) `soak 20분` 뒤 서버 본체 유휴 RSS는 `130.8MiB`로 기존 `pool16` 기록(`131.8MiB`)과 같고 기준선(`742.5MiB`의 절반 `371.2MiB`)을 크게 밑돈다. (3) 작업자 `vm_growth` 교체는 단일 문서 24건 `0회`, `expanded c4` 424건 `0회`, `soak 20분` 1,819건 `21회`(요청의 `1.15%`, `220bec7`의 `34회` 대비 `-38%`)로 잦지 않다.
+- **운영 문서 갱신(`docs/ops/README.md` 2.2절)**: `MALLOC_ARENA_MAX`와 `MALLOC_MMAP_THRESHOLD_` 환경 변수의 기본 분리 동작(서버 본체 `128KiB`·아레나 `2` vs 작업자 동적 문턱·아레나 `2`)과 덮어쓰기 시 주의점(자식 작업자가 환경을 물려받으므로 큰 `MALLOC_MMAP_THRESHOLD_`를 주면 서버 본체의 `128KiB` 고정도 함께 해제돼 서버 RSS가 커질 수 있음)을 추가했다.
+
+### 6.4 추가 시험과 확인하지 못한 것
+
+- **단위 시험(`tests/unit/server/test_pool.py`)**: `configure_worker_allocator` 기본값·환경 변수 덮어쓰기 검증, 실제 `WorkerPool(1)` 자식 프로세스 안에서 glibc `mallinfo2()`(`512KiB`·`2MiB` 힙 재사용, `36MiB` `mmap`, `MALLOC_MMAP_THRESHOLD_=131072` 덮어쓰기)와 6스레드 `VmSize` 증가(`M_ARENA_MAX=2` vs `MALLOC_ARENA_MAX=8` 덮어쓰기) 실측, 작업 뒤 1회 OCR 아레나 축소와 0교체 재사용 검증을 추가했다.
+- **수정 전 커밋(`220bec7`) RED 확인**: `git archive 220bec7` 사본에서 새 작업자 할당자·OCR 후축소 단위 시험 2건을 실행해 모두 단언 실패(`assert 4 == 0`, `assert '_shrinking_run' == '_tracking_run'`)를 확인했다.
+- **통과 확인(`5cfdac3`)**: `tests/unit/server/`·`test_req_srv_031_worker_pool.py` 75건 통과(`test_req_srv_031~036` 전체 서버 적합성 포함 101건 통과), 공통 확인(`test_req_srv_020_server.py`·`test_req_srv_023_streaming.py`·`test_req_srv_025_result_keys.py`·`test_req_eng_004_memory_limit.py`) 84건 통과, `ruff check`·`ruff format --check`·`mypy src` 통과.
+- **확인하지 못한 것**: 리눅스 glibc 외 환경(musl·macOS·Windows)의 할당자 동작은 실행하지 못했다. 2시간 전체 `soak`과 `expanded c8` 5분×3 A/B는 20분 `soak`과 5분 `expanded c4` 대조로 갈음했으며, 전체 말뭉치·장시간 재확인은 `together16` 범위다.
