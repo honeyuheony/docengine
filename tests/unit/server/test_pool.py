@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import mmap
 import os
 import signal
@@ -29,6 +30,7 @@ from docengine.model import (
     Metadata,
     ResultVersion,
 )
+from docengine.server import pool as pool_mod
 from docengine.server.pool import WorkerPool, _preload_ocr_session
 
 _LEAKED_MMAPS: list[mmap.mmap] = []
@@ -71,6 +73,116 @@ def _ocr_session_identity() -> tuple[int, int]:
     from docengine.engines.image.ocr import OnnxPageOcr
 
     return os.getpid(), id(OnnxPageOcr.from_environment())
+
+
+def _ocr_session_shrink_wrapped() -> tuple[str, str]:
+    from docengine.engines.image.ocr import OnnxPageOcr
+
+    ocr = OnnxPageOcr.from_environment()
+    return (
+        getattr(ocr._detector.run, "__name__", ""),
+        getattr(ocr._recognizer.run, "__name__", ""),
+    )
+
+
+def _probe_thread_arena_vm_growth_mib(thread_count: int = 6) -> float | None:
+    """여러 스레드가 동시에 malloc할 때 glibc 스레드 아레나 생성으로 늘어난 VmSize(MiB)를 실측한다."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        c_malloc = libc.malloc
+        c_malloc.argtypes = [ctypes.c_size_t]
+        c_malloc.restype = ctypes.c_void_p
+        c_free = libc.free
+        c_free.argtypes = [ctypes.c_void_p]
+    except (OSError, AttributeError):
+        return None
+    vm_before = pool_mod._current_vm_bytes()
+    ready = threading.Barrier(thread_count + 1)
+    release = threading.Barrier(thread_count + 1)
+
+    def touch() -> None:
+        ptr = c_malloc(16 * 1024)
+        if ptr:
+            ctypes.memset(ptr, 1, 16 * 1024)
+        ready.wait()
+        release.wait()
+        if ptr:
+            c_free(ptr)
+
+    threads = [threading.Thread(target=touch) for _ in range(thread_count)]
+    for t in threads:
+        t.start()
+    ready.wait()
+    vm_during = pool_mod._current_vm_bytes()
+    release.wait()
+    for t in threads:
+        t.join()
+    return (vm_during - vm_before) / (1 << 20)
+
+
+def _run_large_ocr_detector_once() -> int:
+    import numpy
+
+    from docengine.engines.image.ocr import OnnxPageOcr
+
+    ocr = OnnxPageOcr.from_environment()
+    big = numpy.zeros((1, 3, 1120, 1600), dtype=numpy.float32)
+    ocr._detector.run(None, {"x": big})
+    wide = numpy.zeros((1, 3, 48, 640), dtype=numpy.float32)
+    ocr._recognizer.run(None, {"x": wide})
+    return os.getpid()
+
+
+class _GlibcMallinfo2(ctypes.Structure):
+    _fields_ = [
+        (name, ctypes.c_size_t)
+        for name in (
+            "arena",
+            "ordblks",
+            "smblks",
+            "hblks",
+            "hblkhd",
+            "usmblks",
+            "fsmblks",
+            "uordblks",
+            "fordblks",
+            "keepcost",
+        )
+    ]
+
+
+def _probe_glibc_mmap_blocks(block_bytes: int, count: int) -> int | None:
+    """glibc mallinfo2().hblks 증가량으로 해당 크기 할당이 mmap 경로를 타는지 실측한다."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        mallinfo2 = libc.mallinfo2
+        mallinfo2.restype = _GlibcMallinfo2
+        c_malloc = libc.malloc
+        c_malloc.argtypes = [ctypes.c_size_t]
+        c_malloc.restype = ctypes.c_void_p
+        c_free = libc.free
+        c_free.argtypes = [ctypes.c_void_p]
+        c_trim = libc.malloc_trim
+        c_trim.argtypes = [ctypes.c_size_t]
+        c_trim.restype = ctypes.c_int
+    except (OSError, AttributeError):
+        return None
+    # 동적 mmap 문턱이 켜져 있으면 같은 크기 1회 해제 뒤 문턱이 올라가 다음 할당이 힙을 쓴다.
+    warm = c_malloc(block_bytes)
+    if warm:
+        c_free(warm)
+    c_trim(0)
+    before = mallinfo2()
+    ptrs = [c_malloc(block_bytes) for _ in range(count)]
+    after = mallinfo2()
+    for ptr in ptrs:
+        if ptr:
+            c_free(ptr)
+    return int(after.hblks - before.hblks)
 
 
 class _AllocatingTxtEngine(Engine):
@@ -349,3 +461,144 @@ def test_pre_start_dead_worker_retries_once_without_engine_crash() -> None:
         assert pool.snapshot().replacements >= 1
     finally:
         pool.close()
+
+
+def test_configure_worker_allocator_applies_settings_and_respects_env_overrides() -> None:
+    calls: list[tuple[int, int]] = []
+
+    def record(param: int, value: int) -> int:
+        calls.append((param, value))
+        return 1
+
+    configure = pool_mod.configure_worker_allocator
+    arena_key = pool_mod._M_ARENA_MAX
+    mmap_key = pool_mod._M_MMAP_THRESHOLD
+
+    assert pool_mod.WORKER_ARENA_MAX == 2
+    assert pool_mod.WORKER_MMAP_THRESHOLD_BYTES is None
+    assert configure(env={}, mallopt_fn=record) == {arena_key: 2}
+    assert calls == [(arena_key, 2)]
+
+    calls.clear()
+    assert configure(arena_max=None, mmap_threshold_bytes=None, env={}, mallopt_fn=record) == {}
+    assert calls == []
+
+    applied = configure(arena_max=2, mmap_threshold_bytes=4 << 20, env={}, mallopt_fn=record)
+    assert applied == {arena_key: 2, mmap_key: 4 << 20}
+    assert calls == [(arena_key, 2), (mmap_key, 4 << 20)]
+
+    calls.clear()
+    overridden = configure(
+        arena_max=2,
+        mmap_threshold_bytes=4 << 20,
+        env={"MALLOC_ARENA_MAX": "4", "MALLOC_MMAP_THRESHOLD_": "131072"},
+        mallopt_fn=record,
+    )
+    assert overridden == {}
+    assert calls == []
+
+    partial = configure(
+        arena_max=2,
+        mmap_threshold_bytes=4 << 20,
+        env={"MALLOC_MMAP_THRESHOLD_": "131072"},
+        mallopt_fn=record,
+    )
+    assert partial == {arena_key: 2}
+    assert calls == [(arena_key, 2)]
+
+
+def test_worker_process_uses_worker_allocator_not_server_128k_mmap_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
+    if not sys.platform.startswith("linux"):
+        return
+    monkeypatch.delenv("MALLOC_MMAP_THRESHOLD_", raising=False)
+    monkeypatch.delenv("MALLOC_ARENA_MAX", raising=False)
+    pool = WorkerPool(1, max_jobs_per_worker=10, preload_ocr=False)
+    try:
+        pool.start()
+        assert pool.wait_until_warm(timeout=15.0)
+        # 서버 본체의 128KiB 고정 문턱과 달리 작업자는 동적 mmap 문턱으로 512KiB·2MiB 할당이 힙을 재사용한다.
+        hblks_delta = pool.call(_probe_glibc_mmap_blocks, (512 * 1024, 4), FormatCode.TXT).result()
+        if hblks_delta is None:
+            return
+        assert hblks_delta == 0
+        mid_delta = pool.call(_probe_glibc_mmap_blocks, (2 << 20, 2), FormatCode.TXT).result()
+        assert mid_delta == 0
+        above_max_dyn = pool.call(_probe_glibc_mmap_blocks, (36 << 20, 1), FormatCode.TXT).result()
+        assert above_max_dyn == 1
+        # 작업자에는 M_ARENA_MAX=2가 적용되어 동시 6스레드 할당에서도 64MiB 스레드 아레나가 증식하지 않는다.
+        arena_vm_growth = pool.call(_probe_thread_arena_vm_growth_mib, (6,), FormatCode.TXT).result()
+        assert arena_vm_growth is not None and arena_vm_growth < 220.0
+    finally:
+        pool.close()
+
+    # 운영자가 MALLOC_MMAP_THRESHOLD_=131072·MALLOC_ARENA_MAX=8을 주면 작업자도 환경 변수를 존중한다.
+    monkeypatch.setenv("MALLOC_MMAP_THRESHOLD_", str(128 * 1024))
+    monkeypatch.setenv("MALLOC_ARENA_MAX", "8")
+    pool_override = WorkerPool(1, max_jobs_per_worker=10, max_worker_vm_growth_mib=1024, preload_ocr=False)
+    try:
+        pool_override.start()
+        assert pool_override.wait_until_warm(timeout=15.0)
+        override_delta = pool_override.call(_probe_glibc_mmap_blocks, (512 * 1024, 4), FormatCode.TXT).result()
+        assert override_delta == 4
+        override_vm_growth = pool_override.call(_probe_thread_arena_vm_growth_mib, (6,), FormatCode.TXT).result()
+        assert override_vm_growth is not None and override_vm_growth >= 300.0
+    finally:
+        pool_override.close()
+
+
+def test_pool_ocr_preload_shrinks_arena_once_after_job_without_recycling(monkeypatch: pytest.MonkeyPatch) -> None:
+    from docengine.engines.image.models import DETECTION_MODEL
+
+    model_dir = Path(__file__).resolve().parents[3] / "data" / "models" / "ocr"
+    if not (model_dir / DETECTION_MODEL.name).is_file():
+        return
+    monkeypatch.setenv(MODEL_DIR_ENV, str(model_dir))
+    pool = WorkerPool(1, max_jobs_per_worker=10, preload_ocr=True)
+    try:
+        pool.start()
+        assert pool.wait_until_warm(timeout=30.0)
+        det_name, rec_name = pool.call(_ocr_session_shrink_wrapped, (), FormatCode.IMAGE).result()
+        assert det_name == "_tracking_run"
+        assert rec_name == "_tracking_run"
+
+        # 대형 OCR 추론을 두 번 연달아 실행해도 작업 종료 뒤 1회 아레나 축소 덕분에 vm_growth 교체 없이 재사용된다.
+        pid1 = pool.call(_run_large_ocr_detector_once, (), FormatCode.IMAGE).result()
+        pid2 = pool.call(_run_large_ocr_detector_once, (), FormatCode.IMAGE).result()
+        assert pid1 == pid2
+        assert pool.snapshot().replacements == 0
+    finally:
+        pool.close()
+
+
+def test_preload_ocr_session_toggles_arena_shrinkage_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
+    from docengine.engines.image.models import DETECTION_MODEL
+    from docengine.engines.image.ocr import OnnxPageOcr
+
+    model_dir = Path(__file__).resolve().parents[3] / "data" / "models" / "ocr"
+    if not (model_dir / DETECTION_MODEL.name).is_file():
+        return
+    monkeypatch.setenv(MODEL_DIR_ENV, str(model_dir))
+    original_from_env = OnnxPageOcr.from_environment
+    original_shrink = pool_mod._post_job_ocr_shrink
+    try:
+        assert _preload_ocr_session(shrink_arena=False) is True
+        ocr_no_shrink = OnnxPageOcr.from_environment()
+        assert getattr(ocr_no_shrink._detector.run, "__name__", "") != "_tracking_run"
+        assert getattr(ocr_no_shrink._recognizer.run, "__name__", "") != "_tracking_run"
+        assert pool_mod._shrink_preloaded_ocr_arenas() == 0
+
+        OnnxPageOcr.from_environment = original_from_env  # type: ignore[method-assign]
+        assert _preload_ocr_session(shrink_arena=True) is True
+        ocr_shrink = OnnxPageOcr.from_environment()
+        assert getattr(ocr_shrink._detector.run, "__name__", "") == "_tracking_run"
+        assert getattr(ocr_shrink._recognizer.run, "__name__", "") == "_tracking_run"
+        # 추론 전에는 축소할 세션이 0개이며, 추론 뒤에는 실행된 세션만 1회 축소한다.
+        assert pool_mod._shrink_preloaded_ocr_arenas() == 0
+        import numpy
+
+        ocr_shrink._detector.run(None, {"x": numpy.zeros((1, 3, 32, 32), dtype=numpy.float32)})
+        assert pool_mod._shrink_preloaded_ocr_arenas() == 1
+        assert pool_mod._shrink_preloaded_ocr_arenas() == 0
+    finally:
+        OnnxPageOcr.from_environment = original_from_env  # type: ignore[method-assign]
+        pool_mod._post_job_ocr_shrink = original_shrink
