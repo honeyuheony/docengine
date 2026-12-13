@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import atexit
+import ctypes
 import gc
+import logging
 import os
 import pickle
 import subprocess
@@ -16,7 +18,7 @@ import threading
 import time
 import weakref
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from multiprocessing import spawn
 from multiprocessing.connection import Connection
@@ -40,6 +42,8 @@ from docengine.engines.worker import (
     _CHANNEL_CLOSED,
     _JOIN_SECONDS,
     _KILL_GRACE_SECONDS,
+    _M_ARENA_MAX,
+    _M_MMAP_THRESHOLD,
     _NOT_FINISHED,
     _SPAWN,
     _USES_SUBPROCESS,
@@ -52,7 +56,6 @@ from docengine.engines.worker import (
     _limit_blas_threads,
     _SubprocessChild,
     apply_job_address_space_limit,
-    configure_server_allocator,
     current_rss_bytes,
     release_unused_heap,
     restore_address_space_limit,
@@ -79,6 +82,15 @@ _DEFAULT_BACKOFF_MAX_SECONDS = 30.0
 _SUPERVISOR_POLL_SECONDS = 1.0
 _WAIT_POLL_SECONDS = 0.05
 _MIB = 1 << 20
+_logger = logging.getLogger(__name__)
+#: 측정함(2026-12-13, d1): 미적용 시 스레드 아레나 증식으로 단일 문서 24건 중 vm_growth 26~27회 교체. 2로 고정해 0회로 유지.
+WORKER_ARENA_MAX: int | None = 2
+#: 측정함(2026-12-13, d1): 128KiB·1·4MiB 고정 시 큰 HWP +2~18% 지연. None(glibc 동적 문턱)에서 4대형 문서 -1.5~-4.4%·soak p95 13.48s(76b8d0d 14.03s)·유휴 서버 RSS 130.8MiB.
+WORKER_MMAP_THRESHOLD_BYTES: int | None = None
+#: 측정함(2026-12-13, d1): 매 추론 축소는 3-09월 HWP +5.5~6.5%, 미축소는 vm_growth 12/12 교체. 작업 종료 뒤 1회 축소(약 24ms)로 지연 -3.3%·교체 0회 동시 달성.
+WORKER_OCR_ARENA_SHRINKAGE: bool = True
+#: 작업 종료 뒤 실행한 OCR 세션의 ONNX CPU 메모리 아레나를 1회 축소하는 콜백(작업자 프로세스 내부 상태).
+_post_job_ocr_shrink: Callable[[], int] | None = None
 
 #: 작업자 프로세스 부트스트랩: 부모의 sys.path 등을 받은 뒤 영속 작업자 루프로 진입한다.
 _POOL_BOOTSTRAP = """\
@@ -123,12 +135,63 @@ def _default_worker_command(child_fds: tuple[int, int, int, int]) -> list[str]:
     return [spawn.get_executable(), *flags, "-c", _POOL_BOOTSTRAP, *map(str, child_fds)]
 
 
-def _preload_ocr_session() -> bool:
+def configure_worker_allocator(
+    *,
+    arena_max: int | None = WORKER_ARENA_MAX,
+    mmap_threshold_bytes: int | None = WORKER_MMAP_THRESHOLD_BYTES,
+    env: Mapping[str, str] | None = None,
+    mallopt_fn: Callable[[int, int], int] | None = None,
+) -> dict[int, int]:
+    """리눅스 glibc 작업자 프로세스의 할당자 옵션을 적용한다. 서버 본체 설정과 분리한다."""
+    if arena_max is None and mmap_threshold_bytes is None:
+        return {}
+    if mallopt_fn is None and not sys.platform.startswith("linux"):
+        _logger.debug("작업자 glibc mallopt를 건너뛴다: 비리눅스 환경(%s)", sys.platform)
+        return {}
+    source_env = os.environ if env is None else env
+    pending: list[tuple[int, int]] = []
+    if arena_max is not None and "MALLOC_ARENA_MAX" not in source_env:
+        pending.append((_M_ARENA_MAX, arena_max))
+    if mmap_threshold_bytes is not None and "MALLOC_MMAP_THRESHOLD_" not in source_env:
+        pending.append((_M_MMAP_THRESHOLD, mmap_threshold_bytes))
+    if not pending:
+        return {}
+    if mallopt_fn is None:
+        try:
+            libc = ctypes.CDLL("libc.so.6")
+            c_mallopt = libc.mallopt
+            c_mallopt.argtypes = [ctypes.c_int, ctypes.c_int]
+            c_mallopt.restype = ctypes.c_int
+            mallopt_fn = c_mallopt
+        except (OSError, AttributeError) as exc:
+            # musl 등 glibc가 아닌 환경에서는 mallopt가 없어 건너뛴다.
+            _logger.warning("작업자 glibc mallopt를 적재하지 못해 건너뛴다: %s: %s", type(exc).__name__, exc)
+            return {}
+    applied: dict[int, int] = {}
+    for param, value in pending:
+        result = mallopt_fn(param, value)
+        if result:
+            applied[param] = value
+        else:
+            _logger.warning("작업자 glibc mallopt(%d, %d) 적용에 실패했다(반환값=%r)", param, value, result)
+    return applied
+
+
+def _shrink_preloaded_ocr_arenas() -> int:
+    """직전 작업에서 실행된 사전 적재 OCR 세션의 ONNX CPU 아레나를 1회 축소하고 축소한 세션 수를 돌려준다."""
+    if _post_job_ocr_shrink is None:
+        return 0
+    return _post_job_ocr_shrink()
+
+
+def _preload_ocr_session(*, shrink_arena: bool = WORKER_OCR_ARENA_SHRINKAGE) -> bool:
     """DOCENGINE_OCR_MODEL_DIR과 image extras가 있으면 OCR 세션을 한 번 미리 만들고 프로세스 내 캐시한다."""
+    global _post_job_ocr_shrink
     model_dir = os.environ.get(MODEL_DIR_ENV)
     if not model_dir or not _image_extra_installed():
         return False
     try:
+        import numpy
         import onnxruntime  # type: ignore[import-untyped]
 
         from docengine.engines.image.ocr import OnnxPageOcr
@@ -138,25 +201,49 @@ def _preload_ocr_session() -> bool:
         # 모델 파일이 없거나 손상된 경우 작업자 시작을 막지 않고, 이미지 변환 시 기존처럼 MISSING_COMPONENT를 낸다.
         return False
 
-    # ONNX Runtime CPU 메모리 아레나가 첫 추론 뒤 수백 MiB를 유지해 VmSize 교체 문턱에 걸리지 않도록
-    # 추론 완료마다 유휴 아레나를 운영체제로 되돌린다(출력 바이트는 동일, O1).
-    shrink_options = onnxruntime.RunOptions()
-    shrink_options.add_run_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0")
-    for attr_name in vars(preloaded):
-        session = getattr(preloaded, attr_name)
-        if isinstance(session, onnxruntime.InferenceSession):
-            orig_run = session.run
+    if shrink_arena:
+        shrink_options = onnxruntime.RunOptions()
+        shrink_options.add_run_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0")
+        tracked: list[tuple[str, Any, str, Any, list[bool]]] = []
+        for attr_name in vars(preloaded):
+            session = getattr(preloaded, attr_name)
+            if isinstance(session, onnxruntime.InferenceSession):
+                orig_run = session.run
+                used_flag = [False]
+                input_name = session.get_inputs()[0].name
+                height = 48 if attr_name == "_recognizer" else 32
+                dummy = numpy.zeros((1, 3, height, 32), dtype=numpy.float32)
+                tracked.append((attr_name, orig_run, input_name, dummy, used_flag))
 
-            def _shrinking_run(
-                output_names: Any,
-                input_feed: Any,
-                run_options: Any = None,
-                *,
-                _orig: Any = orig_run,
-            ) -> Any:
-                return _orig(output_names, input_feed, shrink_options if run_options is None else run_options)
+                def _tracking_run(
+                    output_names: Any,
+                    input_feed: Any,
+                    run_options: Any = None,
+                    *,
+                    _orig: Any = orig_run,
+                    _flag: list[bool] = used_flag,
+                ) -> Any:
+                    _flag[0] = True
+                    return _orig(output_names, input_feed, run_options)
 
-            session.run = _shrinking_run
+                session.run = _tracking_run
+
+        def _shrink_used_sessions() -> int:
+            shrunk = 0
+            for attr_name, orig_run, input_name, dummy, used_flag in tracked:
+                if not used_flag[0]:
+                    continue
+                used_flag[0] = False
+                try:
+                    orig_run(None, {input_name: dummy}, shrink_options)
+                    shrunk += 1
+                except Exception as exc:  # noqa: BLE001 - ORT 예외(InvalidArgument 등)가 Exception을 직접 상속하므로 작업자를 죽이지 않고 VmSize 교체에 맡긴다
+                    _logger.warning("작업자 OCR 아레나 축소 실패(%s): %s: %s", attr_name, type(exc).__name__, exc)
+            return shrunk
+
+        _post_job_ocr_shrink = _shrink_used_sessions
+    else:
+        _post_job_ocr_shrink = None
 
     original = OnnxPageOcr.from_environment
 
@@ -317,7 +404,7 @@ def _run_pooled_call_job(
 
 def _pool_worker_loop(inputs: Connection, channel: Connection, preload_ocr: bool) -> None:
     _limit_blas_threads()
-    configure_server_allocator()
+    configure_worker_allocator()
     ocr_preloaded = _preload_ocr_session() if preload_ocr else False
     # 작업자 시작과 모델 적재 직후 주소 공간을 한 번 고정해, 뒤 작업이 남긴 힙만큼 상한이 오르지 않게 막는다.
     startup_vm = _current_vm_bytes()
@@ -367,6 +454,7 @@ def _pool_worker_loop(inputs: Connection, channel: Connection, preload_ocr: bool
             del job
             if should_exit:
                 break
+            _shrink_preloaded_ocr_arenas()
             gc.collect()
             release_unused_heap()
             try:
