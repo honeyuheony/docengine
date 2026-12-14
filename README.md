@@ -47,7 +47,7 @@ rea-hwp는 패키지 색인에 없고 GitHub의 고정된 커밋에서 설치된
 
 ### OCR 모델 받기
 
-이미지 파일과 hwp 그림 속 글은 OCR 모델 두 파일(PP-OCRv5 ONNX)이 있어야 읽는다. 모델은 저장소와 휠에 들어 있지 않고, 엔진은 실행 중에 모델을 받지 않는다. 설치한 docengine의 명령으로 한 번 받고, 그 폴더를 환경 변수로 준다.
+이미지 파일과 hwp 그림 속 글은 OCR 모델 파일 세 개(PP-OCRv5 검출·한국어 인식 ONNX와 인식 문자 사전 `inference.yml`, PaddlePaddle 공식 허깅페이스 저장소의 커밋 고정 판)가 있어야 읽는다. 모델은 저장소와 휠에 들어 있지 않고, 엔진은 실행 중에 모델을 받지 않는다. 설치한 docengine의 명령으로 한 번 받고, 그 폴더를 환경 변수로 준다.
 
 ```bash
 docengine fetch-ocr-models ocr-models                 # checkout에서는 uv run docengine fetch-ocr-models ocr-models
@@ -73,7 +73,7 @@ uv run python tools/build_offline_bundle.py --out docengine-bundle --ocr-models 
 
 - 늘 넣는 것: docengine wheel(`--ref`로 준 커밋, 기본은 HEAD를 `git archive`로 풀어 빌드하므로 커밋하지 않은 변경은 섞이지 않는다), rea-hwp wheel(`pyproject.toml`에 고정한 커밋을 받아 빌드한다), 그 의존성(cffi, cryptography, olefile, pycparser).
 - `--extra`로 더하는 것: `md`, `pdf`, `image`, `server`. 점수판 전용 `bench`는 배포물에 넣지 않으므로 거절한다.
-- `--ocr-models`(기본은 넣지 않는다): OCR 모델 두 파일을 `docengine fetch-ocr-models`와 같은 코드로 받아 `ocr-models/`에 넣고, OCR을 돌리는 `image` extras를 함께 넣는다. 모델의 URL과 SHA-256은 `--ref` 커밋의 `models.py` 값을 쓴다. 모델 파일은 `SHA256SUMS`와 `bundle.json`의 `ocr_models`에 들어가고, `INSTALL.md`에는 설치 기계에서 `DOCENGINE_OCR_MODEL_DIR`를 그 폴더로 주는 단계가 더해진다.
+- `--ocr-models`(기본은 넣지 않는다): OCR 모델 파일 세 개를 `docengine fetch-ocr-models`와 같은 코드로 받아 `ocr-models/`에 넣고, OCR을 돌리는 `image` extras를 함께 넣는다. 모델의 URL과 SHA-256은 `--ref` 커밋의 `models.py` 값을 쓴다. 모델 파일은 `SHA256SUMS`와 `bundle.json`의 `ocr_models`에 들어가고, `INSTALL.md`에는 설치 기계에서 `DOCENGINE_OCR_MODEL_DIR`를 그 폴더로 주는 단계가 더해진다.
 - `--glibc`(기본 2.28): 설치할 기계의 glibc 버전이다. 이 버전 이하용으로 만든 manylinux wheel만 고른다. hwp만 넣으면 2.17까지 내릴 수 있고, `image`는 onnxruntime 때문에 2.28 이상이어야 한다. 맞는 wheel이 없으면 아무것도 받기 전에 패키지 이름을 밝히고 멈춘다.
 - 묶음 구성: `wheelhouse/`(wheel), `requirements.txt`(모든 wheel을 버전과 SHA-256으로 고정), `SHA256SUMS`(묶음 안 모든 파일의 해시), `bundle.json`(만든 커밋, `uv.lock` 해시, wheel 목록과 출처), `INSTALL.md`, `compat_digest.py`.
 - 종료 코드: 0 성공, 1 받기·빌드·해시 대조 실패, 2 잘못된 입력(모르는 extras, 비어 있지 않은 출력 폴더, 잘못된 glibc 버전).

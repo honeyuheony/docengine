@@ -76,11 +76,11 @@ docengine 배포물(wheel)은 아래 라이브러리를 담지 않는다. 사용
 | 위 공유 라이브러리의 전이 의존 Debian 패키지 31개(`libgnutls30t64`, `libkrb5-3`, `libfreetype6` 등) | Debian 13 trixie (`apt/libreoffice/`) | 선택(`INCLUDE_LIBREOFFICE=1`) | 확인하지 못함(이미지 안 `/usr/share/doc/<패키지>/copyright`에 원본 유지) | Debian 13 저장소 |
 
 - `INCLUDE_LIBREOFFICE=0`으로 빌드하면 위 표의 LibreOffice·글꼴·런타임 공유 라이브러리 52개 deb가 이미지에 들어가지 않는다.
-- `INCLUDE_OCR_MODELS=1`로 빌드하면 PP-OCRv5 ONNX 두 파일이 `/opt/docengine/ocr-models/`에 들어가며, 라이선스 상태는 아래 「확인하지 못한 것」과 같다.
+- `INCLUDE_OCR_MODELS=1`로 빌드하면 PP-OCRv5 ONNX 두 파일과 인식 문자 사전이 `/opt/docengine/ocr-models/`에 들어가며, 라이선스는 아래 OCR 모델 가중치 항목과 같다.
 
 ## 확인하지 못한 것
 
-- OCR 모델 가중치: `docengine fetch-ocr-models`(저장소의 `tools/fetch_ocr_models.py`도 같은 명령을 부른다)와 오프라인 묶음의 `--ocr-models`가 RapidOCR 모델 저장소(modelscope.cn RapidAI/RapidOCR v3.10.0)에서 PP-OCRv5 ONNX 파일 두 개를 받는다(`src/docengine/engines/image/models.py`). 저장소와 휠에는 넣지 않으며(오프라인 묶음은 `--ocr-models`를 줄 때만, 서버 컨테이너 이미지는 `INCLUDE_OCR_MODELS=1`일 때만 넣는다), 가중치의 라이선스는 확인하지 못했다.
+- OCR 모델 가중치: `docengine fetch-ocr-models`(저장소의 `tools/fetch_ocr_models.py`도 같은 명령을 부른다)와 오프라인 묶음의 `--ocr-models`가 PaddlePaddle 공식 허깅페이스 저장소 `PaddlePaddle/PP-OCRv5_mobile_det_onnx`·`PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx`(커밋 고정 revision)에서 ONNX 두 개와 인식 문자 사전 `inference.yml`을 받는다(`src/docengine/engines/image/models.py`). 두 저장소의 라이선스 표시는 Apache-2.0이다. 저장소와 휠에는 넣지 않는다(오프라인 묶음은 `--ocr-models`를 줄 때만, 서버 컨테이너 이미지는 `INCLUDE_OCR_MODELS=1`일 때만 넣는다).
 - VLM 모델 가중치: `src/docengine/engines/image/vlm.py`의 허용 모델별 라이선스 값은 정의서 후보 목록을 옮긴 것이고 모델 카드를 직접 확인하지 않았다. 모델은 사용자가 띄운 외부 서버에서 돌고 이 저장소는 가중치를 받지 않는다.
 - LibreOffice 및 컨테이너 기반·전이 패키지: 서버 컨테이너 이미지에 넣는 TDF LibreOffice 26.2.6.3의 주 라이선스(MPL-2.0)와 `NOTICE`, 직접 지정한 Debian 13 글꼴·런타임 라이브러리·`tini`의 `copyright`는 위 표 범위까지 확인했다. 다만 LibreOffice 배포본 내부에 포함된 수많은 서드파티 라이브러리·사전·글꼴의 개별 본문, `python:3.12-slim` 기반 이미지 기본 패키지 전체, 전이 의존 Debian 패키지 31개의 개별 본문, 그리고 측정 전용 이미지(`docengine-lo:26.2.6`)의 나머지 구성 요소 라이선스는 일일이 검토하지 못했다.
 - 사용자 환경 글꼴: 쪽 보기는 위 표의 파생 글꼴과 컨테이너 내장 글꼴 6종 말고는 사용자 기계나 `DOCENGINE_FONT_DIR`의 글꼴을 쓴다. 그 글꼴의 라이선스는 사용자 환경에 따른다.

@@ -21,7 +21,7 @@ uv run --python 3.12 python tools/build_offline_bundle.py \
 | 옵션 | 역할 |
 |---|---|
 | `--server-image` | 서버 실행에 필요한 파이썬 extras(`hwp`, `md`, `pdf`, `image`, `server`)의 wheel(점수판 전용 `bench` 제외), `python:3.12-slim`(Debian 13) 기준 `tini`·LibreOffice 런타임 라이브러리·글꼴 6종 `.deb`, TDF 공식 LibreOffice 26.2.6.3 deb tarball(SHA-256 고정), `deploy/` 빌드 파일(`Dockerfile`, `entrypoint.sh`, `healthcheck.py`)을 한 폴더에 모은다 |
-| `--ocr-models` | 그림·이미지 글자 인식용 PP-OCRv5 ONNX 모델 두 파일을 `ocr-models/`에 함께 넣는다(고정 SHA-256 대조) |
+| `--ocr-models` | 그림·이미지 글자 인식용 PP-OCRv5 ONNX 모델 두 파일과 인식 문자 사전(`.yml`)을 `ocr-models/`에 함께 넣는다(고정 SHA-256 대조) |
 | `--skip-libreoffice` | `--server-image`에서 LibreOffice tarball과 런타임·글꼴 `.deb`를 뺀 소형 묶음을 만든다(`INCLUDE_LIBREOFFICE=0` 전용) |
 | `--base-image <이미지>` | `.deb`를 수집할 기반 이미지(기본값 `python:3.12-slim`). 운영 기계에 옮길 기반 이미지와 같은 판을 쓴다 |
 | `--libreoffice-tarball <경로>` | 이미 받아 둔 `LibreOffice_26.2.6.3_Linux_x86-64_deb.tar.gz`가 있으면 다시 받지 않고 고정 SHA-256(`fd0e8f8f2408dd2e5b90286e60f3f97cf566ba441cd48cfc5bcc68067303e0bc`)을 대조한 뒤 복사한다 |
@@ -115,7 +115,7 @@ deploy/verify.sh docengine-server-bundle docengine-server:verify
 | `DOCENGINE_SERVER_MAX_QUEUED_JOBS` | `64` | `/v1/jobs` 대기 작업 수 상한 |
 | `DOCENGINE_SERVER_MAX_ACTIVE_JOBS` | `max_active - 1` (`1`이면 `1`) | 동시에 실행하는 `/v1/jobs` 작업 수 상한 |
 | `DOCENGINE_MEMORY_LIMIT_MIB` | 미설정(형식별 기본값) | 양의 정수(MiB)를 주면 모든 형식의 작업자 `RLIMIT_AS` 상한을 이 값으로 통일 |
-| `DOCENGINE_OCR_MODEL_DIR` | 이미지 내장 시 `/opt/docengine/ocr-models` | OCR 모델 두 파일이 있는 폴더 경로(빈 문자열 `""`로 주면 런타임 OCR 비활성화 → 이미지 요청 `501 MISSING_COMPONENT`) |
+| `DOCENGINE_OCR_MODEL_DIR` | 이미지 내장 시 `/opt/docengine/ocr-models` | OCR 모델 파일 세 개(ONNX 두 개와 문자 사전)가 있는 폴더 경로(빈 문자열 `""`로 주면 런타임 OCR 비활성화 → 이미지 요청 `501 MISSING_COMPONENT`) |
 | `DOCENGINE_SOFFICE_COMMAND` | LO 내장 시 `timeout -k 5 {timeout} soffice` | LibreOffice 실행 명령 틀. LO 내장 이미지에서는 미설정·빈 문자열 모두 기본 `timeout` 감싸기를 쓰며, LibreOffice를 끄려면 `INCLUDE_LIBREOFFICE=0`으로 빌드한 이미지를 사용한다 |
 | `DOCENGINE_LOG_FORMAT` | `json` | 표준 오류 구조화 로그 형식(`json` 또는 `text`) |
 | `MALLOC_ARENA_MAX` | 미설정(서버 본체 `2`, 작업자 `2`) | 리눅스 glibc 할당자 아레나 상한 덮어쓰기. 설정하면 서버 본체와 작업자 모두 코드의 `mallopt(M_ARENA_MAX, 2)`를 건너뛰고 이 값을 적용한다 |
