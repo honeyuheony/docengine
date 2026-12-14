@@ -3,7 +3,10 @@
 from dataclasses import dataclass
 
 MODEL_DIR_ENV = "DOCENGINE_OCR_MODEL_DIR"
-_BASE_URL = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5"
+#: PaddlePaddle 공식 허깅페이스 저장소(Apache-2.0). revision은 커밋 해시로 고정한다: main은 올릴 때마다 바뀌어 고정 SHA-256과 어긋난다.
+_HF_BASE = "https://huggingface.co/PaddlePaddle"
+_DETECTION_REVISION = "e6f4fa85f00e168c862bc462aebca69eef9b3d3d"
+_RECOGNITION_REVISION = "5c6f574b8e2230adf4287b33e736d71b9fabd28e"
 
 
 @dataclass(frozen=True)
@@ -13,16 +16,23 @@ class OcrModelFile:
     sha256: str
 
 
+#: 허깅페이스 파일 이름이 둘 다 inference.onnx라 로컬 이름만 바꿔 저장한다. 바이트는 원본 그대로다.
 DETECTION_MODEL = OcrModelFile(
-    "ch_PP-OCRv5_det_mobile.onnx",
-    f"{_BASE_URL}/det/ch_PP-OCRv5_det_mobile.onnx",
-    "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae",
+    "PP-OCRv5_mobile_det.onnx",
+    f"{_HF_BASE}/PP-OCRv5_mobile_det_onnx/resolve/{_DETECTION_REVISION}/inference.onnx",
+    "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d",
 )
 RECOGNITION_MODEL = OcrModelFile(
-    "korean_PP-OCRv5_rec_mobile.onnx",
-    f"{_BASE_URL}/rec/korean_PP-OCRv5_rec_mobile.onnx",
-    "cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b",
+    "korean_PP-OCRv5_mobile_rec.onnx",
+    f"{_HF_BASE}/korean_PP-OCRv5_mobile_rec_onnx/resolve/{_RECOGNITION_REVISION}/inference.onnx",
+    "92f0b7785e64fc9090106a241cf4c1eb97472824558272751b88a2a4476d3a08",
+)
+#: 공식 ONNX에는 문자 사전 메타데이터가 없어 같은 revision의 inference.yml(PostProcess.character_dict)에서 읽는다.
+RECOGNITION_DICTIONARY = OcrModelFile(
+    "korean_PP-OCRv5_mobile_rec.yml",
+    f"{_HF_BASE}/korean_PP-OCRv5_mobile_rec_onnx/resolve/{_RECOGNITION_REVISION}/inference.yml",
+    "f757fa1c40e99edcf27e9cce879b93eb2a51fa46f5ef39095689b8c37dd75998",
 )
 
 #: 받기 명령과 오프라인 묶음이 이 순서로 받는다
-OCR_MODELS = (DETECTION_MODEL, RECOGNITION_MODEL)
+OCR_MODELS = (DETECTION_MODEL, RECOGNITION_MODEL, RECOGNITION_DICTIONARY)

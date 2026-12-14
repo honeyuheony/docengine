@@ -301,10 +301,7 @@ def ref_ocr_models(commit: str, workdir: Path) -> list[OcrModelFile]:
         run_checked(["git", "show", f"{commit}:{OCR_MODELS_SOURCE.as_posix()}"], cwd=REPO_ROOT), encoding="utf-8"
     )
     declared = runpy.run_path(str(source))
-    return [
-        OcrModelFile(model.name, model.url, model.sha256)
-        for model in (declared["DETECTION_MODEL"], declared["RECOGNITION_MODEL"])
-    ]
+    return [OcrModelFile(model.name, model.url, model.sha256) for model in declared["OCR_MODELS"]]
 
 
 def bundle_ocr_models(models: Sequence[OcrModelFile], out: Path) -> list[dict[str, Any]]:
@@ -462,7 +459,7 @@ def install_guide(
 
 def ocr_guide() -> str:
     return f"""
-4. 그림·이미지 속 글을 읽는 OCR 모델 두 파일은 `{OCR_MODEL_FOLDER}/`에 있고, 1단계에서 해시를 함께 대조했다.
+4. 그림·이미지 속 글을 읽는 OCR 모델 파일(검출·인식 모델과 문자 사전)은 `{OCR_MODEL_FOLDER}/`에 있고, 1단계에서 해시를 함께 대조했다.
    docengine을 실행하는 환경에 이 폴더의 절대 경로를 준다. 아래는 묶음 폴더 안에서 실행할 때의 모양이고, 폴더를 옮겼으면 옮긴 경로를 준다.
 
    ```bash
@@ -603,7 +600,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--ocr-models",
         action="store_true",
-        help=f"OCR 모델 두 파일을 받아 {OCR_MODEL_FOLDER}/에 넣고 {OCR_EXTRA} extras를 함께 넣는다(기본은 넣지 않는다)",
+        help=f"OCR 모델 파일(검출·인식 모델과 문자 사전)을 받아 {OCR_MODEL_FOLDER}/에 넣고 {OCR_EXTRA} extras를 함께 넣는다(기본은 넣지 않는다)",
     )
     parser.add_argument(
         "--server-image",

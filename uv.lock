@@ -269,7 +269,7 @@ wheels = [
 
 [[package]]
 name = "docengine"
-version = "0.0.2"
+version = "0.0.3"
 source = { editable = "." }
 
 [package.optional-dependencies]
@@ -285,6 +285,7 @@ image = [
     { name = "numpy" },
     { name = "onnxruntime" },
     { name = "pillow" },
+    { name = "pyyaml" },
 ]
 md = [
     { name = "markdown-it-py" },
@@ -325,6 +326,7 @@ requires-dist = [
     { name = "pypdfium2", marker = "extra == 'pdf'", specifier = ">=5.14.0" },
     { name = "python-multipart", marker = "extra == 'server'", specifier = ">=0.0.9" },
     { name = "pyyaml", marker = "extra == 'bench'", specifier = ">=6.0" },
+    { name = "pyyaml", marker = "extra == 'image'", specifier = ">=6.0" },
     { name = "rea-hwp", marker = "extra == 'hwp'", git = "https://github.com/honeyuheony/rea-hwp?rev=b81523fd2d6c51f16b6bff6b0c813316a518eb07" },
     { name = "starlette", marker = "extra == 'server'", specifier = ">=0.40" },
     { name = "uvicorn", marker = "extra == 'server'", specifier = ">=0.30" },

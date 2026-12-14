@@ -473,9 +473,9 @@ def _parser() -> argparse.ArgumentParser:
     review.add_argument("--port", type=int, default=8010)
     fetch = commands.add_parser(
         "fetch-ocr-models",
-        help="OCR 모델 두 파일을 고정한 URL에서 받아 SHA-256을 대조한다",
+        help="OCR 모델 파일(검출·인식 모델과 문자 사전)을 고정한 URL에서 받아 SHA-256을 대조한다",
         description=(
-            "이미지·그림 속 글을 읽는 PP-OCRv5 ONNX 모델 두 파일을 고정한 URL에서 받아 고정한 SHA-256과 대조한다. "
+            "이미지·그림 속 글을 읽는 PP-OCRv5 ONNX 모델 두 파일과 인식 문자 사전을 고정한 URL에서 받아 고정한 SHA-256과 대조한다. "
             "해시가 이미 맞는 파일은 다시 받지 않는다. 엔진은 실행 중에 모델을 받지 않으므로, 이 명령이 채운 폴더를 "
             "환경 변수 DOCENGINE_OCR_MODEL_DIR로 주어야 OCR이 켜진다. OCR을 돌리려면 image extras"
             "(docengine[image])도 설치되어 있어야 한다."

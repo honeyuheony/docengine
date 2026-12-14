@@ -234,9 +234,14 @@ def test_unreachable_server_exits_nonzero_with_what_to_do(
     assert "det.onnx" in err and "다시 실행한다" in err
 
 
-def test_fixed_models_are_the_two_pp_ocrv5_files_the_engine_reads() -> None:
-    assert getattr(models, "OCR_MODELS", None) == (models.DETECTION_MODEL, models.RECOGNITION_MODEL)
-    assert all(item.url.startswith("https://") and item.url.endswith(item.name) for item in models.OCR_MODELS)
+def test_fixed_models_are_the_pp_ocrv5_files_and_dictionary_the_engine_reads() -> None:
+    expected = (models.DETECTION_MODEL, models.RECOGNITION_MODEL, models.RECOGNITION_DICTIONARY)
+    assert getattr(models, "OCR_MODELS", None) == expected
+    # 허깅페이스 파일 이름은 inference.onnx·inference.yml이고 로컬 이름만 바꿔 저장하므로 확장자만 같다.
+    assert all(
+        item.url.startswith("https://") and item.url.rsplit(".", 1)[1] == item.name.rsplit(".", 1)[1]
+        for item in models.OCR_MODELS
+    )
 
 
 def test_help_says_the_folder_goes_to_docengine_ocr_model_dir(capsys: pytest.CaptureFixture[str]) -> None:

@@ -14,10 +14,17 @@ from typing import Any
 
 import numpy
 import onnxruntime  # type: ignore[import-untyped]  # 타입 정보를 배포하지 않는다
+import yaml  # type: ignore[import-untyped]  # bench/report.py와 같이 타입 정보 없이 쓴다
 from numpy.typing import NDArray
 from PIL import Image
 
-from docengine.engines.image.models import DETECTION_MODEL, MODEL_DIR_ENV, RECOGNITION_MODEL, OcrModelFile
+from docengine.engines.image.models import (
+    DETECTION_MODEL,
+    MODEL_DIR_ENV,
+    RECOGNITION_DICTIONARY,
+    RECOGNITION_MODEL,
+    OcrModelFile,
+)
 from docengine.engines.image.page_model import OcrLine
 from docengine.errors import ErrorCode, ParseError
 
@@ -59,11 +66,24 @@ def _model_path(folder: Path, model: OcrModelFile) -> Path:
     return path
 
 
+def _recognition_characters(path: Path) -> list[str]:
+    """인식 모델 출력 칸 1번부터의 글자. 0번 CTC 빈칸과 끝의 공백은 부르는 쪽이 붙인다."""
+    try:
+        listed = yaml.safe_load(path.read_text(encoding="utf-8"))["PostProcess"]["character_dict"]
+    except (yaml.YAMLError, KeyError, TypeError, UnicodeDecodeError) as error:
+        raise ParseError(ErrorCode.MISSING_COMPONENT, f"OCR 문자 사전 {path}을 읽지 못했다: {error}") from error
+    if not isinstance(listed, list) or not all(isinstance(character, str) for character in listed):
+        raise ParseError(ErrorCode.MISSING_COMPONENT, f"OCR 문자 사전 {path}의 character_dict가 글자 목록이 아니다")
+    return listed
+
+
 def _session(path: Path) -> Any:
     options = onnxruntime.SessionOptions()
     options.intra_op_num_threads = _THREADS
     options.inter_op_num_threads = 1
     options.execution_mode = onnxruntime.ExecutionMode.ORT_SEQUENTIAL
+    # 공식 허깅페이스 ONNX는 세션마다 쓰지 않는 initializer 경고를 수십 줄 낸다. 3은 ERROR 이상만 남긴다.
+    options.log_severity_level = 3
     return onnxruntime.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
 
 
@@ -152,8 +172,7 @@ class OnnxPageOcr:
     def __init__(self, folder: Path) -> None:
         self._detector = _session(_model_path(folder, DETECTION_MODEL))
         self._recognizer = _session(_model_path(folder, RECOGNITION_MODEL))
-        listed = self._recognizer.get_modelmeta().custom_metadata_map["character"].splitlines()
-        self._characters = ["", *listed, _SPACE]
+        self._characters = ["", *_recognition_characters(_model_path(folder, RECOGNITION_DICTIONARY)), _SPACE]
         short_hash = f"{DETECTION_MODEL.sha256[:8]}+{RECOGNITION_MODEL.sha256[:8]}"
         self.version = f"onnxruntime-{onnxruntime.__version__}/{short_hash}"
 

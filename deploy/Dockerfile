@@ -71,8 +71,9 @@ RUN --mount=type=bind,target=/tmp/bundle,readonly \
     if [ "${INCLUDE_OCR_MODELS}" = "1" ]; then \
         ls /tmp/bundle/ocr-models/*.onnx >/dev/null 2>&1 || { echo "ocr-models/*.onnx가 묶음에 없다" >&2; exit 1; }; \
         mkdir -p /opt/docengine/ocr-models; \
-        cp /tmp/bundle/ocr-models/*.onnx /opt/docengine/ocr-models/; \
-        chmod 0644 /opt/docengine/ocr-models/*.onnx; \
+        ls /tmp/bundle/ocr-models/*.yml >/dev/null 2>&1 || { echo "ocr-models/*.yml(인식 문자 사전)이 묶음에 없다" >&2; exit 1; }; \
+        cp /tmp/bundle/ocr-models/*.onnx /tmp/bundle/ocr-models/*.yml /opt/docengine/ocr-models/; \
+        chmod 0644 /opt/docengine/ocr-models/*.onnx /opt/docengine/ocr-models/*.yml; \
     elif [ "${INCLUDE_OCR_MODELS}" != "0" ]; then \
         echo "INCLUDE_OCR_MODELS는 0 또는 1이어야 한다: ${INCLUDE_OCR_MODELS}" >&2; \
         exit 1; \

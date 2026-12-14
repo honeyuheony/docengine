@@ -1,6 +1,6 @@
 [project]
 name = "docengine"
-version = "0.0.2"
+version = "0.0.3"
 description = "문서 이해·재현 엔진: 정본, 쪽 보기, 뷰 패키지, 변환 서버"
 readme = "README.md"
 license = "MIT"
@@ -18,7 +18,8 @@ image = [
     "numpy>=2.0",
     "onnxruntime>=1.20",
     "pillow>=11.0",
-]  # image 주 엔진과 CPU OCR(REQ-ENG-030). 모델 파일은 DOCENGINE_OCR_MODEL_DIR에서 읽는다
+    "pyyaml>=6.0",
+]  # image 주 엔진과 CPU OCR(REQ-ENG-030). 모델 파일은 DOCENGINE_OCR_MODEL_DIR에서 읽는다. pyyaml(MIT)은 인식 모델 문자 사전(inference.yml)을 읽는다
 server = [
     "cryptography>=44.0",
     "python-multipart>=0.0.9",

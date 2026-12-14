@@ -13,7 +13,7 @@ sys.path.insert(0, str(REPO_ROOT / "tools"))
 import build_offline_bundle as bundle
 import compat_digest
 
-from docengine.engines.image.models import DETECTION_MODEL, RECOGNITION_MODEL, OcrModelFile
+from docengine.engines.image.models import OCR_MODELS, OcrModelFile
 
 SHA256_ABC = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 SHA256_EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -259,7 +259,7 @@ def test_bundled_ocr_model_with_a_different_hash_fails_and_leaves_nothing(tmp_pa
 def test_bundled_ocr_models_follow_the_ref_commit() -> None:
     commit = bundle.run_checked(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT).strip()
     with tempfile.TemporaryDirectory() as workdir:
-        assert bundle.ref_ocr_models(commit, Path(workdir)) == [DETECTION_MODEL, RECOGNITION_MODEL]
+        assert bundle.ref_ocr_models(commit, Path(workdir)) == list(OCR_MODELS)
 
 
 def test_install_guide_with_ocr_models_sets_docengine_ocr_model_dir_to_the_bundled_folder() -> None:
