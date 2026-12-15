@@ -885,3 +885,17 @@ def test_req_srv_042_standalone_render_api_embeds_matching_sheet_css_and_blocks_
     assert "script" not in parsed_render.tags and "alert(1)" not in render_html
     assert [attr for attr, _ in parsed_render.attrs if attr == "style"] == []
     assert "#de-tab-0:checked" in render_html and ".de-w1{width:55ch}" in render_html
+
+
+def test_req_srv_042_excessive_sheet_tab_markup_is_counted_in_grid_budget() -> None:
+    from docengine.errors import ErrorCode, ParseError
+
+    # 35,000장 × (1,000자 이름 + 탭 마크업)은 GridBudget MAX_GRID_TEXT(32,000,000)를 넘겨 LIMIT_EXCEEDED로 막힌다.
+    long_prefix = "가" * 1000
+    sheets = tuple(Sheet(f"{long_prefix}{i}", ()) for i in range(35_000))
+    base = api.parse(b"a\n1\n", filename="a.csv")
+    canonical = dataclasses.replace(base, grids=sheets)
+    with pytest.raises(ParseError) as exc_info:
+        build_package(canonical, {})
+    assert exc_info.value.code is ErrorCode.LIMIT_EXCEEDED
+    assert "시트 탭" in exc_info.value.message

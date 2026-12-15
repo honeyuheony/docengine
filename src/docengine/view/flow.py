@@ -544,6 +544,8 @@ def _grid_view(canonical: Canonical, *, embed_css: bool = False) -> tuple[str, s
         body = "".join(_sheet_table(canonical, sheet, budget, styles) for sheet in visible)
         css = styles.render(_BASE_CSS + _GRID_CSS)
         return _document(body, css=css if embed_css else None, body_class="de-grid"), css
+    # 시트마다 라디오·라벨 마크업과 탭 CSS 선택자(약 240자 + 이름 길이)가 늘어나므로 만들기 전에 상한을 센다.
+    budget.add_text(sum(len(sheet.name) + 240 for sheet in visible), "시트 탭")
     inputs: list[str] = []
     labels: list[str] = []
     panels: list[str] = []
