@@ -25,6 +25,11 @@ from docengine.model import Border, Borders, CellInfo, FormatCode, HeadingSource
 _SECTION_FILE = re.compile(r"Contents/section(\d+)\.xml")
 _MANIFEST_FILE = "Contents/content.hpf"
 _FALSE_VALUES = frozenset({"0", "false"})
+_ZIP_CHUNK = 1 << 16
+#: 측정함(2026-12-15, BMP 10장 247.94MiB hwpx·outputs=package,chunks·image_format=webp 실서버 측정):
+#: 작업자 VmPeak 835.49MiB·VmHWM 603.48MiB, 서버 본체 VmPeak 570.92MiB·VmHWM 413.82MiB로
+#: hwpx 작업자 RLIMIT_AS(2,048MiB)의 절반 이하를 유지하면서 서버 요청 상한(100MiB)의 2.5배 이상을 수용한다.
+_MAX_PICTURE_BYTES = 256 << 20
 ImageEmitter = Callable[[str, bytes, str], None]
 #: hp:t 안의 빈 요소 → hwp5 문단 글의 같은 글자(탭 9, 줄바꿈 10, 하이픈 24, 묶음 빈칸 30, 고정폭 빈칸 31).
 _INLINE_CHARS = {"tab": "\t", "lineBreak": "\n", "hyphen": "\x18", "nbSpace": "\x1e", "fwSpace": "\x1f"}
@@ -217,8 +222,18 @@ def _picture_item_id(pic: ElementTree.Element) -> str | None:
     return None
 
 
+def _picture_budget_bytes(guard: LimitGuard) -> int:
+    """BinData 그림 누적 해제 바이트 상한. XML 48MiB 상한과 분리해 ZIP 전체 상한과 그림 상한 중 작은 값을 쓴다."""
+    zip_budget = (
+        guard.limits.max_zip_expanded_bytes
+        if guard.limits.max_zip_expanded_bytes is not None
+        else guard.limits.max_expanded_bytes
+    )
+    return min(zip_budget, _MAX_PICTURE_BYTES)
+
+
 class _PictureStore:
-    """hwpx BinData 래스터 그림을 ZIP 상한 안에서 읽고 SHA-256으로 내보낸다."""
+    """hwpx BinData 래스터 그림을 XML 상한과 분리된 그림 예산 안에서 읽고 SHA-256으로 내보낸다."""
 
     def __init__(
         self,
@@ -233,8 +248,44 @@ class _PictureStore:
         self._guard = guard
         self._manifest = manifest
         self._emit_image = emit_image
+        self._image_budget = _picture_budget_bytes(guard)
+        self._image_bytes = 0
         self._by_part: dict[str, str | None] = {}
         self._emitted_refs: set[str] = set()
+
+    def _read_member(self, part: str) -> bytes | None:
+        """선언 크기 선검사와 64KiB 스트리밍 누적으로 그림 예산 초과 시 해당 그림만 생략한다."""
+        remaining = self._image_budget - self._image_bytes
+        if remaining <= 0:
+            return None
+        info = self._archive.getinfo(part)
+        if info.file_size > remaining:
+            return None
+        declared = info.file_size
+        buf = bytearray(declared)
+        read_bytes = 0
+        with self._archive.open(info) as member:
+            while chunk := member.read(_ZIP_CHUNK):
+                self._guard.check_time()
+                next_bytes = read_bytes + len(chunk)
+                if next_bytes > remaining:
+                    # 선언 크기를 속인 멤버가 반복해서 CPU·메모리를 쓰지 않도록 실제 읽은 바이트를 예산에 반영한다.
+                    self._image_bytes += next_bytes
+                    buf.clear()
+                    return None
+                if next_bytes <= declared:
+                    buf[read_bytes:next_bytes] = chunk
+                else:
+                    if read_bytes < declared:
+                        del buf[read_bytes:]
+                    buf += chunk
+                read_bytes = next_bytes
+        self._image_bytes += read_bytes
+        if read_bytes < declared:
+            del buf[read_bytes:]
+        raw = bytes(buf)
+        buf.clear()
+        return raw
 
     def resolve(self, item_id: str | None) -> str | None:
         if not item_id:
@@ -248,9 +299,12 @@ class _PictureStore:
         if part in self._by_part:
             return self._by_part[part]
         try:
-            raw = self._guard.read_zip_member(self._archive, part)
+            raw = self._read_member(part)
         except ZIP_READ_ERRORS:
             # 손상된 BinData 그림 항목 때문에 문서 전체 변환을 실패시키지 않고 그림만 생략한다.
+            self._by_part[part] = None
+            return None
+        if raw is None:
             self._by_part[part] = None
             return None
         media_type = _raster_media_type(raw)

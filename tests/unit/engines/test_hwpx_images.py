@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import struct
 import zipfile
 from pathlib import Path
@@ -13,9 +14,11 @@ from external_inputs import corpus_root
 from PIL import Image as PilImage
 
 from docengine import api
-from docengine.engines import EngineOptions, Limits
+from docengine.engines import Limits
+from docengine.engines.hwpx import document as hwpx_doc
+from docengine.engines.limits import DEFAULT_LIMITS, LimitGuard
 from docengine.errors import ErrorCode, ParseError
-from docengine.model import Kind, iter_all_elements
+from docengine.model import FormatCode, Kind, iter_all_elements
 
 HS = "http://www.hancom.co.kr/hwpml/2011/section"
 HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
@@ -149,14 +152,74 @@ def test_hwpx_skips_corrupt_zip_crc_on_bindata_without_failing() -> None:
     assert list(images) == [ok_sha]
 
 
-def test_hwpx_bindata_respects_expanded_bytes_limit() -> None:
-    # HWPX 기본 상한처럼 max_zip_expanded_bytes > 그림 크기 > max_expanded_bytes일 때 read_zip_member가 막아야 한다.
-    size = 1 << 20
-    big_bmp = b"BM" + struct.pack("<I", size) + bytes((i * 37) & 0xFF for i in range(size - 6))
+def _patch_zip_declared_size(raw_zip: bytes, member_name: str, fake_size: int) -> bytes:
+    """로컬 헤더와 중앙 디렉터리의 uncompressed size(file_size)를 fake_size로 위조한 ZIP을 만든다."""
+    patched = bytearray(raw_zip)
+    with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+        info = zf.getinfo(member_name)
+        local_off = info.header_offset
+    # 로컬 파일 헤더 오프셋 +22: uncompressed size (uint32 LE)
+    struct.pack_into("<I", patched, local_off + 22, fake_size)
+    # 중앙 디렉터리에서 해당 파일명 항목을 찾아 오프셋 +24의 uncompressed size도 위조한다.
+    target = member_name.encode("utf-8")
+    pos = patched.find(b"PK\x01\x02")
+    while pos != -1:
+        name_len = struct.unpack_from("<H", patched, pos + 28)[0]
+        if patched[pos + 46 : pos + 46 + name_len] == target:
+            struct.pack_into("<I", patched, pos + 24, fake_size)
+            break
+        pos = patched.find(b"PK\x01\x02", pos + 4)
+    return bytes(patched)
+
+
+def test_hwpx_large_pictures_exceeding_xml_48mib_limit_succeed_under_default_limits() -> None:
+    # 0.0.4에서 정상 변환되던 60MB(10MB JPEG 6장) 그림 큰 hwpx는 XML 48MiB 상한에 걸리지 않고 그림까지 추출한다.
+    size = 10_000_000
+    jpegs = {f"BinData/image{i}.jpg": b"\xff\xd8\xff\xe0" + os.urandom(size - 4) for i in range(6)}
     data = _build_hwpx(
-        pic_refs=["big"],
-        manifest_items=[("big", "BinData/big.bmp", "image/bmp", "1")],
-        binaries={"BinData/big.bmp": big_bmp},
+        pic_refs=[f"img{i}" for i in range(6)],
+        manifest_items=[(f"img{i}", f"BinData/image{i}.jpg", "image/jpg", "1") for i in range(6)],
+        binaries=jpegs,
+    )
+    guard = LimitGuard(DEFAULT_LIMITS[FormatCode.HWPX])
+    emitted: dict[str, tuple[bytes, str]] = {}
+    tree = hwpx_doc.read_tree(data, guard=guard, emit_image=lambda ref, raw, mt: emitted.__setitem__(ref, (raw, mt)))
+    # 그림 바이트는 XML 48MiB 계수기(guard.expanded_bytes)에 더해지지 않는다.
+    assert guard.expanded_bytes < (1 << 20)
+    assert len(emitted) == 6
+    assert tree.body
+
+    images: dict[str, tuple[bytes, str]] = {}
+    canonical = api.parse(data, filename="big60mb.hwpx", images=images)
+    pics = [e for e in iter_all_elements(canonical.document) if e.kind is Kind.PICTURE]
+    assert len(pics) == 6
+    assert len(images) == 6
+    for idx, pic in enumerate(pics):
+        expected_sha = hashlib.sha256(jpegs[f"BinData/image{idx}.jpg"]).hexdigest()
+        assert pic.image_ref == expected_sha
+        assert expected_sha in images
+
+
+def test_hwpx_picture_budget_skips_oversized_declared_and_spoofed_without_failing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    budget = 500 << 10
+    monkeypatch.setattr(hwpx_doc, "_MAX_PICTURE_BYTES", budget)
+
+    # 1) 누적 그림 예산(500KiB): 첫 300KiB 그림은 통과하고, 남은 200KiB를 넘는 둘째 300KiB 그림은 선언 선검사로 생략하며,
+    #    남은 예산에 들어오는 셋째 작은 그림과 본문은 정상 추출한다.
+    each_size = 300 << 10
+    bmp1 = b"BM" + struct.pack("<I", each_size) + bytes((i * 37) & 0xFF for i in range(each_size - 6))
+    bmp2 = b"BM" + struct.pack("<I", each_size) + bytes((i * 53 + 1) & 0xFF for i in range(each_size - 6))
+    small_png = _make_png()
+    declared_hwpx = _build_hwpx(
+        pic_refs=["first", "over", "small"],
+        manifest_items=[
+            ("first", "BinData/first.bmp", "image/bmp", "1"),
+            ("over", "BinData/over.bmp", "image/bmp", "1"),
+            ("small", "BinData/small.png", "image/png", "1"),
+        ],
+        binaries={"BinData/first.bmp": bmp1, "BinData/over.bmp": bmp2, "BinData/small.png": small_png},
     )
     limits = Limits(
         max_expanded_bytes=512 << 10,
@@ -165,8 +228,76 @@ def test_hwpx_bindata_respects_expanded_bytes_limit() -> None:
         max_pages=100,
         max_seconds=60.0,
     )
+    emitted: dict[str, tuple[bytes, str]] = {}
+    guard = LimitGuard(limits)
+    tree = hwpx_doc.read_tree(
+        declared_hwpx, guard=guard, emit_image=lambda ref, raw, mt: emitted.__setitem__(ref, (raw, mt))
+    )
+    pics = [node for sec in tree.body for node in sec.children if node.kind is Kind.PICTURE]
+    bmp1_sha = hashlib.sha256(bmp1).hexdigest()
+    small_sha = hashlib.sha256(small_png).hexdigest()
+    assert [p.image_ref for p in pics] == [bmp1_sha, None, small_sha]
+    assert set(emitted) == {bmp1_sha, small_sha}
+    assert guard.expanded_bytes < (64 << 10)
+
+    # 2) 실제 ZIP에서 선언 크기를 100B로 위조한 600KiB 그림도 문서 전체를 실패시키지 않고 그림만 생략한다.
+    big_size = 600 << 10
+    big_bmp = b"BM" + struct.pack("<I", big_size) + bytes((i * 37) & 0xFF for i in range(big_size - 6))
+    spoofed_base = _build_hwpx(
+        pic_refs=["spoofed", "small"],
+        manifest_items=[
+            ("spoofed", "BinData/spoofed.bmp", "image/bmp", "1"),
+            ("small", "BinData/small.png", "image/png", "1"),
+        ],
+        binaries={"BinData/spoofed.bmp": big_bmp, "BinData/small.png": small_png},
+    )
+    spoofed_hwpx = _patch_zip_declared_size(spoofed_base, "BinData/spoofed.bmp", 100)
+    spoofed_emitted: dict[str, tuple[bytes, str]] = {}
+    spoofed_tree = hwpx_doc.read_tree(
+        spoofed_hwpx,
+        guard=LimitGuard(limits),
+        emit_image=lambda ref, raw, mt: spoofed_emitted.__setitem__(ref, (raw, mt)),
+    )
+    spoofed_pics = [node for sec in spoofed_tree.body for node in sec.children if node.kind is Kind.PICTURE]
+    assert [p.image_ref for p in spoofed_pics] == [None, small_sha]
+
+    # 3) ZIP 구현이 선언 크기에서 자르지 않고 실제 600KiB를 그대로 흘려보내는 경우에도
+    #    _PictureStore._read_member의 스트리밍 예산 초과 분기가 즉시 멈추고 None을 돌려준다.
+    class _OversizedStreamArchive:
+        def getinfo(self, name: str) -> zipfile.ZipInfo:
+            info = zipfile.ZipInfo(name)
+            info.file_size = 100
+            return info
+
+        def open(self, info: zipfile.ZipInfo) -> io.BytesIO:
+            return io.BytesIO(big_bmp)
+
+    store = hwpx_doc._PictureStore(
+        _OversizedStreamArchive(),  # type: ignore[arg-type]
+        frozenset({"BinData/spoofed.bmp"}),
+        LimitGuard(limits),
+        {"spoofed": hwpx_doc._ManifestItem("BinData/spoofed.bmp", False)},
+        None,
+    )
+    assert store.resolve("spoofed") is None
+    # 스트리밍 예산 초과 분기를 실제로 탔다면 누적 읽은 바이트가 예산을 넘는다(선언 선검사·ZIP_READ_ERRORS면 0).
+    assert store._image_bytes > budget
+
+    # 4) XML 자체는 여전히 max_expanded_bytes(512KiB) 초과 시 LIMIT_EXCEEDED로 차단된다.
+    big_text = "가" * (200 << 10)
+    big_xml = _build_hwpx(pic_refs=[], manifest_items=[], binaries={})
+    buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(big_xml), "r") as src, zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as dst:
+        for name in src.namelist():
+            if name == "Contents/section0.xml":
+                dst.writestr(
+                    name,
+                    f'<hs:sec xmlns:hs="{HS}" xmlns:hp="{HP}"><hp:p><hp:run><hp:t>{big_text}</hp:t></hp:run></hp:p></hs:sec>',
+                )
+            else:
+                dst.writestr(name, src.read(name))
     with pytest.raises(ParseError) as caught:
-        api.parse(data, filename="big.hwpx", options=EngineOptions(limits=limits))
+        hwpx_doc.read_tree(buf.getvalue(), guard=LimitGuard(limits))
     assert caught.value.code is ErrorCode.LIMIT_EXCEEDED
 
 
