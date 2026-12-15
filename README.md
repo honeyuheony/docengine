@@ -7,7 +7,7 @@
 
 한글(hwp 5.0·hwpx), 오피스(docx·pptx·xlsx와 옛 doc·ppt·xls, ODF), PDF, 이미지, html·md·txt·csv를 읽는다. 파이썬 라이브러리, 명령줄 도구, 저장하지 않는 HTTP 변환 서버로 쓸 수 있고, 사내 라이브러리 docparse 0.4.0을 코드 수정 없이 갈아 끼우는 호환 계층(`docparse`)이 함께 들어 있다.
 
-지금 판은 0.0.3이고 개발 중이다. 이 문서의 측정값은 개발 기계에서 측정한 값이며 합격 판정이 아니다.
+지금 판은 0.0.4이고 개발 중이다. 이 문서의 측정값은 개발 기계에서 측정한 값이며 합격 판정이 아니다.
 
 ## 목차
 
@@ -118,15 +118,18 @@
 
 | 차례 | 파일 | 내용 |
 |---|---|---|
-| 1 | `head.json` | 패키지·스키마 판, 원본 해시, 첫 쪽 크기 |
-| 2~4 | `pages/NNNN.svg`, `images/<sha256>.<확장자>`, `thumbs/` | 쪽 SVG와 그림(같은 그림은 한 번), 썸네일(래스터 함수, 곧 쪽을 PNG로 그리는 함수를 줄 때만) |
+| 1 | `head.json` | 패키지·스키마 판, 원본 해시, 첫 쪽 크기. 변환 서버 응답은 `parse_signature`·`view_signature`·`package_encoding`을 함께 싣는다 |
+| 2~4 | `pages/NNNN.svg`, `images/<sha256>.<확장자>`, `thumbs/` | 쪽 SVG와 그림(같은 그림은 한 번, `image_format=webp`로 축소 가능), 썸네일(래스터 함수, 곧 쪽을 PNG로 그리는 함수를 줄 때만) |
 | 5 | `text/NNNN.json` | 글 층. 글자 구간마다 요소 id와 위치 상자 |
 | 6 | `search.json` | 문서 안 검색 색인 |
 | 7 | `canonical.json` | 정본(`include_canonical=False`로 뺀다) |
-| 8 | `complete.json` | 쪽 수, 목차, 이 파일을 뺀 모든 파일의 SHA-256. 이 파일이 있어야 끝까지 받은 패키지다 |
+| 8 | `chunks.json` (선택) | 변환 서버 `outputs`에 `chunks`를 함께 줄 때 담는 청크 JSON |
+| 9 | `markdown.md` (선택) | 변환 서버 `outputs`에 `markdown`을 함께 줄 때 담는 공통 규격 markdown |
+| 10 | `complete.json` | 쪽 수, 목차, 이 파일을 뺀 모든 파일의 SHA-256. 이 파일이 있어야 끝까지 받은 패키지다. `include_index=true`이면 항목별 tar 바이트 위치(`entries`)와 쪽별 그림 목록(`page_images`)을 더한다 |
 
 - 머리와 첫 쪽이 맨 앞에 와서, 서버는 변환이 끝나기 전에 쪽을 내보내고 뷰어는 첫 쪽부터 그린다.
 - 32바이트 키를 주면 파일마다 AES-256-GCM으로 암호화한다. 복사를 막을 문서는 쪽 PNG만 담는 래스터(raster) 방식으로 만든다.
+- 변환 서버에서는 `package_encoding=gzip`으로 항목별 gzip 압축(`head.json`·`complete.json`·`error.json`·`images/*` 제외)을 켜고 `open_package`로 복호화·해제·색인 검증을 함께 할 수 있다. 기본 뷰어(`viewer/`)는 `identity` 패키지만 연다.
 - 쪽 모델이 없는 문서는 쪽 파일 대신 `flow.html`을 담는다.
 
 ## 설치
@@ -249,11 +252,13 @@ uv run docengine --help
 
 | 경로 | 하는 일 |
 |---|---|
-| `POST /v1/convert` | 문서 변환. `outputs`로 `canonical`·`markdown`·`chunks`·`package`를 고른다. 패키지는 쪽을 받는 대로 스트리밍한다 |
+| `POST /v1/convert` | 문서 변환. `outputs`로 `canonical`·`markdown`·`chunks`·`package`와 `package`에 `chunks`·`markdown`을 함께 담는 조합을 고른다. 패키지는 쪽을 받는 대로 스트리밍한다 |
 | `POST /v1/jobs`, `GET /v1/jobs/{id}`, `GET /v1/jobs/{id}/result`, `DELETE /v1/jobs/{id}` | 큰 문서용 비동기 작업. 결과는 정해진 보관 시간·총량 안에서 메모리에만 둔다 |
 | `POST /v1/render`, `POST /v1/locate` | 쪽 그림(워터마크 선택), 연결 조회 |
-| `GET /v1/health`, `GET /v1/ready` | 살아 있음, 형식별 실제 변환으로 확인한 준비 상태 |
+| `GET /v1/health`, `GET /v1/ready` | 살아 있음과 파싱·뷰 서명(`parse_signature`·`view_signature`), 형식별 실제 변환으로 확인한 준비 상태 |
 | `GET /metrics` | 운영 지표(Prometheus 텍스트) |
+
+- **요청 옵션(`/v1/convert`·`/v1/jobs`)**: 선택 폼 필드로 그림 OCR(`ocr_images`·`ocr_furniture_pictures`·`picture_layout`), 청크(`chunk_ceiling`·`chunk_context_header`·`chunk_table_format`, `chunks` 요청 시 적용), 패키지(`package_encoding`·`include_index`·`image_format`·`image_max_side`·`image_quality`, `package` 요청 시 적용)를 지정할 수 있다. 자세한 허용 값과 기본값은 [docs/spec/openapi.yaml](docs/spec/openapi.yaml)과 [docs/release/0.0.4.md](docs/release/0.0.4.md)에 있다.
 
 - **작업자 풀**: `max_active`개의 엔진 작업자를 미리 띄워 두고(OCR 모델 사전 적재), 처리 건수·상한 초과·비정상 종료 뒤에는 새로 바꾼다. 대화형 요청이 비동기 작업보다 먼저 작업자를 받는다.
 - **넘침 처리**: 동시 수와 대기 수를 넘는 요청은 `503 BUSY`와 `Retry-After`로 거절한다. 처리 시간 상한을 넘으면 `504 TIMEOUT`이다.
@@ -277,7 +282,7 @@ uv run --python 3.12 python tools/build_offline_bundle.py --out docengine-server
 # (나) 빌드: 인터넷이 막힌 기계(python:3.12-slim 사전 반입)
 (cd docengine-server-bundle && sha256sum -c SHA256SUMS)
 docker build --network none --build-arg INCLUDE_LIBREOFFICE=1 --build-arg INCLUDE_OCR_MODELS=1 \
-  -t docengine-server:0.0.3 docengine-server-bundle
+  -t docengine-server:0.0.4 docengine-server-bundle
 ```
 
 - 묶음에는 wheel, `tini`, LibreOffice 26.2.6.3(SHA-256 고정), 글꼴 6종, 선택 OCR 모델, `deploy/` 빌드 파일이 들어간다.
