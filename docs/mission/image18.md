@@ -17,7 +17,7 @@
 
 | 끝선 | 결과 | 근거 |
 |---|---|---|
-| `c1`: 계약 C2-1·C2-2(스키마 1.2 `image_ref`, hwpx·docx·pptx·odt·odp 추출·연결, 1.0·1.1 읽기 호환, `120df55` 실패 → 현재 통과) | 통과 | `src/docengine/model/types.py`, `src/docengine/engines/{hwpx,docx,pptx,odf}/`, `tests/unit/model/test_image_ref_serialize.py`(8건), `tests/unit/engines/test_hwpx_images.py`(9건), `tests/unit/engines/test_office_image_refs.py`(3건), `tests/acceptance/test_req_srv_041_flow_images.py`. `data/mission18/image18/red_on_120df55.txt`(4개 시험 파일 38건 중 34건 실패, 적합성 18건 전부 실패) → `data/mission18/image18/green_on_head.txt`(38건 전부 통과) |
+| `c1`: 계약 C2-1·C2-2(스키마 1.2 `image_ref`, hwpx·docx·pptx·odt·odp 추출·연결, 1.0·1.1 읽기 호환, `120df55` 실패 → 현재 통과) | 통과 | `src/docengine/model/types.py`, `src/docengine/engines/{hwpx,docx,pptx,odf}/`, `tests/unit/model/test_image_ref_serialize.py`(8건), `tests/unit/engines/test_hwpx_images.py`(10건), `tests/unit/engines/test_office_image_refs.py`(3건), `tests/acceptance/test_req_srv_041_flow_images.py`(18건). `120df55`에서 39건 중 35건 실패(적합성 18/18·hwpx 10/10 실패) → 현재 브랜치에서 39건 전부 통과 |
 | `c2`: 계약 C2-3·A4-1·A4-2(흐름 보기 `<img>`, 패키지 그림·WebP 규칙·중복 방지, `flow_images` 조건) | 통과 | `src/docengine/view/flow.py`, `src/docengine/package/__init__.py`, `src/docengine/server/{outputs,__init__,jobs}.py`, `tests/acceptance/test_req_srv_041_flow_images.py`(18건 통과), `data/mission18/image18/byte_compare_result.json`(`all_flow_ok: true`, 5개 형식 8건 실서버 통과) |
 | `c3`: 계약 C0-2·C0-3·A4-3(실제 서버 `120df55` 대비 hwp5·pdf·이미지·오피스 바이트·헤더 일치 및 `view_signature` `pm1:vo1`) | 통과 | `data/mission18/image18/compare_120df55.py`, `data/mission18/image18/byte_compare_result.json`(`all_paged_ok: true`, 6개 형식 14건 `header_mismatches: []`, `byte_mismatches: []`, `head_unexpected: []`, `canonical_unexpected: []`, `complete_unexpected: []`, hwp5·pdf·이미지 `head_view_signature: "pm1:vo1"`) |
 | `check`: 공통 확인 명령 7개 적합성 시험과 전체 시험·정적 검사 | 통과 | `data/mission18/image18/check.out`(`93 passed` in `41.17s`), `data/mission18/image18/full_pytest.txt`(`3743 passed, 22 skipped`), `ruff check`·`ruff format --check`(427개 파일)·`mypy src`(162개 파일) 오류 0건 |
@@ -35,7 +35,8 @@
 - `src/docengine/engines/hwpx/document.py`와 `src/docengine/engines/hwpx/engine.py`:
   - `Contents/content.hpf`의 `<opf:manifest>` 항목을 읽어 `id → (href, media_type, external)` 사전을 만듭니다.
   - `_bindata_part`는 외부 URL(`http:`·`https:`·`file:`·`data:` 등), 선행 `/`, `\`, `..`, `BinData/` 밖의 경로를 모두 거부합니다.
-  - `_PictureStore.resolve`는 `<hp:pic>` 내부의 `binaryItemIDRef`로 매니페스트 항목을 찾아 `guard.read_zip_member`로 압축 해제 상한(`max_expanded_bytes` 등)을 검사하며 읽습니다. `ZIP_READ_ERRORS`(손상된 압축 스트림·CRC 오류 등)가 나면 문서 전체 변환을 실패시키지 않고 해당 그림만 생략합니다. 압축 상한 초과(`ParseError`/`LIMIT_EXCEEDED`)는 그대로 올려 보냅니다.
+  - `_PictureStore.resolve`는 `<hp:pic>` 내부의 `binaryItemIDRef`로 매니페스트 항목을 찾아 XML 48MiB 상한(`guard.expanded_bytes`)과 분리된 별도 그림 예산(`min(max_zip_expanded_bytes, 256MiB)`) 안에서 읽습니다(`07635a7`). 풀기 전에 `info.file_size`를 남은 그림 예산과 먼저 대조하고, 사전 할당한 `bytearray`에 64KiB 청크로 스트리밍하며 `guard.check_time()`과 실제 풀린 바이트를 누적합니다. 그림 예산을 넘거나 `ZIP_READ_ERRORS`(손상된 압축 스트림·CRC 오류 등)가 나면 문서 전체 변환을 실패시키지 않고 해당 그림만 생략하며, 시간 초과 `ParseError`와 XML 48MiB 상한(`LIMIT_EXCEEDED`)은 그대로 유지합니다.
+  - `_MAX_PICTURE_BYTES = 256MiB` 실측 근거(`data/mission18/image18/hwpx_budget_vmpeak.json`): 압축 가능한 유효 RGB BMP 10장(업로드 `1.33MiB`, 풀린 그림 합계 `247.94MiB`)을 실제 `docengine serve` 서버에 `outputs=package,chunks`·`image_format=webp`로 요청했을 때 `HTTP 200`(`3.89s`, `flow_images_count: 10`, `webp_count: 10`, `has_chunks: true`)으로 끝나며, 엔진 작업자 프로세스의 `VmPeak`는 `835.49MiB`(`VmHWM 603.48MiB`), 서버 본체의 `VmPeak`는 `570.92MiB`(`VmHWM 413.82MiB`)로 `hwpx` 작업자 `RLIMIT_AS`(2,048MiB)의 절반 이하를 유지했습니다. 또한 10MB JPEG 6장(60MB) 합성 `hwpx`는 `120df55`에서 정상(`images 0`), 1라운드 `ebb2a8a`에서 `LIMIT_EXCEEDED(50,331,648B)`로 실패했으나, 수정(`07635a7`) 뒤 `schema 1.2`·`images 6`으로 정상 통과함을 확인했습니다(`data/mission18/image18/big_hwpx_compare.txt`, `data/mission18/image18/red_big_hwpx_on_ebb2a8a.txt`).
   - `_raster_media_type`은 바이트 매직 헤더로 PNG·JPEG·GIF·BMP·TIFF·WebP를 직접 판별합니다. 한컴 HWPX 매니페스트의 비표준 `image/jpg` 표기를 `image/jpeg`로 정규화하고, WMF·EMF 같은 비래스터나 손상된 바이트는 외부 라이브러리(Pillow) 없이도 안전하게 건너뜁니다.
   - 유효한 래스터 바이트는 SHA-256을 계산해 `ctx.emit_image(sha256, raw, media_type)`로 중복 없이 한 번만 내보내고, `Kind.PICTURE` 요소의 `image_ref`에 그 SHA-256을 기록합니다.
 - 공개 HWPX 말뭉치 46건(암호화 1건 제외 45건 파싱 성공)을 모두 점검한 결과, 그림이 든 6건(`latex.hwpx` 1장, `noori.hwpx` 4장(두 경로), `sample-5017.hwpx` 2장, `sample-5017-pics.hwpx` 11요소/고유 1장, `shapepict-scaled.hwpx` 2요소/고유 1장)의 `Kind.PICTURE` 요소 24개가 모두 `images` 키와 일치하는 `image_ref`를 가졌습니다. 참고로 `corpus/manifest/parse-gold.csv`의 `hwpx` 항목 143건 가운데 로컬 말뭉치에 파일이 존재하는 40건은 위 46건에 모두 포함되며, 나머지 103건(퍼징 코퍼스 경로)은 로컬 디스크에 존재하지 않습니다.
@@ -117,6 +118,10 @@
 - **전체 시험(노드 끝 1회)**: `data/mission18/image18/full_pytest.txt` — `3743 passed, 22 skipped, 1 warning in 2157.54s`.
 - **공통 확인 명령(`check`)**: `data/mission18/image18/check.out` — `93 passed, 1 warning in 41.17s`.
 - **정적 검사**: `ruff check src tests tools` 통과, `ruff format --check src tests tools` 427개 파일 통과, `mypy src` 162개 파일 오류 0건.
+- **검토 라운드 1 보강 검증**:
+  - `build_package`·`stream_files`의 쪽 전용 `flow_images` 생략 시험(`a15614c`): `_complete_file`이 `flow_images`를 항상 넣도록 덮어쓴 `m05` 변형 실행에서 `pdf`·`hwp5` 두 시험이 모두 실패로 포착했습니다(`data/mission18/image18/m05_mutation.txt`, `2 failed`).
+  - `hwpx` 60MB JPEG·예산 초과 생략 시험(`07635a7`): 1라운드 `ebb2a8a`에서 `2 failed`(`data/mission18/image18/red_big_hwpx_on_ebb2a8a.txt`), `120df55`에서 `test_hwpx_images.py` `10 failed`(`data/mission18/image18/red_hwpx_on_120df55.txt`), 현재 브랜치에서 `10 passed`.
+  - `stream_files`의 기본 `tail=tail_files` 공개 시그니처는 유지하면서 분기 사유 주석과 사용자 지정 `tail`의 `flow.html` 그림 추출을 정리했습니다(`5edd52d`, `686e24e`).
 - **바뀐 기존 기대값 목록**:
   1. `tests/acceptance/test_req_mod_081_versions.py`: 스키마 판 `"1.1"` → `"1.2"`(C0-2).
   2. `tests/acceptance/test_req_srv_020_server.py`: `/v1/health` `schema_version` `"1.1"` → `"1.2"`(C0-2).
@@ -124,8 +129,9 @@
   4. `tests/acceptance/test_req_mod_002_canonical_input.py`: `RAW_INPUTS`에 `("flow_html", "images")`와 `("tail_files", "images")` 추가(지휘자 사전 승인).
   5. `tools/trace_requirements.py`, `tests/unit/test_trace_requirements.py`, `tests/acceptance/test_req_qa_001_tooling.py`: `REQ-SRV-041` 추가로 요구사항 수 `250 → 251`, rev135 이후 추가 수 `11 → 12`(브리프 사전 승인, 별도 커밋 `34bd508`).
 
-## 6. 범위 밖 영향과 확인하지 못한 것
+## 6. 범위 밖 영향, 알려진 한계, 확인하지 못한 것
 
+- **알려진 한계(비브라우저 형식 `.bin` 확장자)**: `src/docengine/package/__init__.py`의 `_EXTENSIONS`에는 `image/tiff`, `image/emf`, `image/wmf`, `application/pdf`가 없어 `image_format=original`일 때 해당 바이트가 `images/<ref>.bin`으로 담기고 `flow.html`이 `<img src="images/<ref>.bin">`을 냅니다(예: hwpx TIFF, docx·pptx의 EMF·WMF, ODF 틀에 PDF가 먼저 오는 경우). `_EXTENSIONS`를 바꾸면 0.0.4 HWP5·PDF 쪽 그림 이름(C0-3 바이트 불변)에 영향이 생길 수 있고, `flow.py`에서 `image/tiff`를 건너뛰면 `image_format=webp` 경로의 TIFF→WebP 변환이 막히므로 이번 노드에서는 계약 C2-2·C2-3 문구대로 유지했습니다(`image_format=webp` 요청 시 TIFF는 `images/<ref>.webp`로 정상 변환됩니다).
 - **범위 밖 문서의 스키마 판 표기**: `README.md` 87행(`스키마 1.1`)과 `docs/ops/README.md` 361행(`SCHEMA_VERSION = "1.1"`)은 이 노드의 허용 파일 범위 밖이어서 수정하지 않았습니다(`docs/ops/README.md`는 `sig18` 범위, `README.md`는 릴리스 정리 범위).
 - **퍼징 HWPX 코퍼스 103건 미보유**: `corpus/manifest/parse-gold.csv`의 `hwpx` 항목 143건 가운데 로컬 디스크에 있는 40건(및 HWPX 코퍼스 전체 46건)은 확인했으나, 나머지 103건은 로컬 말뭉치에 파일이 없어 실행하지 못했습니다.
 - **후속 노드 연동**: `flow.css`와 시트 탭(`style18`), 문서별 `view_signature` 접미사(`sig18`), 기본 뷰어의 흐름 보기 그림·CSS 표시(`viewer18`), 말뭉치 전체 규모 비교는 후속 노드 범위이므로 이 노드에서 확인하지 않았습니다.
