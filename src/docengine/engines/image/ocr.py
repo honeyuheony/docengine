@@ -24,9 +24,6 @@ from docengine.engines.image.models import (
     RECOGNITION_MODEL,
     verify_model_file,
 )
-from docengine.engines.image.models import (
-    ocr_model_tag as ocr_model_tag,  # noqa: PLC0414 - 서버 경로 이전 커밋까지 이름 유지
-)
 from docengine.engines.image.page_model import OcrLine
 from docengine.errors import ErrorCode, ParseError
 

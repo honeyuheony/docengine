@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import os
+import subprocess
 import sys
 import tarfile
 import time
@@ -207,13 +209,70 @@ def test_req_ver_010_a6_3_ocr_model_presence_and_change_updates_only_parse_signa
     assert changed.get("parse_signature") != with_models["parse_signature"]
     assert changed.get("view_signature") == DEFAULT_VIEW_SIG
 
-    # 4) image extras를 import할 수 없으면 ocroff
-    monkeypatch.setitem(sys.modules, "docengine.engines.image.ocr", None)
+    # 4) image extras가 없으면 ocroff
+    monkeypatch.setitem(sys.modules, "onnxruntime", None)
     no_extra = (
         TestClient(create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))).get("/v1/health").json()
     )
     assert no_extra.get("parse_signature") == OFF_PARSE_SIG
     assert no_extra.get("view_signature") == DEFAULT_VIEW_SIG
+
+
+def test_req_ver_010_server_startup_avoids_onnxruntime_import_and_logs_ocroff_reason(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+) -> None:
+    assert (MODEL_FOLDER / DETECTION_MODEL.name).is_file(), f"OCR 모델 폴더 {MODEL_FOLDER}이 없다"
+    env = os.environ.copy()
+    env[MODEL_DIR_ENV] = str(MODEL_FOLDER)
+    probe = (
+        "import json, sys\n"
+        "from starlette.testclient import TestClient\n"
+        "from docengine.server import ServerConfig, create_app\n"
+        "app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))\n"
+        "health = TestClient(app).get('/v1/health').json()\n"
+        "print(json.dumps({\n"
+        "    'parse_signature': health.get('parse_signature'),\n"
+        "    'onnxruntime_loaded': 'onnxruntime' in sys.modules,\n"
+        "    'ocr_module_loaded': 'docengine.engines.image.ocr' in sys.modules,\n"
+        "}))\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", probe],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    result = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert result["parse_signature"] == DEFAULT_PARSE_SIG
+    assert result["onnxruntime_loaded"] is False
+    assert result["ocr_module_loaded"] is False
+
+    missing_dir = tmp_path / "missing_models"
+    missing_dir.mkdir()
+    monkeypatch.setenv(MODEL_DIR_ENV, str(missing_dir))
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="docengine.server"):
+        missing_health = (
+            TestClient(create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))).get("/v1/health").json()
+        )
+    assert missing_health.get("parse_signature") == OFF_PARSE_SIG
+    assert any("ocroff" in rec.getMessage() and DETECTION_MODEL.name in rec.getMessage() for rec in caplog.records)
+
+    corrupt_dir = tmp_path / "corrupt_models"
+    corrupt_dir.mkdir()
+    (corrupt_dir / DETECTION_MODEL.name).write_bytes(b"corrupt")
+    monkeypatch.setenv(MODEL_DIR_ENV, str(corrupt_dir))
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="docengine.server"):
+        corrupt_health = (
+            TestClient(create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))).get("/v1/health").json()
+        )
+    assert corrupt_health.get("parse_signature") == OFF_PARSE_SIG
+    assert any("ocroff" in rec.getMessage() and "SHA-256" in rec.getMessage() for rec in caplog.records)
 
 
 def test_req_ver_010_build_package_omits_signatures_by_default_and_accepts_optional_kwargs() -> None:

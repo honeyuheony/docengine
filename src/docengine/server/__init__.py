@@ -11,6 +11,7 @@ import contextlib
 import gc
 import hashlib
 import hmac
+import importlib.util
 import json
 import logging
 import math
@@ -41,7 +42,7 @@ from starlette.types import Receive, Scope, Send
 
 from docengine.engines import REGISTRY, CappedCall, EngineOptions, Finish, detect
 from docengine.engines import run as _DEFAULT_RUN
-from docengine.engines.image.models import MODEL_DIR_ENV
+from docengine.engines.image.models import MODEL_DIR_ENV, ocr_model_tag
 from docengine.engines.worker import configure_server_allocator, release_unused_heap
 from docengine.errors import ERROR_CODES, ErrorCode, ParseError
 from docengine.link import find_text, hit_test, locate, locate_cell
@@ -120,6 +121,7 @@ from docengine.view.text_layer import page_view_from_json
 
 # 기존 시험이 docengine.server.run을 monkeypatch해 대역 엔진을 주입하므로 모듈 이름을 유지한다.
 run = _DEFAULT_RUN
+_logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 SIGNATURE_HEADER = "x-docengine-signature"
@@ -995,20 +997,28 @@ class _DrainState:
             work.stop(reason)
 
 
+def _image_extra_available() -> bool:
+    """onnxruntime 등을 실제로 적재하지 않고 image 설치 묶음 존재 여부만 확인한다."""
+    try:
+        return all(importlib.util.find_spec(name) is not None for name in ("numpy", "onnxruntime", "PIL", "yaml"))
+    except (ModuleNotFoundError, ValueError):
+        # 설치 묶음을 막거나 sys.modules에 None을 둔 환경은 없는 경우와 같게 다룬다.
+        return False
+
+
 def _detect_server_ocr_tag() -> str | None:
-    """서버 시작 시 한 번 OCR 모델 폴더와 image extras를 검증해 서명 표지를 정한다."""
+    """서버 시작 시 한 번 image extras와 OCR 모델 세 파일을 onnxruntime 적재 없이 검증해 표지를 정한다."""
     folder = os.environ.get(MODEL_DIR_ENV)
     if not folder:
         return None
-    try:
-        from docengine.engines.image.ocr import ocr_model_tag
-    except ImportError:
-        # image extras가 없는 서버는 OCR이 꺼진 상태(ocroff)로 서명을 낸다.
+    if not _image_extra_available():
+        _logger.warning("image 설치 묶음이 없어 OCR 없이(ocroff) 시작한다")
         return None
     try:
         return ocr_model_tag(Path(folder))
-    except (ParseError, OSError):
-        # 모델 파일이 없거나 손상되면 서버 기동을 막지 않고 ocroff 표지로 동작한다.
+    except (ParseError, OSError) as error:
+        # 모델 파일이 없거나 해시가 틀리면 서버 기동을 막지 않고 이유를 한 줄 남긴 뒤 ocroff로 시작한다.
+        _logger.warning("OCR 모델 검증에 실패해 ocroff로 시작한다: %s", error)
         return None
 
 
