@@ -49,6 +49,8 @@ MINIMAL_PDF = (
 )
 
 EXTERNAL_URL_RE = re.compile(r"https?://|url\(|@import|javascript:", re.IGNORECASE)
+XLSX_ESCAPED_SHEET = '</label><img src=x onerror=alert(1)> & "1"'
+ODS_ESCAPED_SHEET = '</label><b>x</b> & "2"'
 
 
 class _HtmlInspector(HTMLParser):
@@ -160,7 +162,7 @@ def _build_multi_sheet_xlsx(*, with_print_area: bool = False, single_visible: bo
             '<mergeCells count="1"><mergeCell ref="A1:B2"/></mergeCells>'
             "</worksheet>"
         )
-        sheets_spec.append(('상세 & <내역> "1"', s2_xml, False))
+        sheets_spec.append((XLSX_ESCAPED_SHEET, s2_xml, False))
 
         # 시트 3: 세 번째 보이는 시트
         s3_xml = (
@@ -295,7 +297,7 @@ def _build_multi_sheet_ods(*, with_print_ranges: bool = False, single_visible: b
         "</table:table>"
     )
     table2 = (
-        '<table:table table:name="둘째&amp;&lt;시트&gt;">'
+        f'<table:table table:name="{escape(ODS_ESCAPED_SHEET, {chr(34): "&quot;"})}">'
         "<table:table-column/>"
         "<table:table-row>"
         '<table:table-cell office:value-type="string"><text:p>둘째 시트 값</text:p></table:table-cell>'
@@ -521,8 +523,8 @@ def test_req_srv_042_c3_1_deterministic_dynamic_classes_and_css_injection_blocke
 
 def test_req_srv_042_c3_2_multi_sheet_xlsx_and_ods_css_radio_tabs_and_readability() -> None:
     for filename, payload, expected_labels in (
-        ("multi.xlsx", _build_multi_sheet_xlsx(), ["매출 현황", '상세 & <내역> "1"', "요약"]),
-        ("multi.ods", _build_multi_sheet_ods(), ["첫시트", "둘째&<시트>"]),
+        ("multi.xlsx", _build_multi_sheet_xlsx(), ["매출 현황", XLSX_ESCAPED_SHEET, "요약"]),
+        ("multi.ods", _build_multi_sheet_ods(), ["첫시트", ODS_ESCAPED_SHEET]),
     ):
         canonical = api.parse(payload, filename=filename)
         pkg = build_package(canonical, {})
@@ -532,9 +534,11 @@ def test_req_srv_042_c3_2_multi_sheet_xlsx_and_ods_css_radio_tabs_and_readabilit
         assert len(parsed.radios) == len(expected_labels)
         assert "checked" in parsed.radios[0]
         assert all("checked" not in radio for radio in parsed.radios[1:])
+        assert not {"img", "b", "script"} & set(parsed.tags)
         assert [text for _, text in parsed.labels] == expected_labels
+        label_match = re.search(r'<label[^>]*for="de-tab-1"[^>]*>(.*?)</label>', html)
+        assert label_match is not None and label_match.group(1) == escape(expected_labels[1])
         assert "숨김시트" not in html and "숨겨진 비밀 내용" not in html and "숨김ODS" not in html
-        assert "&lt;내역&gt;" in html or "&lt;시트&gt;" in html
         assert "de-sheet-scroll" in html and "de-hdr" in html and "de-num" in html
         assert "frozen" in html and "de-corner" in html
         assert "text-align:right" in css and "overflow:auto" in css
@@ -713,13 +717,14 @@ def test_req_srv_042_a8_1_browser_sandbox_iframe_tabs_scroll_and_frozen_panes(tm
                 frame = next(f for f in page.frames if f != page.main_frame)
                 labels = frame.locator(".de-tab-label")
                 assert labels.count() == 3
+                assert frame.locator("img, b, script").count() == 0
                 assert labels.nth(0).inner_text() == "매출 현황"
-                assert labels.nth(1).inner_text() == '상세 & <내역> "1"'
+                assert labels.nth(1).inner_text() == XLSX_ESCAPED_SHEET
                 assert labels.nth(2).inner_text() == "요약"
 
-                p0 = frame.locator('section[data-sheet="매출 현황"]')
-                p1 = frame.locator("section[data-sheet='상세 & <내역> \"1\"']")
-                p2 = frame.locator('section[data-sheet="요약"]')
+                p0 = frame.locator("section.de-tp-0")
+                p1 = frame.locator("section.de-tp-1")
+                p2 = frame.locator("section.de-tp-2")
                 assert p0.is_visible() and not p1.is_visible() and not p2.is_visible()
 
                 # 숫자 칸 오른쪽 정렬·머리 행 음영·병합 칸 확인
