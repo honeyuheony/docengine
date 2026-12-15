@@ -94,10 +94,7 @@ from docengine.server.outputs import (
     package_tail_and_meta as _package_tail_and_meta,
 )
 from docengine.server.outputs import (
-    parse_outputs as _parse_outputs,
-)
-from docengine.server.outputs import (
-    parse_package_key as _package_key,
+    parse_convert_form as _parse_convert_form,
 )
 from docengine.server.outputs import (
     stream_pooled_package_files as _stream_pooled_package_files,
@@ -1291,14 +1288,12 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
 
         try:
             form = await read_form(request, await read_checked(request))
-            outputs = _parse_outputs(str(form.get("outputs") or "package"))
-            upload = form.get("file")
-            if upload is None or isinstance(upload, str):
-                raise ParseError(ErrorCode.CORRUPT, "file 필드에 문서가 없다")
-            data = await upload.read()
-            filename = upload.filename or ""
-            password = str(form["password"]) if form.get("password") else None
-            package_key = _package_key(form)
+            parsed = await _parse_convert_form(form)
+            outputs = parsed.outputs
+            data = parsed.data
+            filename = parsed.filename
+            password = parsed.password
+            package_key = parsed.package_key
             seal = file_sealer(package_key) if package_key is not None else None
             cache_key = _result_key(result_key_secret, data, filename, password)
             timeout_error = ParseError(ErrorCode.TIMEOUT, f"처리 시간 상한 {config.timeout_seconds}초를 넘었다")
@@ -1507,20 +1502,13 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         try:
             body = await read_checked(request)
             form = await read_form(request, body)
-            outputs = _parse_outputs(str(form.get("outputs") or "package"))
-            upload = form.get("file")
-            if upload is None or isinstance(upload, str):
-                raise ParseError(ErrorCode.CORRUPT, "file 필드에 문서가 없다")
-            data = await upload.read()
-            filename = upload.filename or ""
-            password = str(form["password"]) if form.get("password") else None
-            package_key = _package_key(form)
+            parsed = await _parse_convert_form(form)
             created = jobs.submit(
-                data=data,
-                filename=filename,
-                outputs=outputs,
-                password=password,
-                package_key=package_key,
+                data=parsed.data,
+                filename=parsed.filename,
+                outputs=parsed.outputs,
+                password=parsed.password,
+                package_key=parsed.package_key,
                 request_id=log_ctx.request_id if log_ctx is not None else None,
             )
             if log_ctx is not None:

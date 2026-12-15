@@ -9,6 +9,7 @@ import hashlib
 import json
 import tarfile
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from starlette.responses import JSONResponse
@@ -61,6 +62,33 @@ def parse_package_key(form: Any) -> bytes | None:
     if len(key) != 32:
         raise BadField("key는 64자리 16진 문자열(AES-256 키)이어야 한다")
     return key
+
+
+@dataclass(frozen=True)
+class ConvertForm:
+    data: bytes
+    filename: str
+    outputs: set[str]
+    password: str | None
+    package_key: bytes | None
+
+
+async def parse_convert_form(form: Any) -> ConvertForm:
+    outputs = parse_outputs(str(form.get("outputs") or "package"))
+    upload = form.get("file")
+    if upload is None or isinstance(upload, str):
+        raise ParseError(ErrorCode.CORRUPT, "file 필드에 문서가 없다")
+    data: bytes = await upload.read()
+    filename = str(upload.filename or "")
+    password = str(form["password"]) if form.get("password") else None
+    package_key = parse_package_key(form)
+    return ConvertForm(
+        data=data,
+        filename=filename,
+        outputs=outputs,
+        password=password,
+        package_key=package_key,
+    )
 
 
 def tar_entry(name: str, content: bytes) -> bytes:
