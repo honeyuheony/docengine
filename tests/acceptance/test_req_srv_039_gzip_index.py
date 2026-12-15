@@ -415,3 +415,80 @@ def test_req_srv_039_invalid_package_encoding_or_include_index_returns_400(
     body = resp.json()
     assert body["error"] == "BAD_REQUEST"
     assert field in body["message"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "complete_not_json",
+        "complete_missing_files",
+        "duplicate_member_name",
+        "head_not_json",
+        "not_tar_plain",
+        "not_tar_with_key",
+    ],
+)
+def test_req_srv_039_read_package_and_open_package_reject_corrupt_inputs_as_package_corrupt(case: str) -> None:
+    def _tar_from(entries: list[tuple[str, bytes]]) -> bytes:
+        buf = io.BytesIO()
+        write_tar(entries, buf)
+        return buf.getvalue()
+
+    head_ok = json.dumps({"package_encoding": "identity"}).encode("utf-8")
+    flow_ok = b"<html>ok</html>"
+
+    if case == "complete_not_json":
+        payload = _tar_from([("head.json", head_ok), ("flow.html", flow_ok), ("complete.json", b"{broken-json")])
+    elif case == "complete_missing_files":
+        payload = _tar_from([("head.json", head_ok), ("flow.html", flow_ok), ("complete.json", b'{"page_count":0}')])
+    elif case == "duplicate_member_name":
+        digests = {
+            "head.json": hashlib.sha256(head_ok).hexdigest(),
+            "flow.html": hashlib.sha256(flow_ok).hexdigest(),
+        }
+        complete = json.dumps({"page_count": 0, "files": digests}).encode("utf-8")
+        payload = _tar_from(
+            [("head.json", head_ok), ("flow.html", b"first"), ("flow.html", flow_ok), ("complete.json", complete)]
+        )
+    elif case == "head_not_json":
+        bad_head = b"{not-json"
+        digests = {
+            "head.json": hashlib.sha256(bad_head).hexdigest(),
+            "flow.html": hashlib.sha256(flow_ok).hexdigest(),
+        }
+        complete = json.dumps({"page_count": 0, "files": digests}).encode("utf-8")
+        payload = _tar_from([("head.json", bad_head), ("flow.html", flow_ok), ("complete.json", complete)])
+    else:
+        payload = b"definitely not a tar archive"
+
+    if case == "not_tar_with_key":
+        key = bytes(range(32))
+        for reader_with_key in (lambda raw: api.open_package(raw, key=key), lambda raw: read_package(raw, key=key)):
+            with pytest.raises(ParseError) as caught_key:
+                reader_with_key(payload)
+            assert caught_key.value.code is ErrorCode.PACKAGE_CORRUPT
+        return
+
+    for reader in (read_package, api.open_package):
+        with pytest.raises(ParseError) as caught:
+            reader(payload)
+        assert caught.value.code is ErrorCode.PACKAGE_CORRUPT
+
+
+@pytest.mark.parametrize("endpoint", ["/v1/convert", "/v1/jobs"])
+@pytest.mark.parametrize("outputs_val", ["chunks", "markdown", "canonical"])
+def test_req_srv_039_package_encoding_and_include_index_ignored_without_package(
+    endpoint: str, outputs_val: str
+) -> None:
+    app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
+    with TestClient(app) as client:
+        resp = client.post(
+            endpoint,
+            files={"file": ("note.txt", b"hello\n")},
+            data={
+                "outputs": outputs_val,
+                "package_encoding": "deflate",
+                "include_index": "maybe",
+            },
+        )
+        assert resp.status_code == (200 if endpoint == "/v1/convert" else 202), resp.text

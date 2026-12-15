@@ -11,6 +11,7 @@ import io
 import json
 import re
 import tarfile
+import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, cast
@@ -52,8 +53,12 @@ IMAGE_QUALITY_MIN = 1
 IMAGE_QUALITY_MAX = 100
 #: 요청자 실측값, 이 저장소에서 다시 재지 않음. 디코딩 메모리 보호 상한(6,000만 화소).
 IMAGE_MAX_PIXELS = 60_000_000
+#: 한 장 최대 약 830MB(검토 측정) × 상한이 주 프로세스 추가 메모리 상한이다.
+WEBP_MAX_CONCURRENT = 2
+_WEBP_SEMAPHORE = threading.BoundedSemaphore(WEBP_MAX_CONCURRENT)
 WEBP_TARGET_MEDIA_TYPES: frozenset[str] = frozenset({"image/png", "image/jpeg", "image/bmp", "image/tiff"})
-_INT_PATTERN = re.compile(r"[+-]?\d+")
+#: 부호 없는 ASCII 10진수만 허용한다(앞자리 0은 /v1/render의 page와 같은 규칙으로 허용).
+_INT_PATTERN = re.compile(r"[0-9]+")
 
 
 class BadField(Exception):
@@ -167,42 +172,43 @@ def transcode_image_to_webp(
     from PIL import Image as PilImage
     from PIL import ImageOps
 
-    try:
-        # (1) Pillow로 연다(픽셀은 아직 풀지 않는다).
-        with PilImage.open(io.BytesIO(data)) as opened:
-            # (2) 가로×세로가 6,000만 화소를 넘으면 디코딩 전에 원본을 유지한다.
-            width, height = opened.size
-            if width * height > IMAGE_MAX_PIXELS:
-                return data, media_type
-            # (3) EXIF 회전을 먼저 반영한다.
-            img = ImageOps.exif_transpose(opened)
-            try:
-                # (4) 긴 변이 image_max_side보다 크면 비율을 지켜 LANCZOS로 줄인다.
-                w, h = img.size
-                long_side = max(w, h)
-                if long_side > max_side:
-                    scale = max_side / long_side
-                    resized = img.resize(
-                        (max(1, round(w * scale)), max(1, round(h * scale))), PilImage.Resampling.LANCZOS
-                    )
+    with _WEBP_SEMAPHORE:
+        try:
+            # (1) Pillow로 연다(픽셀은 아직 풀지 않는다).
+            with PilImage.open(io.BytesIO(data)) as opened:
+                # (2) 가로×세로가 6,000만 화소를 넘으면 디코딩 전에 원본을 유지한다.
+                width, height = opened.size
+                if width * height > IMAGE_MAX_PIXELS:
+                    return data, media_type
+                # (3) EXIF 회전을 먼저 반영한다.
+                img = ImageOps.exif_transpose(opened)
+                try:
+                    # (4) 긴 변이 image_max_side보다 크면 비율을 지켜 LANCZOS로 줄인다.
+                    w, h = img.size
+                    long_side = max(w, h)
+                    if long_side > max_side:
+                        scale = max_side / long_side
+                        resized = img.resize(
+                            (max(1, round(w * scale)), max(1, round(h * scale))), PilImage.Resampling.LANCZOS
+                        )
+                        if img is not opened:
+                            img.close()
+                        img = resized
+                    # (5) 알파가 있으면 RGBA, 없으면 RGB로 바꿔 품질 image_quality의 WebP로 인코딩한다.
+                    target_mode = "RGBA" if img.has_transparency_data else "RGB"
+                    if img.mode != target_mode:
+                        converted = img.convert(target_mode)
+                        if img is not opened:
+                            img.close()
+                        img = converted
+                    out = io.BytesIO()
+                    img.save(out, format="WEBP", quality=quality)
+                    encoded = out.getvalue()
+                finally:
                     if img is not opened:
                         img.close()
-                    img = resized
-                # (5) 알파가 있으면 RGBA, 없으면 RGB로 바꿔 품질 image_quality의 WebP로 인코딩한다.
-                target_mode = "RGBA" if img.has_transparency_data else "RGB"
-                if img.mode != target_mode:
-                    converted = img.convert(target_mode)
-                    if img is not opened:
-                        img.close()
-                    img = converted
-                out = io.BytesIO()
-                img.save(out, format="WEBP", quality=quality)
-                encoded = out.getvalue()
-            finally:
-                if img is not opened:
-                    img.close()
-    except Exception:  # noqa: BLE001 - 계약 C2-4: 열기·풀기·인코딩 실패 시 원본을 유지한다
-        return data, media_type
+        except Exception:  # noqa: BLE001 - 계약 C2-4: 열기·풀기·인코딩 실패 시 원본을 유지한다
+            return data, media_type
     # (6) 결과가 원본 이상의 바이트면 원본을 둔다.
     if len(encoded) >= len(data):
         return data, media_type
@@ -245,29 +251,38 @@ async def parse_convert_form(form: Any) -> ConvertForm:
     ocr_images = parse_bool_field(form, "ocr_images", default=True)
     ocr_furniture_pictures = parse_bool_field(form, "ocr_furniture_pictures", default=True)
     picture_layout = parse_bool_field(form, "picture_layout", default=False)
-    package_encoding = cast(
-        PackageEncoding,
-        parse_enum_field(form, "package_encoding", default="identity", allowed=PACKAGE_ENCODINGS),
-    )
-    include_index = parse_bool_field(form, "include_index", default=False)
-    image_options = ImageOptions(
-        format=cast(
-            ImageFormat,
-            parse_enum_field(form, "image_format", default="original", allowed=VALID_IMAGE_FORMATS),
-        ),
-        max_side=parse_int_field(
-            form,
-            "image_max_side",
-            default=DEFAULT_IMAGE_MAX_SIDE,
-            minimum=IMAGE_MAX_SIDE_MIN,
-            maximum=IMAGE_MAX_SIDE_MAX,
-        ),
-        quality=parse_int_field(
-            form, "image_quality", default=DEFAULT_IMAGE_QUALITY, minimum=IMAGE_QUALITY_MIN, maximum=IMAGE_QUALITY_MAX
-        ),
-    )
-    if image_options.format == "webp":
-        _require_pillow_webp()
+    if "package" in outputs:
+        package_encoding = cast(
+            PackageEncoding,
+            parse_enum_field(form, "package_encoding", default="identity", allowed=PACKAGE_ENCODINGS),
+        )
+        include_index = parse_bool_field(form, "include_index", default=False)
+        image_options = ImageOptions(
+            format=cast(
+                ImageFormat,
+                parse_enum_field(form, "image_format", default="original", allowed=VALID_IMAGE_FORMATS),
+            ),
+            max_side=parse_int_field(
+                form,
+                "image_max_side",
+                default=DEFAULT_IMAGE_MAX_SIDE,
+                minimum=IMAGE_MAX_SIDE_MIN,
+                maximum=IMAGE_MAX_SIDE_MAX,
+            ),
+            quality=parse_int_field(
+                form,
+                "image_quality",
+                default=DEFAULT_IMAGE_QUALITY,
+                minimum=IMAGE_QUALITY_MIN,
+                maximum=IMAGE_QUALITY_MAX,
+            ),
+        )
+        if image_options.format == "webp":
+            _require_pillow_webp()
+    else:
+        package_encoding = "identity"
+        include_index = False
+        image_options = DEFAULT_IMAGE_OPTIONS
     if "chunks" in outputs:
         chunk_options = ChunkOptions(
             ceiling=parse_int_field(
