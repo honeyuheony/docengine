@@ -415,3 +415,22 @@ def test_req_srv_039_invalid_package_encoding_or_include_index_returns_400(
     body = resp.json()
     assert body["error"] == "BAD_REQUEST"
     assert field in body["message"]
+
+
+@pytest.mark.parametrize("endpoint", ["/v1/convert", "/v1/jobs"])
+@pytest.mark.parametrize("outputs_val", ["chunks", "markdown", "canonical"])
+def test_req_srv_039_package_encoding_and_include_index_ignored_without_package(
+    endpoint: str, outputs_val: str
+) -> None:
+    app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
+    with TestClient(app) as client:
+        resp = client.post(
+            endpoint,
+            files={"file": ("note.txt", b"hello\n")},
+            data={
+                "outputs": outputs_val,
+                "package_encoding": "deflate",
+                "include_index": "maybe",
+            },
+        )
+        assert resp.status_code == (200 if endpoint == "/v1/convert" else 202), resp.text

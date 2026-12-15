@@ -324,3 +324,40 @@ def test_req_srv_038_retained_result_serves_different_chunk_options_without_spli
         c_small = json.loads(dict(api.open_package(r_small.content))["chunks.json"])["chunks"]
         c_large = json.loads(dict(api.open_package(r_large.content))["chunks.json"])["chunks"]
         assert len(c_small) > len(c_large)
+
+
+@pytest.mark.parametrize("endpoint", ["/v1/convert", "/v1/jobs"])
+@pytest.mark.parametrize("bad_value", ["\u0661\u0662\u0660\u0660", "\uff11\uff12\uff10\uff10", "+300", "-100"])
+def test_req_srv_038_chunk_ceiling_rejects_non_ascii_digits_and_signed_integers(endpoint: str, bad_value: str) -> None:
+    app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
+    client = TestClient(app)
+    resp = client.post(
+        endpoint,
+        files={"file": ("note.txt", b"hello\n")},
+        data={"outputs": "chunks", "chunk_ceiling": bad_value},
+    )
+    assert resp.status_code == 400, (endpoint, bad_value, resp.status_code, resp.text)
+    body = resp.json()
+    assert body["error"] == "BAD_REQUEST"
+    assert "chunk_ceiling" in body["message"]
+
+
+@pytest.mark.parametrize("endpoint", ["/v1/convert", "/v1/jobs"])
+def test_req_srv_038_chunk_ceiling_accepts_ascii_leading_zero_like_existing_int_form_values(endpoint: str) -> None:
+    text = ("첫째 문장입니다. " * 25 + "\n\n" + "둘째 문장입니다. " * 25 + "\n").encode("utf-8")
+    app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
+    with TestClient(app) as client:
+        padded = client.post(
+            endpoint,
+            files={"file": ("doc.txt", text)},
+            data={"outputs": "chunks", "chunk_ceiling": "0300"},
+        )
+        assert padded.status_code == (200 if endpoint == "/v1/convert" else 202), padded.text
+        if endpoint == "/v1/convert":
+            plain = client.post(
+                endpoint,
+                files={"file": ("doc.txt", text)},
+                data={"outputs": "chunks", "chunk_ceiling": "300"},
+            )
+            assert plain.status_code == 200
+            assert padded.json() == plain.json()

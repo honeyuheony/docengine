@@ -504,9 +504,15 @@ def test_req_srv_040_webp_conversion_does_not_run_on_event_loop_thread(monkeypat
         ("image_max_side", "8193"),
         ("image_max_side", "abc"),
         ("image_max_side", "2000.5"),
+        ("image_max_side", "+300"),
+        ("image_max_side", "\u0662\u0660\u0660\u0660"),
+        ("image_max_side", "\uff12\uff10\uff10\uff10"),
         ("image_quality", "0"),
         ("image_quality", "101"),
         ("image_quality", "-5"),
+        ("image_quality", "+85"),
+        ("image_quality", "\u0668\u0665"),
+        ("image_quality", "\uff18\uff15"),
         ("image_quality", "high"),
     ],
 )
@@ -619,3 +625,58 @@ def test_req_srv_040_webp_concurrency_is_bounded_and_excess_requests_wait(
     assert peak <= 2, f"동시 WebP 변환 수가 상한(2)을 넘었다: peak={peak}"
     assert peak == 2, f"동시 WebP 변환 경합이 실제로 상한(2)에 닿지 않았다: peak={peak}"
     assert getattr(server_outputs, "WEBP_MAX_CONCURRENT", None) == 2
+
+
+@pytest.mark.parametrize("endpoint", ["/v1/convert", "/v1/jobs"])
+@pytest.mark.parametrize("outputs_val", ["chunks", "markdown", "canonical"])
+def test_req_srv_040_image_options_and_pillow_check_ignored_without_package(
+    monkeypatch: pytest.MonkeyPatch, endpoint: str, outputs_val: str
+) -> None:
+    real_import = builtins.__import__
+
+    def fake_import(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "PIL" or name.startswith("PIL."):
+            raise ImportError("No module named 'PIL'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+    app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
+    with TestClient(app) as client:
+        # Pillow가 없어도 outputs에 package가 없으면 image_format=webp에서 501을 내지 않는다.
+        webp_resp = client.post(
+            endpoint,
+            files={"file": ("note.txt", b"hello\n")},
+            data={
+                "outputs": outputs_val,
+                "image_format": "webp",
+                "image_max_side": "1",
+                "image_quality": "999",
+            },
+        )
+        assert webp_resp.status_code == (200 if endpoint == "/v1/convert" else 202), webp_resp.text
+
+        # 범위 밖·형식 오류 image_* 값도 outputs에 package가 없으면 무시한다.
+        bad_resp = client.post(
+            endpoint,
+            files={"file": ("note.txt", b"hello\n")},
+            data={
+                "outputs": outputs_val,
+                "image_format": "avif",
+                "image_max_side": "not-an-int",
+                "image_quality": "-5",
+            },
+        )
+        assert bad_resp.status_code == (200 if endpoint == "/v1/convert" else 202), bad_resp.text
+
+
+@pytest.mark.parametrize("endpoint", ["/v1/convert", "/v1/jobs"])
+def test_req_srv_040_image_int_options_accept_ascii_leading_zero(endpoint: str) -> None:
+    app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
+    with TestClient(app) as client:
+        resp = client.post(
+            endpoint,
+            files={"file": ("note.txt", b"hello\n")},
+            data={"outputs": "package", "image_max_side": "0300", "image_quality": "085"},
+        )
+        assert resp.status_code == (200 if endpoint == "/v1/convert" else 202), resp.text

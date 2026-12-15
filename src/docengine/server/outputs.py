@@ -57,7 +57,8 @@ IMAGE_MAX_PIXELS = 60_000_000
 WEBP_MAX_CONCURRENT = 2
 _WEBP_SEMAPHORE = threading.BoundedSemaphore(WEBP_MAX_CONCURRENT)
 WEBP_TARGET_MEDIA_TYPES: frozenset[str] = frozenset({"image/png", "image/jpeg", "image/bmp", "image/tiff"})
-_INT_PATTERN = re.compile(r"[+-]?\d+")
+#: 부호 없는 ASCII 10진수만 허용한다(앞자리 0은 /v1/render의 page와 같은 규칙으로 허용).
+_INT_PATTERN = re.compile(r"[0-9]+")
 
 
 class BadField(Exception):
@@ -250,29 +251,38 @@ async def parse_convert_form(form: Any) -> ConvertForm:
     ocr_images = parse_bool_field(form, "ocr_images", default=True)
     ocr_furniture_pictures = parse_bool_field(form, "ocr_furniture_pictures", default=True)
     picture_layout = parse_bool_field(form, "picture_layout", default=False)
-    package_encoding = cast(
-        PackageEncoding,
-        parse_enum_field(form, "package_encoding", default="identity", allowed=PACKAGE_ENCODINGS),
-    )
-    include_index = parse_bool_field(form, "include_index", default=False)
-    image_options = ImageOptions(
-        format=cast(
-            ImageFormat,
-            parse_enum_field(form, "image_format", default="original", allowed=VALID_IMAGE_FORMATS),
-        ),
-        max_side=parse_int_field(
-            form,
-            "image_max_side",
-            default=DEFAULT_IMAGE_MAX_SIDE,
-            minimum=IMAGE_MAX_SIDE_MIN,
-            maximum=IMAGE_MAX_SIDE_MAX,
-        ),
-        quality=parse_int_field(
-            form, "image_quality", default=DEFAULT_IMAGE_QUALITY, minimum=IMAGE_QUALITY_MIN, maximum=IMAGE_QUALITY_MAX
-        ),
-    )
-    if image_options.format == "webp":
-        _require_pillow_webp()
+    if "package" in outputs:
+        package_encoding = cast(
+            PackageEncoding,
+            parse_enum_field(form, "package_encoding", default="identity", allowed=PACKAGE_ENCODINGS),
+        )
+        include_index = parse_bool_field(form, "include_index", default=False)
+        image_options = ImageOptions(
+            format=cast(
+                ImageFormat,
+                parse_enum_field(form, "image_format", default="original", allowed=VALID_IMAGE_FORMATS),
+            ),
+            max_side=parse_int_field(
+                form,
+                "image_max_side",
+                default=DEFAULT_IMAGE_MAX_SIDE,
+                minimum=IMAGE_MAX_SIDE_MIN,
+                maximum=IMAGE_MAX_SIDE_MAX,
+            ),
+            quality=parse_int_field(
+                form,
+                "image_quality",
+                default=DEFAULT_IMAGE_QUALITY,
+                minimum=IMAGE_QUALITY_MIN,
+                maximum=IMAGE_QUALITY_MAX,
+            ),
+        )
+        if image_options.format == "webp":
+            _require_pillow_webp()
+    else:
+        package_encoding = "identity"
+        include_index = False
+        image_options = DEFAULT_IMAGE_OPTIONS
     if "chunks" in outputs:
         chunk_options = ChunkOptions(
             ceiling=parse_int_field(
