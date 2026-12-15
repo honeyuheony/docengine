@@ -45,7 +45,7 @@ def run_trace(*args: str | Path) -> subprocess.CompletedProcess[str]:
 
 @pytest.fixture
 def full_yaml(tmp_path: Path) -> Path:
-    entries = [entry(req_id, acceptance=("TH",)) for req_id in fake_ids(252)]
+    entries = [entry(req_id, acceptance=("TH",)) for req_id in fake_ids(253)]
     entries[3] = entry("REQ-MOD-004")
     entries[4] = entry("REQ-MOD-005", milestone="m1", acceptance=("AT", "TH"))
     entries[5] = entry("REQ-MOD-006", milestone="m2")
@@ -144,7 +144,7 @@ def test_exit_1_when_id_set_differs_from_source(full_yaml: Path, acceptance_dir:
 
     assert completed.returncode == 1
     assert "REQ-UI-001" in completed.stdout
-    assert "REQ-MOD-252" in completed.stdout
+    assert "REQ-MOD-253" in completed.stdout
 
 
 def test_exit_2_when_yaml_cannot_be_read(tmp_path: Path, acceptance_dir: Path) -> None:
@@ -165,7 +165,7 @@ def test_exit_2_when_yaml_file_is_missing(tmp_path: Path, acceptance_dir: Path) 
 
 
 def test_exit_2_when_entry_has_no_milestone(tmp_path: Path, acceptance_dir: Path) -> None:
-    entries = [entry(req_id) for req_id in fake_ids(252)]
+    entries = [entry(req_id) for req_id in fake_ids(253)]
     del entries[0]["milestone"]
     yaml_path = write_yaml(tmp_path / "requirements.yaml", entries)
 
@@ -203,7 +203,7 @@ def test_exit_2_on_unknown_scope(full_yaml: Path, acceptance_dir: Path) -> None:
 
 @pytest.fixture
 def yaml_with_deferred(tmp_path: Path) -> Path:
-    entries = [entry(req_id, acceptance=("TH",)) for req_id in fake_ids(252)]
+    entries = [entry(req_id, acceptance=("TH",)) for req_id in fake_ids(253)]
     entries[3] = entry("REQ-MOD-004")
     entries[4] = {**entry("REQ-MOD-005"), "deferred": "구현은 별도 계획"}
     return write_yaml(tmp_path / "requirements.yaml", entries)
@@ -242,7 +242,7 @@ def test_include_deferred_requires_tests_for_deferred(yaml_with_deferred: Path, 
 
 
 def test_exit_2_when_deferred_is_not_a_reason_string(tmp_path: Path, acceptance_dir: Path) -> None:
-    entries = [entry(req_id) for req_id in fake_ids(252)]
+    entries = [entry(req_id) for req_id in fake_ids(253)]
     entries[0]["deferred"] = True
     yaml_path = write_yaml(tmp_path / "requirements.yaml", entries)
 
@@ -258,12 +258,12 @@ def load_real_yaml() -> dict[str, list[dict[str, object]]]:
     return loaded
 
 
-def test_real_yaml_has_252_unique_requirements_and_54_thresholds() -> None:
+def test_real_yaml_has_253_unique_requirements_and_54_thresholds() -> None:
     loaded = load_real_yaml()
     req_ids = [item["id"] for item in loaded["requirements"]]
     th_ids = [item["id"] for item in loaded["thresholds"]]
 
-    assert len(req_ids) == len(set(req_ids)) == 252
+    assert len(req_ids) == len(set(req_ids)) == 253
     assert len(th_ids) == len(set(th_ids)) == 54
 
 
@@ -320,6 +320,7 @@ def test_real_yaml_matches_source_text() -> None:
         "REQ-SRV-040",
         "REQ-SRV-041",
         "REQ-SRV-042",
+        "REQ-SRV-043",
         "REQ-VER-010",
     }
     assert {item["id"] for item in loaded["requirements"]} == set(REQ_ID_LINE.findall(source)) | post_rev135
@@ -333,4 +334,4 @@ def test_real_check_against_source_reports_id_sets_equal() -> None:
     completed = run_trace("--check", "--scope", "m0,m1", "--source", SOURCE_TEXT)
 
     assert completed.returncode in (0, 1), completed.stdout + completed.stderr
-    assert "정의서 ID 집합(239개)을 모두 포함하고 이후 추가 항목 13개가 있습니다" in completed.stdout
+    assert "정의서 ID 집합(239개)을 모두 포함하고 이후 추가 항목 14개가 있습니다" in completed.stdout
