@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from functools import partial
 from importlib.metadata import version
 from itertools import chain
+from pathlib import Path
 from typing import Any, Protocol, TypeVar
 
 from starlette.applications import Starlette
@@ -40,6 +41,7 @@ from starlette.types import Receive, Scope, Send
 
 from docengine.engines import REGISTRY, CappedCall, EngineOptions, Finish, detect
 from docengine.engines import run as _DEFAULT_RUN
+from docengine.engines.image.models import MODEL_DIR_ENV
 from docengine.engines.worker import configure_server_allocator, release_unused_heap
 from docengine.errors import ERROR_CODES, ErrorCode, ParseError
 from docengine.link import find_text, hit_test, locate, locate_cell
@@ -51,6 +53,7 @@ from docengine.model import (
     from_json,
     page_from_json,
 )
+from docengine.model.versions import parse_signature, view_signature
 from docengine.package import (
     file_sealer,
     read_package,
@@ -992,9 +995,27 @@ class _DrainState:
             work.stop(reason)
 
 
+def _detect_server_ocr_tag() -> str | None:
+    """서버 시작 시 한 번 OCR 모델 폴더와 image extras를 검증해 서명 표지를 정한다."""
+    folder = os.environ.get(MODEL_DIR_ENV)
+    if not folder:
+        return None
+    try:
+        from docengine.engines.image.ocr import ocr_model_tag
+    except ImportError:
+        # image extras가 없는 서버는 OCR이 꺼진 상태(ocroff)로 서명을 낸다.
+        return None
+    try:
+        return ocr_model_tag(Path(folder))
+    except (ParseError, OSError):
+        # 모델 파일이 없거나 손상되면 서버 기동을 막지 않고 ocroff 표지로 동작한다.
+        return None
+
+
 def create_app(config: ServerConfig | None = None) -> Starlette:
     config = config or ServerConfig()
     configure_server_allocator()
+    server_ocr_tag = _detect_server_ocr_tag()
     gate = Gate(config.max_active, config.max_waiting)
     shared = InFlight()
     retained = Retained(config.retention_seconds)
@@ -1066,6 +1087,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         on_running_change=drain.set_running_jobs,
         on_heap_release=trim_server_heap,
         on_job_finished=on_job_finished,
+        ocr_tag=server_ocr_tag,
     )
 
     def close_runtime() -> None:
@@ -1370,7 +1392,18 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 images = ready[1]
             detected_fmt = detect(data, filename).format
             detected_format = detected_fmt.value
-            head = stream_head(detected_fmt, hashlib.sha256(data).hexdigest(), first_page)
+            head = stream_head(
+                detected_fmt,
+                hashlib.sha256(data).hexdigest(),
+                first_page,
+                parse_signature=parse_signature(
+                    ocr_tag=server_ocr_tag,
+                    ocr_images=parsed.ocr_images,
+                    ocr_furniture_pictures=parsed.ocr_furniture_pictures,
+                    picture_layout=parsed.picture_layout,
+                ),
+                view_signature=view_signature(),
+            )
             if use_conditional and work.is_pooled_engine:
 
                 def finish_pooled_package() -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
@@ -1625,6 +1658,8 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             {
                 "engine_version": version("docengine"),
                 "schema_version": SCHEMA_VERSION,
+                "parse_signature": parse_signature(ocr_tag=server_ocr_tag),
+                "view_signature": view_signature(),
                 "formats": sorted(f.value for f in REGISTRY.registered_formats()),
                 "engines": engines,
                 "layout_backend": "unavailable",

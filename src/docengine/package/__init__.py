@@ -67,19 +67,28 @@ def _page_sizes(canonical: Canonical) -> list[list[float]]:
     return [[page.width, page.height] for page in canonical.pages or ()]
 
 
-def _head(canonical: Canonical, raster: bool) -> bytes:
-    return _json(
-        {
-            "package_version": PACKAGE_VERSION,
-            "schema_version": canonical.schema_version,
-            "result_version": dataclasses.asdict(canonical.result_version),
-            "view_output": VIEW_OUTPUT_VERSION,
-            "source_sha256": canonical.metadata.sha256,
-            "metadata": _known_metadata(canonical),
-            "mode": "raster" if raster else "vector",
-            "page_sizes": _page_sizes(canonical),
-        }
-    )
+def _head(
+    canonical: Canonical,
+    raster: bool,
+    *,
+    parse_signature: str | None = None,
+    view_signature: str | None = None,
+) -> bytes:
+    payload: dict[str, Any] = {
+        "package_version": PACKAGE_VERSION,
+        "schema_version": canonical.schema_version,
+        "result_version": dataclasses.asdict(canonical.result_version),
+        "view_output": VIEW_OUTPUT_VERSION,
+        "source_sha256": canonical.metadata.sha256,
+        "metadata": _known_metadata(canonical),
+        "mode": "raster" if raster else "vector",
+        "page_sizes": _page_sizes(canonical),
+    }
+    if parse_signature is not None:
+        payload["parse_signature"] = parse_signature
+    if view_signature is not None:
+        payload["view_signature"] = view_signature
+    return _json(payload)
 
 
 def _flow_file(canonical: Canonical) -> bytes:
@@ -134,20 +143,30 @@ def _relative_href(ref: str, media_type: str) -> str:
     return "../" + _image_name(ref, media_type)
 
 
-def stream_head(format_code: FormatCode, source_sha256: str, first_page: Page | None) -> bytes:
+def stream_head(
+    format_code: FormatCode,
+    source_sha256: str,
+    first_page: Page | None,
+    *,
+    parse_signature: str | None = None,
+    view_signature: str | None = None,
+) -> bytes:
     """첫 쪽 시점에 아는 값만 담는다. 전체 쪽 크기와 메타데이터는 complete.json에 있다."""
-    return _json(
-        {
-            "package_version": PACKAGE_VERSION,
-            "schema_version": SCHEMA_VERSION,
-            "result_version": dataclasses.asdict(RESULT_VERSION),
-            "view_output": VIEW_OUTPUT_VERSION,
-            "source_sha256": source_sha256,
-            "metadata": {"format": format_code, "sha256": source_sha256},
-            "mode": "vector",
-            "page_sizes": [[first_page.width, first_page.height]] if first_page is not None else [],
-        }
-    )
+    payload: dict[str, Any] = {
+        "package_version": PACKAGE_VERSION,
+        "schema_version": SCHEMA_VERSION,
+        "result_version": dataclasses.asdict(RESULT_VERSION),
+        "view_output": VIEW_OUTPUT_VERSION,
+        "source_sha256": source_sha256,
+        "metadata": {"format": format_code, "sha256": source_sha256},
+        "mode": "vector",
+        "page_sizes": [[first_page.width, first_page.height]] if first_page is not None else [],
+    }
+    if parse_signature is not None:
+        payload["parse_signature"] = parse_signature
+    if view_signature is not None:
+        payload["view_signature"] = view_signature
+    return _json(payload)
 
 
 def tail_files(canonical: Canonical) -> list[tuple[str, bytes]]:
@@ -202,11 +221,18 @@ def build_package(
     include_canonical: bool = True,
     rasterize: Rasterize | None = None,
     raster: bool = False,
+    parse_signature: str | None = None,
+    view_signature: str | None = None,
 ) -> PackageFiles:
     """raster이면 쪽 SVG·글 층·정본 대신 쪽 PNG만 담는다(REQ-SRV-009). 썸네일과 쪽 PNG는 rasterize가 있을 때만 만든다."""
     if raster and rasterize is None:
         raise ParseError(ErrorCode.MISSING_COMPONENT, "raster 방식 패키지에는 쪽을 PNG로 그릴 래스터 함수가 필요하다")
-    files: PackageFiles = [("head.json", _head(canonical, raster))]
+    files: PackageFiles = [
+        (
+            "head.json",
+            _head(canonical, raster, parse_signature=parse_signature, view_signature=view_signature),
+        )
+    ]
     stored: set[str] = set()
     search_pages = []
     text_files: PackageFiles = []

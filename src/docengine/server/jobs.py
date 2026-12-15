@@ -23,6 +23,7 @@ from typing import Any
 from docengine.engines import EngineOptions
 from docengine.errors import ERROR_CODES, ErrorCode, ParseError
 from docengine.model import FormatCode, Page
+from docengine.model.versions import parse_signature, view_signature
 from docengine.package import file_sealer, stream_head
 from docengine.server.outputs import (
     TAR_END,
@@ -142,6 +143,7 @@ class JobStore:
         on_running_change: Callable[[int], None] | None = None,
         on_heap_release: Callable[[], None] | None = None,
         on_job_finished: Callable[[JobCompletionEvent], None] | None = None,
+        ocr_tag: str | None = None,
     ) -> None:
         if max_active_jobs < 1:
             raise ValueError(f"max_active_jobs는 1 이상 정수여야 한다: {max_active_jobs!r}")
@@ -155,6 +157,7 @@ class JobStore:
         self._on_running_change = on_running_change
         self._on_heap_release = on_heap_release
         self._on_job_finished = on_job_finished
+        self._ocr_tag = ocr_tag
 
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
@@ -646,6 +649,13 @@ class JobStore:
                     FormatCode(handle.format_label),
                     hashlib.sha256(data).hexdigest(),
                     first_page,
+                    parse_signature=parse_signature(
+                        ocr_tag=self._ocr_tag,
+                        ocr_images=job.ocr_images,
+                        ocr_furniture_pictures=job.ocr_furniture_pictures,
+                        picture_layout=job.picture_layout,
+                    ),
+                    view_signature=view_signature(),
                 )
 
                 def finish_tail() -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
