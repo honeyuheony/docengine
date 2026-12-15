@@ -21,7 +21,7 @@
 
 ### 3.1 0.0.4 판 올리기와 `CHANGELOG.md`
 
-- `pyproject.toml`의 `project.version`을 `"0.0.3"`에서 `"0.0.4"`로 올리고 `uv lock`을 실행했습니다. `git diff uv.lock`에서 `docengine` 패키지의 `version` 한 줄(`0.0.3` → `0.0.4`)만 변경됨을 확인했습니다(커밋 `be65235`).
+- `pyproject.toml`의 `project.version`을 `"0.0.3"`에서 `"0.0.4"`로 올리고 `uv lock`을 실행했습니다. `git diff uv.lock`에서 `docengine` 패키지의 `version` 한 줄(`0.0.3` → `0.0.4`)만 바뀐 것을 확인했습니다(커밋 `be65235`).
 - `CHANGELOG.md`에 `0.0.3` 항목과 같은 형식으로 `0.0.4 / 스키마 1.1 그대로` 항목을 추가했습니다. 변환 서버 OCR 옵션·두 서명·판 올리기 점검 규칙, 패키지 동봉(`chunks.json`·`markdown.md`)과 청크 옵션, 항목별 gzip·WebP 축소·바이트 위치 색인, 4,300자리 초과 정수 폼 값 `400` 처리와 WebP 대기 중단, 하위 호환 예외 두 가지, 검증 문서 경로를 정리했습니다.
 
 ### 3.2 `develop` 병합과 `docs/release/0.0.4.md`·`README.md`
@@ -55,10 +55,10 @@
 |---|---|---|---|
 | `public_check.py`: 절대 경로(`home`) | 0건 | 0건 | `data/mission17/together17/public_check_report.json`(`home`) |
 | `public_check.py`: 내부 백엔드 경로(`backend`)·깊은 상대 경로·호환 소스 줄 참조 | 각 0건 | 0건 | `public_check_report.json`(`backend`, `deep_relative`, `docparse_source`) |
-| `public_check.py`: 32자 연속 문자열 겹침(`overlaps`) | 91건 | 0건(전부 공개 API·저장소 경로·공개 말뭉치 파일명·SVG 머리글) | `public_check_report.json`(`overlaps` 전수 확인) |
-| `public_check.py`: 16진 해시 겹침(`company_hex`) | 10건 | 0건(전부 0.0.3 공개 OCR 모델 SHA-256 앞 8자리 `a4319856`·`92f0b778`) | `public_check_report.json`(`company_hex` 전수 확인) |
+| `public_check.py`: 32자 연속 문자열 겹침(`overlaps`) | 92건 | 0건(공개 API·저장소 경로·공개 말뭉치 파일명·SVG 머리글·실행 명령 등 기술 문자열이며, `image_max_side` 표 문구 겹침은 검토 뒤 고쳐 없앰) | `public_check_report.json`(`overlaps` 전수 확인) |
+| `public_check.py`: 16진 해시 겹침(`company_hex`) | 12건 | 0건(전부 0.0.3 공개 OCR 모델 SHA-256 앞 8자리 `a4319856`·`92f0b778`) | `public_check_report.json`(`company_hex` 전수 확인) |
 | `internal_names.py`: 새로 들어온 회사 자료 식별자 | 13건 | 0건(전부 0.0.4 공개 API·파일명 13개) | `data/mission17/together17/internal_names_report.txt` |
-| `internal_names.py`: 새로 들어온 비공개(`_` 시작) 이름 | 0건 | 0건 | `internal_names_report.txt`(회사 자료 59개 대비) |
+| `internal_names.py`: 새로 들어온 비공개(`_` 시작) 이름 | 0건 | 0건 | `internal_names_report.txt`(회사 자료의 밑줄 시작 이름 59개 대비) |
 | `git diff 512f031..HEAD` 및 커밋 메시지 내 절대 경로·사내 서비스 이름·요청서 파일명 | 0건 | 0건 | `git diff`·`git log` 검색 |
 | 릴리스 문서(`CHANGELOG.md`, `README.md`, `docs/release/0.0.4.md`) 내 계약 번호·노드 이름 | 0건 | 0건 | 정규식 검색 |
 
