@@ -53,6 +53,29 @@ _BASE_CSS = (
     "th.frozen,td.frozen{position:sticky;z-index:2}"
     "th.frozen.de-corner,td.frozen.de-corner{z-index:3}"
 )
+_GRID_CSS = (
+    "html,body.de-grid{height:100%}"
+    "body.de-grid{display:flex;flex-direction:column;max-width:none;margin:0;padding:10px 12px;overflow:hidden}"
+    ".de-tabs{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}"
+    ".de-tab-input{position:absolute;opacity:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}"
+    ".de-tab-bar{display:flex;flex-wrap:nowrap;overflow-x:auto;gap:4px;"
+    "border-bottom:1px solid #d0d7de;margin-bottom:8px;flex:0 0 auto}"
+    ".de-tab-label{padding:6px 12px;border:1px solid transparent;border-bottom:0;border-radius:6px 6px 0 0;"
+    "background:#f6f8fa;color:#24292f;cursor:pointer;white-space:nowrap;user-select:none;font-size:13px}"
+    ".de-tab-label:hover{background:#eaeef2}"
+    ".de-tab-panels{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}"
+    ".de-sheet-panel{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}"
+    ".de-tabs .de-sheet-panel{display:none}"
+    ".de-sheet-scroll{flex:1 1 auto;min-height:0;overflow:auto;width:100%;border:1px solid #d0d7de;background:#fff}"
+    ".de-grid-table{border-collapse:separate;border-spacing:0;margin:0;max-width:none;width:max-content;"
+    "font-size:13px;line-height:1.35}"
+    ".de-grid-table td,.de-grid-table th{border:0;border-right:1px solid #d0d7de;border-bottom:1px solid #d0d7de;"
+    "padding:3px 8px;vertical-align:top;min-width:4ch}"
+    ":where(.de-grid-table td,.de-grid-table th){background:#fff}"
+    ":where(.de-grid-table tr.de-hdr>td,.de-grid-table tr.de-hdr>th){background:#f3f5f8;font-weight:600}"
+    ".de-grid-table td.de-num{text-align:right;font-variant-numeric:tabular-nums}"
+    ".de-grid-table td[rowspan],.de-grid-table td[colspan]{vertical-align:middle}"
+)
 _SAFE_CSS_COLOR = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 _MAX_HTML_HEADING = 6
 #: grid_model이 받는 병합 범위처럼 $ 붙은 절대 주소와 소문자 열 글자도 읽는다.
@@ -410,7 +433,17 @@ def _visible_sheets(canonical: Canonical) -> list[Sheet]:
     return [sheet for sheet in canonical.grids or () if sheet.name not in hidden]
 
 
-def _sheet_table(canonical: Canonical, sheet: Sheet, budget: GridBudget, styles: _StyleSheet) -> str:
+def _is_numeric_cell(cell: GridCell | None) -> bool:
+    return cell is not None and isinstance(cell.value, (int, float)) and not isinstance(cell.value, bool)
+
+
+def _sheet_table(
+    canonical: Canonical,
+    sheet: Sheet,
+    budget: GridBudget,
+    styles: _StyleSheet,
+    panel_class: str = "",
+) -> str:
     element_of = _sheet_element_map(canonical, sheet)
     cells = {_position(cell.ref): cell for cell in sheet.cells}
     heights = {height.row: height.height for height in sheet.row_heights}
@@ -446,6 +479,7 @@ def _sheet_table(canonical: Canonical, sheet: Sheet, budget: GridBudget, styles:
         styles.class_for("de-fl", f"left:{left}ch") if (left := _css_number(lefts[c])) is not None else ""
         for c in range(frozen_cols)
     ]
+    header_rows = frozen_rows if frozen_rows > 0 else (1 if rows > 0 else 0)
     html: list[str] = []
     for row in range(rows):
         tds: list[str] = []
@@ -470,6 +504,8 @@ def _sheet_table(canonical: Canonical, sheet: Sheet, budget: GridBudget, styles:
                     classes.append(top_classes[row])
                 if is_frozen_col and left_classes[col]:
                     classes.append(left_classes[col])
+            if _is_numeric_cell(cell):
+                classes.append("de-num")
             if cell is not None and (decl := _cell_style_decl(cell)):
                 classes.append(styles.class_for("de-c", decl))
             if classes:
@@ -482,11 +518,17 @@ def _sheet_table(canonical: Canonical, sheet: Sheet, budget: GridBudget, styles:
             body = f'<span data-eid={quoteattr(eid)} data-off="0">{text}</span>' if eid else text
             tds.append(f"<td{attrs}>{body}</td>")
         row_classes: list[str] = []
+        if row < header_rows:
+            row_classes.append("de-hdr")
         if row + 1 in heights and heights[row + 1] > 0 and (height := _css_number(heights[row + 1])) is not None:
             row_classes.append(styles.class_for("de-h", f"height:{height}pt"))
         row_attr = f' class="{" ".join(row_classes)}"' if row_classes else ""
         html.append(f"<tr{row_attr}>{''.join(tds)}</tr>")
-    return f"<section data-sheet={quoteattr(sheet.name)}><table>{widths}{''.join(html)}</table></section>"
+    section_cls = f"de-sheet-panel {panel_class}" if panel_class else "de-sheet-panel"
+    return (
+        f'<section class="{section_cls}" data-sheet={quoteattr(sheet.name)}>'
+        f'<div class="de-sheet-scroll"><table class="de-grid-table">{widths}{"".join(html)}</table></div></section>'
+    )
 
 
 def _sheet_view(canonical: Canonical, name: str) -> tuple[str, str]:
@@ -495,14 +537,41 @@ def _sheet_view(canonical: Canonical, name: str) -> tuple[str, str]:
         raise ParseError(ErrorCode.CORRUPT, f"시트 {name}가 없다")
     styles = _StyleSheet()
     body = _sheet_table(canonical, sheet, GridBudget(), styles)
-    return _document(body, body_class="de-grid"), styles.render(_BASE_CSS)
+    return _document(body, body_class="de-grid"), styles.render(_BASE_CSS + _GRID_CSS)
 
 
 def _grid_view(canonical: Canonical) -> tuple[str, str]:
     budget = GridBudget()
     styles = _StyleSheet()
-    body = "".join(_sheet_table(canonical, sheet, budget, styles) for sheet in _visible_sheets(canonical))
-    return _document(body, body_class="de-grid"), styles.render(_BASE_CSS)
+    visible = _visible_sheets(canonical)
+    if len(visible) <= 1:
+        body = "".join(_sheet_table(canonical, sheet, budget, styles) for sheet in visible)
+        return _document(body, body_class="de-grid"), styles.render(_BASE_CSS + _GRID_CSS)
+    inputs: list[str] = []
+    labels: list[str] = []
+    panels: list[str] = []
+    active_labels: list[str] = []
+    active_panels: list[str] = []
+    for idx, sheet in enumerate(visible):
+        checked = " checked" if idx == 0 else ""
+        inputs.append(f'<input class="de-tab-input" type="radio" name="de-sheet-tab" id="de-tab-{idx}"{checked}>')
+        labels.append(f'<label class="de-tab-label de-tl-{idx}" for="de-tab-{idx}">{escape(sheet.name)}</label>')
+        panels.append(_sheet_table(canonical, sheet, budget, styles, panel_class=f"de-tp-{idx}"))
+        active_labels.append(f"#de-tab-{idx}:checked~.de-tab-bar>.de-tl-{idx}")
+        active_panels.append(f"#de-tab-{idx}:checked~.de-tab-panels>.de-tp-{idx}")
+    styles.add_rule(
+        f"{','.join(active_labels)}{{background:#fff;color:#0969da;border-color:#d0d7de;"
+        "font-weight:600;margin-bottom:-1px;border-bottom:1px solid #fff}"
+    )
+    styles.add_rule(f"{','.join(active_panels)}{{display:flex}}")
+    body = (
+        '<div class="de-tabs">'
+        f"{''.join(inputs)}"
+        f'<div class="de-tab-bar" role="tablist">{"".join(labels)}</div>'
+        f'<div class="de-tab-panels">{"".join(panels)}</div>'
+        "</div>"
+    )
+    return _document(body, body_class="de-grid"), styles.render(_BASE_CSS + _GRID_CSS)
 
 
 def sheet_html(canonical: Canonical, name: str) -> str:
