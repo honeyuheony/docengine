@@ -50,6 +50,7 @@ let searchPages: { page: number; spans: Span[] }[] = [];
 let zoom = 1;
 let watermark = params.get("watermark") ?? "";
 const loaded = new Map<number, Promise<void>>();
+let viewMode: "pages" | "flow" = "pages";
 let flowLoaded: Promise<void> | null = null;
 const flowObjectUrls: string[] = [];
 // SVG 그림 해석은 주 스레드를 오래 잡으므로, 이웃 쪽은 이동한 쪽(focus)이 다 그려진 뒤에 받는다(TH-51·53).
@@ -152,12 +153,13 @@ function layout(): void {
 }
 
 function setZoom(value: number): void {
+  if (viewMode !== "pages" || !complete?.page_count) return;
   zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value));
   layout();
 }
 
 function fit(kind: "width" | "page"): void {
-  if (!complete.page_count) return;
+  if (viewMode !== "pages" || !complete?.page_count) return;
   const area = $("pages");
   const [width, height] = complete.page_sizes[currentPage() - 1];
   const byWidth = (area.clientWidth - 24) / (width * PX_PER_PT);
@@ -249,7 +251,7 @@ async function loadNear(page: number): Promise<void> {
 }
 
 async function goTo(page: number): Promise<void> {
-  if (!complete.page_count) return;
+  if (viewMode !== "pages" || !complete?.page_count) return;
   const target = Math.min(Math.max(page, 1), complete.page_count);
   const shown = loadPage(target);
   focus = shown;
@@ -260,6 +262,7 @@ async function goTo(page: number): Promise<void> {
 
 /** (요소 id, 글자 범위) 목록을 받아 첫 항목의 쪽으로 가서 강조한다(REQ-UI-004). */
 async function showRanges(items: Range[]): Promise<number> {
+  if (viewMode !== "pages" && complete?.page_count) setView("pages");
   clearMarks(document);
   let count = 0;
   let first = true;
@@ -473,8 +476,22 @@ function ensureFlow(area: HTMLElement): Promise<void> {
   return flowLoaded;
 }
 
+function setView(mode: "pages" | "flow"): void {
+  viewMode = mode;
+  document.body.dataset.view = mode;
+  $("view-pages").setAttribute("aria-pressed", String(mode === "pages"));
+  $("view-flow").setAttribute("aria-pressed", String(mode === "flow"));
+  if (mode === "flow") {
+    void ensureFlow($("pages"));
+  } else if (complete?.page_count) {
+    layout();
+  }
+}
+
 /** 쪽 모델이 없는 문서(REQ-ENG-047·VIEW-006)는 흐름 보기를 스크립트 없는 격리 틀에 띄운다. */
 async function showFlow(area: HTMLElement): Promise<void> {
+  viewMode = "flow";
+  document.body.dataset.view = "flow";
   $("total").textContent = "/ 0";
   await ensureFlow(area);
   if ($("status").hidden) document.body.dataset.ready = "true";
@@ -498,10 +515,17 @@ async function start(): Promise<void> {
     return;
   }
   const area = $("pages");
-  if (complete.page_count === 0 && "flow.html" in complete.files) {
+  const hasFlow = "flow.html" in complete.files;
+  if (complete.page_count === 0 && hasFlow) {
+    $("view-switch").hidden = true;
     await showFlow(area);
     return;
   }
+  $("view-switch").hidden = !hasFlow;
+  viewMode = "pages";
+  document.body.dataset.view = "pages";
+  $("view-pages").setAttribute("aria-pressed", "true");
+  $("view-flow").setAttribute("aria-pressed", "false");
   const observer = new IntersectionObserver(
     (entries) => {
       for (const entry of entries) {
@@ -555,11 +579,18 @@ function bind(): void {
   $("fit-width").addEventListener("click", () => fit("width"));
   $("fit-page").addEventListener("click", () => fit("page"));
   $("print").addEventListener("click", () => window.print());
+  $("view-pages").addEventListener("click", () => {
+    if (complete?.page_count) setView("pages");
+  });
+  $("view-flow").addEventListener("click", () => {
+    if (complete && "flow.html" in complete.files) setView("flow");
+  });
   $("search").addEventListener("submit", (event) => {
     event.preventDefault();
     void runSearch();
   });
   document.addEventListener("keydown", (event) => {
+    if (viewMode !== "pages") return;
     if ((event.target as HTMLElement).tagName === "INPUT") return;
     if (event.key === "ArrowRight" || event.key === "PageDown") void goTo(currentPage() + 1);
     else if (event.key === "ArrowLeft" || event.key === "PageUp") void goTo(currentPage() - 1);
