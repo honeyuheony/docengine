@@ -1,10 +1,12 @@
 """docengine review 화면을 chromium으로 띄워 쪽 보기·탭 넷·쪽 맞춤·흐름 보기·오류 표시·외부 요청 없음을 확인한다."""
 
+import io
 import json
 import shutil
 import socket
 import threading
 import time
+import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Self
@@ -12,6 +14,7 @@ from typing import Any, Self
 import pytest
 import uvicorn
 from external_inputs import corpus_root
+from PIL import Image as PilImage
 
 from docengine.review import VIEWER_APP, create_review_app
 
@@ -55,6 +58,32 @@ def write_short_pdf(path: Path) -> None:
     document.save(path)
 
 
+def write_picture_hwpx(path: Path) -> None:
+    """그림 한 장이 든 최소 hwpx(검토 화면 흐름 보기 그림·CSS 확인용)."""
+    png = io.BytesIO()
+    PilImage.new("RGB", (64, 48), (40, 120, 200)).save(png, format="PNG")
+    section = (
+        '<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" '
+        'xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" '
+        'xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core">'
+        "<hp:p><hp:run><hp:t>검토 흐름 그림 본문</hp:t></hp:run></hp:p>"
+        '<hp:p><hp:run><hp:pic id="1"><hc:img binaryItemIDRef="img1"/></hp:pic></hp:run></hp:p>'
+        "</hs:sec>"
+    )
+    hpf = (
+        '<opf:package xmlns:opf="http://www.idpf.org/2007/opf/"><opf:manifest>'
+        '<opf:item id="img1" href="BinData/image1.png" media-type="image/png" isEmbeded="1"/>'
+        "</opf:manifest></opf:package>"
+    )
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("mimetype", "application/hwp+zip")
+        archive.writestr("version.xml", "<hv:HCFVersion xmlns:hv='http://www.hancom.co.kr/hwpml/2011/version'/>")
+        archive.writestr("Contents/content.hpf", hpf)
+        archive.writestr("Contents/header.xml", "<hh:head xmlns:hh='http://www.hancom.co.kr/hwpml/2011/head'/>")
+        archive.writestr("Contents/section0.xml", section)
+        archive.writestr("BinData/image1.png", png.getvalue())
+
+
 @pytest.fixture(scope="module")
 def live(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveReview]:
     assert (VIEWER_APP / "index.html").is_file(), "viewer에서 npm ci && npm run build를 먼저 한다"
@@ -64,6 +93,7 @@ def live(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveReview]:
     (folder / "note.md").write_text("# 흐름 제목\n\n흐름 본문이다.\n", encoding="utf-8")
     (folder / "bad.pdf").write_bytes(b"not a pdf")
     write_short_pdf(folder / "short.pdf")
+    write_picture_hwpx(folder / "pic.hwpx")
     with LiveReview(folder) as server:
         yield server
 
@@ -271,6 +301,34 @@ def test_document_without_pages_shows_the_flow_view(screen: Screen) -> None:
     flow = screen.viewer().frame_locator("iframe.flow")
 
     assert "흐름 본문이다." in flow.locator("body").inner_text()
+
+
+def test_hwpx_flow_view_shows_image_and_flow_css_without_csp_error(screen: Screen) -> None:
+    screen.open("pic.hwpx")
+    viewer = screen.viewer()
+    viewer.locator("body[data-flow-ready=true]").wait_for(timeout=WAIT_MS)
+    info = screen.page.evaluate(
+        """() => {
+            const viewerDoc = document.getElementById('viewer').contentDocument;
+            const frame = viewerDoc.querySelector('iframe.flow');
+            const doc = frame.contentDocument;
+            const img = doc.querySelector('img');
+            return {
+                sandbox: frame.getAttribute('sandbox'),
+                maxWidth: getComputedStyle(doc.body).maxWidth,
+                text: doc.body.innerText,
+                img: img ? { src: img.getAttribute('src'), complete: img.complete, w: img.naturalWidth, h: img.naturalHeight } : null,
+            };
+        }"""
+    )
+    assert info["sandbox"] == "allow-same-origin"
+    assert info["maxWidth"] == "820px"
+    assert "검토 흐름 그림 본문" in info["text"]
+    assert info["img"] is not None
+    assert info["img"]["src"].startswith("blob:")
+    assert info["img"]["complete"] is True
+    assert (info["img"]["w"], info["img"]["h"]) == (64, 48)
+    assert screen.errors == []
 
 
 def test_failed_file_shows_its_error_code_in_the_list(screen: Screen) -> None:

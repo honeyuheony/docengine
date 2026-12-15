@@ -16,7 +16,7 @@ const ROOT = new URL("..", import.meta.url).pathname;
 const FIREFOX = process.env.DOCENGINE_FIREFOX ?? join(homedir(), ".cache/ms-playwright/firefox-1555/firefox/firefox");
 // 기본 뷰어 화면이 지켜야 하는 엄격한 콘텐츠 보안 정책(REQ-UI-008): 인라인 스크립트·바깥 요청 금지.
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'";
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png" };
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp" };
 let server;
 let origin;
 let browser;
@@ -41,7 +41,7 @@ function serve(folders) {
 before(async () => {
   const out = mkdtempSync(join(tmpdir(), "docengine-viewer-"));
   fixture = JSON.parse(execFileSync("uv", ["run", "--project", join(ROOT, ".."), "python", join(ROOT, "tests/make_fixture.py"), out], { encoding: "utf-8" }));
-  server = serve({ "/app/": join(ROOT, "dist/app"), "/pkg/": join(out, "plain"), "/enc/": join(out, "enc"), "/bad/": join(out, "bad"), "/flow/": join(out, "flow"), "/grid/": join(out, "grid"), "/t/": join(ROOT, "tests/pages") });
+  server = serve({ "/app/": join(ROOT, "dist/app"), "/pkg/": join(out, "plain"), "/enc/": join(out, "enc"), "/bad/": join(out, "bad"), "/flow/": join(out, "flow"), "/grid/": join(out, "grid"), "/flowpic/": join(out, "flowpic"), "/dual/": join(out, "dual"), "/hostile/": join(out, "hostile"), "/t/": join(ROOT, "tests/pages") });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   origin = `http://127.0.0.1:${server.address().port}`;
   // 점수판과 같은 규칙으로 고른 경로. DOCENGINE_CHROMIUM이 없을 때만 여기서 uv를 부른다.
@@ -146,13 +146,22 @@ test("REQ-SRV-005 tampered page file is rejected", async () => {
 
 test("REQ-ENG-047 document without pages shows its flow view in a sandboxed frame", async () => {
   const { page, errors } = await open("package=/flow/");
-  await page.waitForSelector("body[data-ready=true]", { timeout: 20000 });
+  await page.waitForSelector("body[data-ready=true][data-flow-ready=true]", { timeout: 20000 });
   const frame = page.locator("iframe.flow");
-  assert.equal(await frame.getAttribute("sandbox"), "");
+  // allow-scripts 없이 allow-same-origin 단일 토큰만 허용한다(blob 그림·CSSOM 적용).
+  assert.deepEqual((await frame.getAttribute("sandbox"))?.trim().split(/\s+/), ["allow-same-origin"]);
   assert.match(await frame.getAttribute("srcdoc"), /흐름 본문 글/);
-  const inner = page.frames().find((candidate) => candidate !== page.mainFrame());
-  assert.match(await inner.locator("body").innerText(), /흐름 본문 글/);
-  assert.equal(await inner.locator("script").count(), 0);
+  const inner = await page.evaluate(() => {
+    const doc = document.querySelector("iframe.flow").contentDocument;
+    return {
+      text: doc.body.innerText,
+      scripts: doc.querySelectorAll("script").length,
+      maxWidth: getComputedStyle(doc.body).maxWidth,
+    };
+  });
+  assert.match(inner.text, /흐름 본문 글/);
+  assert.equal(inner.scripts, 0);
+  assert.equal(inner.maxWidth, "820px");
   assert.deepEqual(errors, []);
   await page.context().close();
 });
@@ -325,9 +334,103 @@ test("REQ-ENG-047 page and fit buttons on a flow view raise no script error", as
 
 test("REQ-UI-008 flow view with cell styles logs no CSP violation", async () => {
   const { page, errors } = await open("package=/grid/");
-  await page.waitForSelector("body[data-ready=true]", { timeout: 20000 });
-  const inner = page.frames().find((candidate) => candidate !== page.mainFrame());
-  assert.match(await inner.locator("body").innerText(), /격자 칸 글/);
+  await page.waitForSelector("body[data-ready=true][data-flow-ready=true]", { timeout: 20000 });
+  const info = await page.evaluate(() => {
+    const doc = document.querySelector("iframe.flow").contentDocument;
+    return {
+      text: doc.body.innerText,
+      hdrBg: getComputedStyle(doc.querySelector("tr.de-hdr td")).backgroundColor,
+    };
+  });
+  assert.match(info.text, /격자 칸 글/);
+  assert.equal(info.hdrBg, "rgb(243, 245, 248)");
   assert.deepEqual(errors, []);
   await page.context().close();
+});
+
+test("REQ-UI-008 REQ-VIEW-042 flow view applies flow.css and blob images from gzip+encrypted package in Chromium and Firefox", async () => {
+  const gecko = await firefox.launch({ executablePath: FIREFOX });
+  try {
+    for (const target of [browser, gecko]) {
+      const { page, requests, errors } = await open("package=/flowpic/&wait=1", {}, target);
+      await page.evaluate((k) => window.postMessage({ type: "config", key: k }, "*"), fixture.key);
+      await page.waitForSelector("body[data-ready=true][data-flow-ready=true]", { timeout: 20000 });
+      const info = await page.evaluate(() => {
+        const frame = document.querySelector("iframe.flow");
+        const doc = frame.contentDocument;
+        const img = doc.querySelector("img");
+        return {
+          sandbox: frame.getAttribute("sandbox"),
+          maxWidth: getComputedStyle(doc.body).maxWidth,
+          adopted: doc.adoptedStyleSheets.length,
+          img: img ? { src: img.getAttribute("src"), complete: img.complete, w: img.naturalWidth, h: img.naturalHeight } : null,
+        };
+      });
+      assert.equal(info.sandbox, "allow-same-origin");
+      assert.equal(info.maxWidth, "820px");
+      assert.equal(info.adopted, 1);
+      assert.ok(info.img && info.img.src.startsWith("blob:") && info.img.complete && info.img.w === 120 && info.img.h === 80);
+      assert.deepEqual(requests.filter((url) => !url.startsWith(origin) && !url.startsWith("blob:") && !url.startsWith("data:")), []);
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+  } finally {
+    await gecko.close();
+  }
+});
+
+test("REQ-ENG-047 dual-mode xlsx defaults to page view and switches to CSS sheet tabs", async () => {
+  const { page, errors } = await open("package=/dual/");
+  await page.waitForSelector("body[data-ready=true][data-view=pages]", { timeout: 20000 });
+  assert.equal(await page.evaluate(() => document.getElementById("view-switch").hidden), false);
+  assert.equal(await page.locator(".page").count(), 2);
+
+  await page.click("#view-flow");
+  await page.waitForSelector("body[data-view=flow][data-flow-ready=true]", { timeout: 20000 });
+  const initialPanels = await page.evaluate(() => {
+    const doc = document.querySelector("iframe.flow").contentDocument;
+    return [0, 1, 2].map((i) => getComputedStyle(doc.querySelector(`.de-tp-${i}`)).display);
+  });
+  assert.deepEqual(initialPanels, ["flex", "none", "none"]);
+
+  const tab1 = await page.evaluate(() => {
+    const frame = document.querySelector("iframe.flow");
+    const fr = frame.getBoundingClientRect();
+    const r = frame.contentDocument.querySelector('label[for="de-tab-1"]').getBoundingClientRect();
+    return { x: fr.left + r.left + r.width / 2, y: fr.top + r.top + r.height / 2 };
+  });
+  await page.mouse.click(tab1.x, tab1.y);
+  const afterTab1 = await page.evaluate(() => {
+    const doc = document.querySelector("iframe.flow").contentDocument;
+    return [0, 1, 2].map((i) => getComputedStyle(doc.querySelector(`.de-tp-${i}`)).display);
+  });
+  assert.deepEqual(afterTab1, ["none", "flex", "none"]);
+
+  await page.click("#view-pages");
+  await page.waitForSelector("body[data-view=pages]", { timeout: 10000 });
+  assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector("iframe.flow")).display), "none");
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+test("REQ-UI-008 sandboxed flow view blocks scripts, inline events, javascript URLs and top navigation", async () => {
+  const { page } = await open("package=/hostile/");
+  await page.waitForSelector("body[data-ready=true][data-flow-ready=true]", { timeout: 20000 });
+  const beforeUrl = page.url();
+  const sandboxTokens = await page.evaluate(() => (document.querySelector("iframe.flow").getAttribute("sandbox") || "").trim().split(/\s+/));
+  assert.deepEqual(sandboxTokens, ["allow-same-origin"]);
+  for (const selector of ["#jslink", "#toplink"]) {
+    const pos = await page.evaluate((sel) => {
+      const frame = document.querySelector("iframe.flow");
+      const fr = frame.getBoundingClientRect();
+      const r = frame.contentDocument.querySelector(sel).getBoundingClientRect();
+      return { x: fr.left + r.left + r.width / 2, y: fr.top + r.top + r.height / 2 };
+    }, selector);
+    await page.mouse.click(pos.x, pos.y);
+  }
+  await page.waitForTimeout(150);
+  assert.equal(await page.title(), "문서 보기");
+  assert.equal(page.url(), beforeUrl);
+  assert.equal(await page.evaluate(() => document.querySelector("iframe.flow").contentDocument.body.dataset.ran ?? null), null);
+  await page.close();
 });
