@@ -251,7 +251,9 @@ class BlockReader:
         for index, picture in enumerate(content.pictures):
             image_ref = self._emit_picture(picture)
             alt = _GENERATED_ALT_NOTICE.sub("", picture.alt) or None
-            children.append(flow_element(address.docx_child(owner, "pic", index), Kind.PICTURE, alt, image_ref=image_ref))
+            children.append(
+                flow_element(address.docx_child(owner, "pic", index), Kind.PICTURE, alt, image_ref=image_ref)
+            )
         for index, formula in enumerate(content.formulas):
             children.append(self._formula(formula, address.docx_child(owner, "m", index)))
         for comment_id in content.comment_ids:

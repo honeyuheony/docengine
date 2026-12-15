@@ -184,9 +184,7 @@ def _raster_media_type(data: bytes) -> str | None:
     return None
 
 
-def _manifest_items(
-    archive: zipfile.ZipFile, names: frozenset[str], guard: LimitGuard
-) -> dict[str, _ManifestItem]:
+def _manifest_items(archive: zipfile.ZipFile, names: frozenset[str], guard: LimitGuard) -> dict[str, _ManifestItem]:
     if _MANIFEST_FILE not in names:
         return {}
     root = _parsed_part(archive, _MANIFEST_FILE, guard)

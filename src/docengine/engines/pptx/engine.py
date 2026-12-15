@@ -239,9 +239,7 @@ def _read_presentation(data: bytes, archive: zipfile.ZipFile, ctx: EngineContext
                 )
             )
             continue
-        slide, slide_furniture = _read_slide(
-            package, ctx, part, slide_address, default_style, warnings, emitted_images
-        )
+        slide, slide_furniture = _read_slide(package, ctx, part, slide_address, default_style, warnings, emitted_images)
         slides.append(slide)
         furniture.extend(slide_furniture)
     furniture.extend(_read_masters(package, warnings))

@@ -307,7 +307,10 @@ def test_req_srv_041_c2_3_flow_html_figure_caption_escaping_and_fallback() -> No
     html = pkg["flow.html"].decode("utf-8")
     assert f"<style>{_STYLE}</style>" in html
     assert "[그림]" not in html
-    assert f'<figure data-eid="s0.p1.c0"><img src="images/{sha}.png" alt=""><figcaption><span data-eid="s0.p1.c0/p0" data-off="0">캡션 "따옴표" &lt;tag&gt;</span></figcaption></figure>' in html
+    assert (
+        f'<figure data-eid="s0.p1.c0"><img src="images/{sha}.png" alt=""><figcaption><span data-eid="s0.p1.c0/p0" data-off="0">캡션 "따옴표" &lt;tag&gt;</span></figcaption></figure>'
+        in html
+    )
     assert html.count("캡션") == 1
     assert f'<figure data-eid="s0.p2.c0"><img src="images/{sha}.png" alt=""></figure>' in html
     assert pkg[f"images/{sha}.png"] == png
@@ -332,12 +335,10 @@ def test_req_srv_041_c2_3_flow_html_figure_caption_escaping_and_fallback() -> No
         text='<script>alert(1)</script>"alt"',
         image_ref="http://evil.example/x.png",
     )
-    bad_canonical = dataclasses.replace(
-        canonical, document=dataclasses.replace(canonical.document, body=(bad_pic,))
-    )
-    bad_html = dict(build_package(bad_canonical, {"http://evil.example/x.png": (png, "image/png")}))["flow.html"].decode(
-        "utf-8"
-    )
+    bad_canonical = dataclasses.replace(canonical, document=dataclasses.replace(canonical.document, body=(bad_pic,)))
+    bad_html = dict(build_package(bad_canonical, {"http://evil.example/x.png": (png, "image/png")}))[
+        "flow.html"
+    ].decode("utf-8")
     assert "<img" not in bad_html and "[그림]" in bad_html and "<script>" not in bad_html
 
 
@@ -361,9 +362,7 @@ def test_req_srv_041_a4_1_a4_2_server_flow_packages_webp_gzip_index_key_and_chun
     app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
     with TestClient(app) as client:
         # 1) 기본 outputs=package,chunks
-        orig_resp = client.post(
-            "/v1/convert", files={"file": (filename, payload)}, data={"outputs": "package,chunks"}
-        )
+        orig_resp = client.post("/v1/convert", files={"file": (filename, payload)}, data={"outputs": "package,chunks"})
         assert orig_resp.status_code == 200, orig_resp.text
         orig_files = dict(api.open_package(orig_resp.content))
         orig_html = orig_files["flow.html"].decode("utf-8")
@@ -528,7 +527,11 @@ def test_req_srv_041_webp_edge_cases_apply_to_flow_images() -> None:
 def test_req_srv_041_a4_2_empty_flow_images_and_paged_package_omits_key() -> None:
     app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
     with TestClient(app) as client:
-        for name, content in [("plain.txt", b"hello\n"), ("note.md", b"# title\n\nbody\n"), ("grid.csv", b"a,b\n1,2\n")]:
+        for name, content in [
+            ("plain.txt", b"hello\n"),
+            ("note.md", b"# title\n\nbody\n"),
+            ("grid.csv", b"a,b\n1,2\n"),
+        ]:
             resp = client.post("/v1/convert", files={"file": (name, content)}, data={"outputs": "package"})
             assert resp.status_code == 200
             opened = dict(api.open_package(resp.content))
@@ -643,7 +646,9 @@ def test_req_srv_041_corpus_noori_hwpx_and_hwp5_paged_package() -> None:
         for name in complete["flow_images"]:
             assert name in opened and name in complete["files"] and name in complete["entries"]
 
-        hwp_resp = client.post("/v1/convert", files={"file": (hwp5.name, hwp5.read_bytes())}, data={"outputs": "package"})
+        hwp_resp = client.post(
+            "/v1/convert", files={"file": (hwp5.name, hwp5.read_bytes())}, data={"outputs": "package"}
+        )
         assert hwp_resp.status_code == 200
         hwp_opened = dict(api.open_package(hwp_resp.content))
         assert "flow.html" not in hwp_opened
