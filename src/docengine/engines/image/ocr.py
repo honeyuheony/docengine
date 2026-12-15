@@ -74,9 +74,6 @@ def ocr_model_tag(folder: Path) -> str:
     return f"{_models.DETECTION_MODEL.sha256[:8]}+{_models.RECOGNITION_MODEL.sha256[:8]}"
 
 
-_model_path = verify_model_file
-
-
 def _recognition_characters(path: Path) -> list[str]:
     """인식 모델 출력 칸 1번부터의 글자. 0번 CTC 빈칸과 끝의 공백은 부르는 쪽이 붙인다."""
     try:
@@ -181,9 +178,9 @@ class OnnxPageOcr:
     name = "pp-ocrv5-mobile-onnx"
 
     def __init__(self, folder: Path) -> None:
-        self._detector = _session(_model_path(folder, DETECTION_MODEL))
-        self._recognizer = _session(_model_path(folder, RECOGNITION_MODEL))
-        self._characters = ["", *_recognition_characters(_model_path(folder, RECOGNITION_DICTIONARY)), _SPACE]
+        self._detector = _session(verify_model_file(folder, DETECTION_MODEL))
+        self._recognizer = _session(verify_model_file(folder, RECOGNITION_MODEL))
+        self._characters = ["", *_recognition_characters(verify_model_file(folder, RECOGNITION_DICTIONARY)), _SPACE]
         short_hash = f"{DETECTION_MODEL.sha256[:8]}+{RECOGNITION_MODEL.sha256[:8]}"
         self.version = f"onnxruntime-{onnxruntime.__version__}/{short_hash}"
 
