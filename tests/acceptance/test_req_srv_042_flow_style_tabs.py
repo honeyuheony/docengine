@@ -10,6 +10,8 @@ import json
 import os
 import re
 import socketserver
+import stat
+import sys
 import tarfile
 import threading
 import time
@@ -17,7 +19,7 @@ import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, quoteattr
 
 import pytest
 from external_inputs import corpus_root
@@ -98,11 +100,31 @@ def _tar_entries(tar_bytes: bytes) -> list[tuple[str, bytes]]:
         return entries
 
 
-def _enable_test_soffice(monkeypatch: pytest.MonkeyPatch) -> bool:
+def _fake_soffice_command(folder: Path) -> str:
+    payload = folder / "fake_page.pdf"
+    payload.write_bytes(MINIMAL_PDF)
+    script = folder / "fake_soffice.py"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import pathlib, shutil, sys\n"
+        "if '--version' in sys.argv:\n"
+        "    print('LibreOffice 26.2.6.3')\n"
+        "    raise SystemExit(0)\n"
+        "out = pathlib.Path(sys.argv[sys.argv.index('--outdir') + 1])\n"
+        "out.mkdir(parents=True, exist_ok=True)\n"
+        f"shutil.copy({str(payload)!r}, out / 'input.pdf')\n",
+        encoding="utf-8",
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    return str(script)
+
+
+def _enable_test_soffice(monkeypatch: pytest.MonkeyPatch, fallback_dir: Path) -> bool:
     lo_cmd = os.environ.get("DOCENGINE_TEST_LO_COMMAND")
     if lo_cmd:
         monkeypatch.setenv("DOCENGINE_SOFFICE_COMMAND", lo_cmd)
         return True
+    monkeypatch.setenv("DOCENGINE_SOFFICE_COMMAND", _fake_soffice_command(fallback_dir))
     return False
 
 
@@ -601,6 +623,7 @@ def test_req_srv_042_c3_2_xlsx_and_ods_with_pages_include_flow_html_css_and_empt
 
 
 def test_req_srv_042_c3_2_a8_1_live_server_xlsx_ods_with_and_without_libreoffice(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     samples = [
@@ -626,8 +649,8 @@ def test_req_srv_042_c3_2_a8_1_live_server_xlsx_ods_with_and_without_libreoffice
             assert complete["entries"]["flow.css"]["encoding"] == "gzip"
             no_lo_results[filename] = opened_map
 
-    if not _enable_test_soffice(monkeypatch):
-        return
+    # DOCENGINE_TEST_LO_COMMAND가 있으면 실제 LibreOffice로, 없으면 가짜 soffice로 쪽+시트 표 동봉을 늘 검증한다.
+    _enable_test_soffice(monkeypatch, tmp_path)
 
     with TestClient(create_app(ServerConfig())) as client:
         for filename, payload in samples:
@@ -640,7 +663,7 @@ def test_req_srv_042_c3_2_a8_1_live_server_xlsx_ods_with_and_without_libreoffice
             opened = api.open_package(resp.content)
             _assert_clean_flow_html_and_css(opened)
             opened_map = dict(opened)
-            assert "pages/0001.svg" in opened_map, f"{filename}: LibreOffice가 있는데 쪽 SVG가 없다"
+            assert "pages/0001.svg" in opened_map, f"{filename}: 조판 백엔드가 있는데 쪽 SVG가 없다"
             assert "text/0001.json" in opened_map
             assert opened_map["flow.html"] == no_lo_results[filename]["flow.html"]
             assert opened_map["flow.css"] == no_lo_results[filename]["flow.css"]
@@ -667,7 +690,8 @@ def test_req_srv_042_c3_2_a8_1_live_server_xlsx_ods_with_and_without_libreoffice
 
 
 @pytest.mark.browser
-def test_req_srv_042_a8_1_browser_sandbox_iframe_tabs_scroll_and_frozen_panes(tmp_path: Path) -> None:
+@pytest.mark.parametrize("embed_mode", ["src", "srcdoc"])
+def test_req_srv_042_a8_1_browser_sandbox_iframe_tabs_scroll_and_frozen_panes(tmp_path: Path, embed_mode: str) -> None:
     from playwright.sync_api import sync_playwright
 
     from docengine.bench.chromium import chromium_executable
@@ -675,11 +699,13 @@ def test_req_srv_042_a8_1_browser_sandbox_iframe_tabs_scroll_and_frozen_panes(tm
     canonical = api.parse(_build_multi_sheet_xlsx(), filename="multi.xlsx")
     pkg = dict(build_package(canonical, {}))
     assert "flow.css" in pkg, "패키지에 flow.css가 없다"
+    flow_html_text = pkg["flow.html"].decode("utf-8")
     (tmp_path / "flow.html").write_bytes(pkg["flow.html"])
     (tmp_path / "flow.css").write_bytes(pkg["flow.css"])
+    iframe_attr = 'src="/flow.html"' if embed_mode == "src" else f"srcdoc={quoteattr(flow_html_text)}"
     (tmp_path / "host.html").write_text(
         '<!DOCTYPE html><html><head><meta charset="utf-8"></head>'
-        '<body><iframe id="viewer" sandbox="" src="/flow.html" width="760" height="420"></iframe></body></html>',
+        f'<body><iframe id="viewer" sandbox="" {iframe_attr} width="760" height="420"></iframe></body></html>',
         encoding="utf-8",
     )
 
