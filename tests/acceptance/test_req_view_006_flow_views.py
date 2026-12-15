@@ -25,7 +25,6 @@ from docengine.model import (
 )
 from docengine.server import ServerConfig, create_app
 from docengine.view.breakage import document_broken
-from docengine.view.flow import flow_css
 
 HOSTILE_HTML = """<!doctype html><html><head><title>t</title>
 <script src="http://evil.example/a.js">alert(1)</script>
@@ -76,9 +75,8 @@ def view(content: bytes, name: str) -> Parsed:
 def test_req_view_006_html_view_has_no_script_event_or_external_resource() -> None:
     html = api.render_page(api.parse(HOSTILE_HTML, filename="a.html"), 0, "html")
     parsed = Parsed(html)
-    assert not {"script", "iframe", "img", "object", "embed", "a", "style"} & set(parsed.tags)
-    assert parsed.tags.count("link") == 1
-    assert '<link rel="stylesheet" href="flow.css">' in html
+    assert not {"script", "iframe", "img", "link", "object", "embed", "a"} & set(parsed.tags)
+    assert parsed.tags.count("style") == 1
     assert [name for name, _ in parsed.attrs if name.startswith("on") or name == "style"] == []
     assert not re.search(r"evil\.example|javascript:|url\(", html)
     assert "alert(" not in html
@@ -101,11 +99,10 @@ def test_req_view_006_md_is_drawn_as_html_and_raw_html_stays_text() -> None:
 
 
 def test_req_view_006_txt_is_fixed_width_text_with_line_breaks_kept() -> None:
-    canonical = api.parse("첫째 줄\n\n<b>둘째</b>\n".encode(), filename="a.txt")
-    html = api.render_page(canonical, 0, "html")
+    html = api.render_page(api.parse("첫째 줄\n\n<b>둘째</b>\n".encode(), filename="a.txt"), 0, "html")
     parsed = Parsed(html)
     assert "pre" in parsed.tags and "b" not in parsed.tags
-    assert "monospace" in flow_css(canonical)
+    assert "monospace" in html
     assert "<b>둘째</b>" in "".join(parsed.text)
     assert "\n\n" in html.split("<pre>")[1]
 
@@ -143,21 +140,18 @@ def test_req_view_005_merged_cell_keeps_its_element_link() -> None:
 def test_req_view_005_column_width_lands_on_its_column_and_stays_within_used_columns() -> None:
     cells = (GridCell("A1", "a", "a"), GridCell("C1", "c", "c"))
     widths = (ColumnWidth(3, 40.0), ColumnWidth(16384, 9.0))
-    canonical = sheet_canonical(Sheet("S", cells, col_widths=widths))
-    html = api.render_sheet(canonical, "S")
+    html = api.render_sheet(sheet_canonical(Sheet("S", cells, col_widths=widths)), "S")
     assert html.count("<col") == 3
     assert re.search(r'<col><col><col class="de-w0">', html)
-    assert ".de-w0{width:40ch}" in flow_css(canonical)
+    assert ".de-w0{width:40ch}" in html
 
 
 def test_req_view_005_frozen_cells_have_sticky_offsets() -> None:
     cells = tuple(GridCell(ref, ref, ref) for ref in ("A1", "A2", "A3"))
-    canonical = sheet_canonical(Sheet("S", cells, frozen_rows=2))
-    html = api.render_sheet(canonical, "S")
-    css = flow_css(canonical)
+    html = api.render_sheet(sheet_canonical(Sheet("S", cells, frozen_rows=2)), "S")
     assert re.search(r'class="frozen de-ft0"', html)
     assert re.search(r'class="frozen de-ft1"', html)
-    assert ".de-ft0{top:0pt}" in css and ".de-ft1{top:15pt}" in css
+    assert "position:sticky" in html and ".de-ft0{top:0pt}" in html and ".de-ft1{top:15pt}" in html
 
 
 def test_req_view_006_csv_sheet_can_be_rendered_by_name() -> None:

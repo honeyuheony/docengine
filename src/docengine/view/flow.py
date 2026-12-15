@@ -143,13 +143,14 @@ def _default_image_href(ref: str, media_type: str) -> str:
     return f"images/{ref}.{_IMAGE_EXTENSIONS.get(media_type, 'bin')}"
 
 
-def _document(body: str, body_class: str = "") -> str:
+def _document(body: str, *, css: str | None = None, body_class: str = "") -> str:
     cls = f' class="{body_class}"' if body_class else ""
-    return (
-        '<!DOCTYPE html><html><head><meta charset="utf-8">'
-        '<link rel="stylesheet" href="flow.css">'
-        f"</head><body{cls}>{body}</body></html>"
-    )
+    if css is None:
+        style_tag = '<link rel="stylesheet" href="flow.css">'
+    else:
+        safe_css = css.replace("</", "<\\/")
+        style_tag = f"<style>{safe_css}</style>"
+    return f'<!DOCTYPE html><html><head><meta charset="utf-8">{style_tag}</head><body{cls}>{body}</body></html>'
 
 
 def _styled(text: str, run: TextRun | None) -> str:
@@ -297,10 +298,13 @@ def _flow_view_with_refs(
     canonical: Canonical,
     media_types: Mapping[str, str] | None = None,
     image_href: ImageHref | None = None,
+    *,
+    embed_css: bool = False,
 ) -> tuple[str, str, list[str]]:
     """흐름 보기 HTML, 대응 CSS, 처음 참조한 차례의 그림 ref(SHA-256) 목록을 돌려준다."""
+    inline_css = _BASE_CSS if embed_css else None
     if canonical.metadata.format is FormatCode.TXT:
-        return _document(_plain_text(canonical), body_class="de-txt"), _BASE_CSS, []
+        return _document(_plain_text(canonical), css=inline_css, body_class="de-txt"), _BASE_CSS, []
     refs: list[str] = []
     seen: set[str] = set()
     resolve: _ImageResolver | None = None
@@ -320,16 +324,7 @@ def _flow_view_with_refs(
             return href
 
         resolve = _resolve
-    return _document(_elements(canonical.document.body, resolve)), _BASE_CSS, refs
-
-
-def _flow_html_with_refs(
-    canonical: Canonical,
-    media_types: Mapping[str, str] | None = None,
-    image_href: ImageHref | None = None,
-) -> tuple[str, list[str]]:
-    html, _, refs = _flow_view_with_refs(canonical, media_types, image_href)
-    return html, refs
+    return _document(_elements(canonical.document.body, resolve), css=inline_css), _BASE_CSS, refs
 
 
 def flow_html(
@@ -339,7 +334,7 @@ def flow_html(
 ) -> str:
     """html·md는 구조를 살린 정적 HTML로, txt는 고정폭 글로 보인다. images를 주면 그림을 <img>로 낸다."""
     media_types = {ref: media_type for ref, (_, media_type) in images.items()} if images else None
-    html, _, _ = _flow_view_with_refs(canonical, media_types, image_href)
+    html, _, _ = _flow_view_with_refs(canonical, media_types, image_href, embed_css=True)
     return html
 
 
@@ -531,22 +526,24 @@ def _sheet_table(
     )
 
 
-def _sheet_view(canonical: Canonical, name: str) -> tuple[str, str]:
+def _sheet_view(canonical: Canonical, name: str, *, embed_css: bool = False) -> tuple[str, str]:
     sheet = next((s for s in canonical.grids or () if s.name == name), None)
     if sheet is None:
         raise ParseError(ErrorCode.CORRUPT, f"시트 {name}가 없다")
     styles = _StyleSheet()
     body = _sheet_table(canonical, sheet, GridBudget(), styles)
-    return _document(body, body_class="de-grid"), styles.render(_BASE_CSS + _GRID_CSS)
+    css = styles.render(_BASE_CSS + _GRID_CSS)
+    return _document(body, css=css if embed_css else None, body_class="de-grid"), css
 
 
-def _grid_view(canonical: Canonical) -> tuple[str, str]:
+def _grid_view(canonical: Canonical, *, embed_css: bool = False) -> tuple[str, str]:
     budget = GridBudget()
     styles = _StyleSheet()
     visible = _visible_sheets(canonical)
     if len(visible) <= 1:
         body = "".join(_sheet_table(canonical, sheet, budget, styles) for sheet in visible)
-        return _document(body, body_class="de-grid"), styles.render(_BASE_CSS + _GRID_CSS)
+        css = styles.render(_BASE_CSS + _GRID_CSS)
+        return _document(body, css=css if embed_css else None, body_class="de-grid"), css
     inputs: list[str] = []
     labels: list[str] = []
     panels: list[str] = []
@@ -571,23 +568,16 @@ def _grid_view(canonical: Canonical) -> tuple[str, str]:
         f'<div class="de-tab-panels">{"".join(panels)}</div>'
         "</div>"
     )
-    return _document(body, body_class="de-grid"), styles.render(_BASE_CSS + _GRID_CSS)
+    css = styles.render(_BASE_CSS + _GRID_CSS)
+    return _document(body, css=css if embed_css else None, body_class="de-grid"), css
 
 
 def sheet_html(canonical: Canonical, name: str) -> str:
-    html, _ = _sheet_view(canonical, name)
+    html, _ = _sheet_view(canonical, name, embed_css=True)
     return html
 
 
 def grid_html(canonical: Canonical) -> str:
     """시트마다 구획을 나눈 격자 보기."""
-    html, _ = _grid_view(canonical)
+    html, _ = _grid_view(canonical, embed_css=True)
     return html
-
-
-def flow_css(canonical: Canonical) -> str:
-    """정본의 흐름 보기에 대응하는 flow.css 문자열을 돌려준다."""
-    if canonical.grids:
-        _, css = _grid_view(canonical)
-        return css
-    return _BASE_CSS

@@ -805,3 +805,52 @@ def test_req_srv_042_c0_3_paged_hwp_has_no_flow_css_or_flow_html() -> None:
     assert "flow.css" not in opened
     assert json.loads(opened["head.json"])["view_signature"] == "pm1:vo1"
     assert "flow_images" not in json.loads(opened["complete.json"])
+
+
+def test_req_srv_042_standalone_render_api_embeds_matching_sheet_css_and_blocks_style_breakout() -> None:
+    s1 = Sheet(
+        "one",
+        (GridCell("A1", "a", "a"),),
+        col_widths=(ColumnWidth(1, 10.0),),
+    )
+    s2 = Sheet(
+        "two",
+        (
+            GridCell("A1", "머리", "머리", CellFormat(bold=True, color="#1e3a8a", background="#dbeafe")),
+            GridCell("A2", 123, "123", CellFormat(color="</style><script>alert(1)</script>")),
+        ),
+        col_widths=(ColumnWidth(1, 55.0),),
+        row_heights=(RowHeight(1, 20.0),),
+        frozen_rows=1,
+    )
+    base = api.parse(b"a\n1\n", filename="a.csv")
+    canonical = dataclasses.replace(base, grids=(s1, s2))
+
+    sheet_out = api.render_sheet(canonical, "two")
+    parsed_sheet = _HtmlInspector(sheet_out)
+    assert "link" not in parsed_sheet.tags
+    assert parsed_sheet.tags.count("style") == 1
+    assert [attr for attr, _ in parsed_sheet.attrs if attr == "style"] == []
+    assert "script" not in parsed_sheet.tags and "alert(1)" not in sheet_out
+    style_match = re.search(r"<style>(.*?)</style>", sheet_out, re.DOTALL)
+    assert style_match is not None
+    embedded_css = style_match.group(1)
+    assert '<col class="de-w0">' in sheet_out
+    assert ".de-w0{width:55ch}" in embedded_css and "width:10ch" not in embedded_css
+    assert "position:sticky" in embedded_css and ".de-ft0{top:0pt}" in embedded_css
+    assert "background:#dbeafe" in embedded_css
+
+    with TestClient(create_app(ServerConfig())) as client:
+        resp = client.post(
+            "/v1/render",
+            files={"canonical": ("input.json", api.to_json(canonical).encode("utf-8"))},
+            data={"page": "0", "format": "html"},
+        )
+    assert resp.status_code == 200
+    render_html = resp.text
+    parsed_render = _HtmlInspector(render_html)
+    assert "link" not in parsed_render.tags
+    assert parsed_render.tags.count("style") == 1
+    assert "script" not in parsed_render.tags and "alert(1)" not in render_html
+    assert [attr for attr, _ in parsed_render.attrs if attr == "style"] == []
+    assert "#de-tab-0:checked" in render_html and ".de-w1{width:55ch}" in render_html
