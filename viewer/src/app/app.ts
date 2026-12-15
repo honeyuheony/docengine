@@ -4,12 +4,14 @@ import { Box, Range, clearMarks, highlight, paintBoxes, selectionRanges } from "
 
 interface Head {
   mode: "vector" | "raster";
+  package_encoding?: "identity" | "gzip";
 }
 interface Complete {
   page_count: number;
   page_sizes: [number, number][];
   toc: { title: string; page: number; eid?: string }[];
   files: Record<string, string>;
+  flow_images?: string[];
 }
 interface Span {
   eid: string;
@@ -26,17 +28,31 @@ interface Config {
 const PX_PER_PT = 96 / 72;
 const ZOOM_MIN = 0.25;
 const ZOOM_MAX = 4;
+const UNCOMPRESSED_ENTRIES = new Set(["head.json", "complete.json", "error.json"]);
+const IMAGE_MIMES: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  bmp: "image/bmp",
+  svg: "image/svg+xml",
+  webp: "image/webp",
+};
+const FLOW_IMAGE_SRC = /\bsrc="(images\/[0-9a-f]{64}\.[a-z0-9]+)"/g;
 const params = new URLSearchParams(location.search);
 const base = new URL(params.get("package") ?? "./package/", location.href);
 const parentOrigin = params.get("parent_origin");
 const headers: Record<string, string> = {};
 let key: CryptoKey | null = null;
-let head: Head;
+let head: Head | undefined;
 let complete: Complete;
 let searchPages: { page: number; spans: Span[] }[] = [];
 let zoom = 1;
 let watermark = params.get("watermark") ?? "";
 const loaded = new Map<number, Promise<void>>();
+let viewMode: "pages" | "flow" = "pages";
+let flowLoaded: Promise<void> | null = null;
+const flowObjectUrls: string[] = [];
 // SVG 그림 해석은 주 스레드를 오래 잡으므로, 이웃 쪽은 이동한 쪽(focus)이 다 그려진 뒤에 받는다(TH-51·53).
 let focus: Promise<void> = Promise.resolve();
 const near = new Set<number>();
@@ -57,12 +73,31 @@ async function sha256(data: ArrayBuffer): Promise<string> {
   return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+function isGzipEntry(path: string): boolean {
+  return head?.package_encoding === "gzip" && !UNCOMPRESSED_ENTRIES.has(path) && !path.startsWith("images/");
+}
+
+function imageMime(path: string): string {
+  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  return IMAGE_MIMES[ext] ?? "application/octet-stream";
+}
+
+async function gunzip(data: ArrayBuffer, path: string): Promise<ArrayBuffer> {
+  try {
+    const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("gzip"));
+    return await new Response(stream).arrayBuffer();
+  } catch {
+    throw new Error(`PACKAGE_CORRUPT: ${path}의 gzip 압축을 풀지 못했다`);
+  }
+}
+
 async function fetchFile(path: string, verify = true): Promise<ArrayBuffer> {
   const response = await fetch(new URL(path, base), { headers, credentials: "omit" });
   if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
   let data = await response.arrayBuffer();
   if (key) {
     const bytes = new Uint8Array(data);
+    if (bytes.length < 12) throw new Error(`PACKAGE_CORRUPT: ${path}을 풀지 못했다`);
     const aad = new TextEncoder().encode(path);
     try {
       data = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, 12), additionalData: aad }, key, bytes.slice(12));
@@ -70,6 +105,7 @@ async function fetchFile(path: string, verify = true): Promise<ArrayBuffer> {
       throw new Error(`PACKAGE_CORRUPT: ${path}을 풀지 못했다`);
     }
   }
+  if (isGzipEntry(path)) data = await gunzip(data, path);
   // 완결 목록의 해시로 파일을 검증한다(REQ-SRV-005).
   if (verify && complete && (await sha256(data)) !== complete.files[path]) throw new Error(`PACKAGE_CORRUPT: ${path} 해시가 다르다`);
   return data;
@@ -88,13 +124,11 @@ function base64(data: ArrayBuffer): string {
 
 /** SVG를 그림으로 띄우면 바깥 그림을 불러오지 않으므로, 패키지 그림 주소를 data URI로 바꾼다. */
 async function inlineImages(svg: string): Promise<string> {
-  const refs = Array.from(new Set(svg.match(/\.\.\/images\/[0-9a-f]{64}\.[a-z]+/g) ?? []));
+  const refs = Array.from(new Set(svg.match(/\.\.\/images\/[0-9a-f]{64}\.[a-z0-9]+/g) ?? []));
   const uris = await Promise.all(
     refs.map(async (ref) => {
       const path = ref.slice(3);
-      const ext = path.split(".").pop() ?? "";
-      const mime = { png: "image/png", jpg: "image/jpeg", gif: "image/gif", bmp: "image/bmp", svg: "image/svg+xml" }[ext] ?? "application/octet-stream";
-      return `data:${mime};base64,${base64(await fetchFile(path))}`;
+      return `data:${imageMime(path)};base64,${base64(await fetchFile(path))}`;
     }),
   );
   refs.forEach((ref, index) => {
@@ -119,12 +153,13 @@ function layout(): void {
 }
 
 function setZoom(value: number): void {
+  if (viewMode !== "pages" || !complete?.page_count) return;
   zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value));
   layout();
 }
 
 function fit(kind: "width" | "page"): void {
-  if (!complete.page_count) return;
+  if (viewMode !== "pages" || !complete?.page_count) return;
   const area = $("pages");
   const [width, height] = complete.page_sizes[currentPage() - 1];
   const byWidth = (area.clientWidth - 24) / (width * PX_PER_PT);
@@ -159,7 +194,7 @@ async function loadPage(page: number): Promise<void> {
         const image = document.createElement("img");
         image.alt = "";
         image.className = "art";
-        if (head.mode === "raster") {
+        if (head?.mode === "raster") {
           image.src = URL.createObjectURL(new Blob([await fetchFile(`pages/${pad(page)}.png`)], { type: "image/png" }));
         } else {
           const svg = await inlineImages(new TextDecoder().decode(await fetchFile(`pages/${pad(page)}.svg`)));
@@ -171,7 +206,7 @@ async function loadPage(page: number): Promise<void> {
           image.addEventListener("error", () => resolve(), { once: true });
         });
         target.appendChild(image);
-        if (head.mode === "vector") {
+        if (head?.mode === "vector") {
           const text = await fetchJson<{ spans: Span[] }>(`text/${pad(page)}.json`);
           const layer = document.createElement("div");
           layer.className = "tl";
@@ -216,7 +251,7 @@ async function loadNear(page: number): Promise<void> {
 }
 
 async function goTo(page: number): Promise<void> {
-  if (!complete.page_count) return;
+  if (viewMode !== "pages" || !complete?.page_count) return;
   const target = Math.min(Math.max(page, 1), complete.page_count);
   const shown = loadPage(target);
   focus = shown;
@@ -227,6 +262,7 @@ async function goTo(page: number): Promise<void> {
 
 /** (요소 id, 글자 범위) 목록을 받아 첫 항목의 쪽으로 가서 강조한다(REQ-UI-004). */
 async function showRanges(items: Range[]): Promise<number> {
+  if (viewMode !== "pages" && complete?.page_count) setView("pages");
   clearMarks(document);
   let count = 0;
   let first = true;
@@ -352,22 +388,113 @@ async function buildThumbs(): Promise<void> {
   }
 }
 
-/** 쪽 모델이 없는 문서(REQ-ENG-047·VIEW-006)는 흐름 보기를 스크립트 없는 격리 틀에 띄운다. */
-async function showFlow(area: HTMLElement): Promise<void> {
+function collectFlowImages(rawHtml: string): string[] {
+  const paths = new Set<string>();
+  for (const path of complete.flow_images ?? []) {
+    if (path in complete.files) paths.add(path);
+  }
+  for (const match of rawHtml.matchAll(FLOW_IMAGE_SRC)) {
+    const path = match[1];
+    if (path in complete.files) paths.add(path);
+  }
+  return Array.from(paths);
+}
+
+function prepareFlowHtml(rawHtml: string, imageUrls: Map<string, string>): string {
+  return rawHtml
+    .replace(/<link\b[^>]*\bhref=["']flow\.css["'][^>]*>/gi, "")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
+    .replace(/<[^>]*>/g, (tag) => {
+      let cleaned = tag.replace(/\sstyle=("[^"]*"|'[^']*')/gi, "");
+      if (/^<img\b/i.test(cleaned)) {
+        cleaned = cleaned.replace(/\bsrc="(images\/[0-9a-f]{64}\.[a-z0-9]+)"/, (match, imagePath: string) => {
+          const blobUrl = imageUrls.get(imagePath);
+          return blobUrl ? `src="${blobUrl}"` : match;
+        });
+      }
+      return cleaned;
+    });
+}
+
+async function loadFlow(area: HTMLElement): Promise<void> {
+  const cssPromise = "flow.css" in complete.files ? fetchFile("flow.css") : Promise.resolve<ArrayBuffer | null>(null);
+  cssPromise.catch(() => undefined);
+  const rawHtml = new TextDecoder().decode(await fetchFile("flow.html"));
+  const cssBytes = await cssPromise;
+  const cssText = cssBytes ? new TextDecoder().decode(cssBytes) : "";
+
+  const imageUrls = new Map<string, string>();
+  await Promise.all(
+    collectFlowImages(rawHtml).map(async (imagePath) => {
+      const bytes = await fetchFile(imagePath);
+      const blobUrl = URL.createObjectURL(new Blob([bytes], { type: imageMime(imagePath) }));
+      flowObjectUrls.push(blobUrl);
+      imageUrls.set(imagePath, blobUrl);
+    }),
+  );
+
   const frame = document.createElement("iframe");
   frame.className = "flow";
-  frame.setAttribute("sandbox", "");
+  // sandbox=""에서는 blob 그림·CSS가 막히고 contentDocument도 null이라 CSSOM을 못 쓰므로 allow-scripts 없이 allow-same-origin만 준다.
+  frame.setAttribute("sandbox", "allow-same-origin");
   frame.title = "문서 보기";
-  // srcdoc 틀과 DOMParser 문서는 이 화면의 CSP(REQ-UI-008)를 물려받아 인라인 스타일(요소·속성)마다 콘솔 오류를 내고,
-  // 상대 경로 flow.css 링크는 /app/flow.css 404를 내므로 문자열 단계에서 걷어 낸다(flow.css 적용은 viewer18 범위).
-  frame.srcdoc = new TextDecoder()
-    .decode(await fetchFile("flow.html"))
-    .replace(/<link\s+rel="stylesheet"\s+href="flow\.css"\s*\/?>/g, "")
-    .replace(/<style>.*?<\/style>/s, "")
-    .replace(/<[^>]*>/g, (tag) => tag.replace(/\sstyle=("[^"]*"|'[^']*')/g, ""));
+  const loadedFrame = new Promise<void>((resolve) => {
+    frame.addEventListener("load", () => resolve(), { once: true });
+  });
+  frame.srcdoc = prepareFlowHtml(rawHtml, imageUrls);
   area.appendChild(frame);
+  await loadedFrame;
+
+  const doc = frame.contentDocument;
+  const win = frame.contentWindow as (Window & { CSSStyleSheet?: typeof CSSStyleSheet }) | null;
+  if (cssText && doc && win?.CSSStyleSheet) {
+    const styleSheet = new win.CSSStyleSheet();
+    styleSheet.replaceSync(cssText);
+    doc.adoptedStyleSheets = [styleSheet];
+  }
+  if (doc) {
+    await Promise.all(
+      Array.from(doc.images, (img) =>
+        img.complete
+          ? Promise.resolve()
+          : new Promise<void>((resolve) => {
+              img.addEventListener("load", () => resolve(), { once: true });
+              img.addEventListener("error", () => resolve(), { once: true });
+            }),
+      ),
+    );
+  }
+  document.body.dataset.flowReady = "true";
+}
+
+function ensureFlow(area: HTMLElement): Promise<void> {
+  if (!flowLoaded) {
+    flowLoaded = loadFlow(area).catch((error: Error) => {
+      showError(error.message);
+    });
+  }
+  return flowLoaded;
+}
+
+function setView(mode: "pages" | "flow"): void {
+  viewMode = mode;
+  document.body.dataset.view = mode;
+  $("view-pages").setAttribute("aria-pressed", String(mode === "pages"));
+  $("view-flow").setAttribute("aria-pressed", String(mode === "flow"));
+  if (mode === "flow") {
+    void ensureFlow($("pages"));
+  } else if (complete?.page_count) {
+    layout();
+  }
+}
+
+/** 쪽 모델이 없는 문서(REQ-ENG-047·VIEW-006)는 흐름 보기를 스크립트 없는 격리 틀에 띄운다. */
+async function showFlow(area: HTMLElement): Promise<void> {
+  viewMode = "flow";
+  document.body.dataset.view = "flow";
   $("total").textContent = "/ 0";
-  document.body.dataset.ready = "true";
+  await ensureFlow(area);
+  if ($("status").hidden) document.body.dataset.ready = "true";
 }
 
 async function start(): Promise<void> {
@@ -380,15 +507,25 @@ async function start(): Promise<void> {
     const headBytes = await headData;
     if ((await sha256(headBytes)) !== complete.files["head.json"]) throw new Error("PACKAGE_CORRUPT: head.json 해시가 다르다");
     head = JSON.parse(new TextDecoder().decode(headBytes)) as Head;
+    if (head.package_encoding !== undefined && head.package_encoding !== "identity" && head.package_encoding !== "gzip") {
+      throw new Error(`PACKAGE_CORRUPT: 알 수 없는 package_encoding: ${String(head.package_encoding)}`);
+    }
   } catch (error) {
     showError((error as Error).message);
     return;
   }
   const area = $("pages");
-  if (complete.page_count === 0 && "flow.html" in complete.files) {
+  const hasFlow = "flow.html" in complete.files;
+  if (complete.page_count === 0 && hasFlow) {
+    $("view-switch").hidden = true;
     await showFlow(area);
     return;
   }
+  $("view-switch").hidden = !hasFlow;
+  viewMode = "pages";
+  document.body.dataset.view = "pages";
+  $("view-pages").setAttribute("aria-pressed", "true");
+  $("view-flow").setAttribute("aria-pressed", "false");
   const observer = new IntersectionObserver(
     (entries) => {
       for (const entry of entries) {
@@ -442,11 +579,18 @@ function bind(): void {
   $("fit-width").addEventListener("click", () => fit("width"));
   $("fit-page").addEventListener("click", () => fit("page"));
   $("print").addEventListener("click", () => window.print());
+  $("view-pages").addEventListener("click", () => {
+    if (complete?.page_count) setView("pages");
+  });
+  $("view-flow").addEventListener("click", () => {
+    if (complete && "flow.html" in complete.files) setView("flow");
+  });
   $("search").addEventListener("submit", (event) => {
     event.preventDefault();
     void runSearch();
   });
   document.addEventListener("keydown", (event) => {
+    if (viewMode !== "pages") return;
     if ((event.target as HTMLElement).tagName === "INPUT") return;
     if (event.key === "ArrowRight" || event.key === "PageDown") void goTo(currentPage() + 1);
     else if (event.key === "ArrowLeft" || event.key === "PageUp") void goTo(currentPage() - 1);
@@ -469,6 +613,10 @@ function bind(): void {
       for (const page of Array.from(document.querySelectorAll<HTMLElement>(".sheet"))) drawWatermark(page);
     }
     if (data.type === "config") void configure(data);
+  });
+  window.addEventListener("pagehide", () => {
+    for (const url of flowObjectUrls) URL.revokeObjectURL(url);
+    flowObjectUrls.length = 0;
   });
 }
 
