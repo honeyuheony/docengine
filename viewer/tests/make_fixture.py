@@ -145,16 +145,7 @@ def synthetic_pages(count: int = 2) -> tuple[Page, ...]:
     )
 
 
-def hostile_flow_package() -> list[tuple[str, bytes]]:
-    html = (
-        b'<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="flow.css"></head><body>'
-        b'<script>window.parent.document.title="pwned-script";document.body.dataset.ran="1";</script>'
-        b'<img id="badimg" src="data:image/png;base64,invalid" onerror="window.parent.document.title=\'pwned-onerror\'">'
-        b'<a id="jslink" href="javascript:window.parent.document.title=\'pwned-js\'">js</a>'
-        b'<a id="toplink" target="_top" href="/app/index.html?escaped=1">top</a>'
-        b"</body></html>"
-    )
-    css = b"a{display:inline-block;padding:8px}"
+def _raw_flow_package(html: bytes, css: bytes) -> list[tuple[str, bytes]]:
     head = json.dumps({"mode": "vector", "package_version": "1.0", "page_sizes": []}).encode("utf-8")
     search = b'{"pages":[]}'
     entries = [("head.json", head), ("flow.html", html), ("flow.css", css), ("search.json", search)]
@@ -163,6 +154,34 @@ def hostile_flow_package() -> list[tuple[str, bytes]]:
         "utf-8"
     )
     return [*entries, ("complete.json", complete)]
+
+
+def hostile_flow_package() -> list[tuple[str, bytes]]:
+    html = (
+        b'<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="flow.css"></head><body>'
+        b'<script>window.parent.document.title="pwned-script";document.body.dataset.ran="1";</script>'
+        b'<script src="/evil.js"></script>'
+        b'<img id="badimg" src="data:image/png;base64,invalid" onerror="window.parent.document.title=\'pwned-onerror\'">'
+        b'<a id="jslink" href="javascript:window.parent.document.title=\'pwned-js\'">js</a>'
+        b'<a id="toplink" target="_top" href="/app/index.html?escaped=1">top</a>'
+        b'<a id="popuplink" target="_blank" href="/beacon?popup">popup</a>'
+        b'<button id="openbtn" type="button">open</button>'
+        b'<form id="evilform" action="/beacon" method="get">'
+        b'<input type="hidden" name="src" value="form">'
+        b'<button id="formbtn" type="submit">submit</button>'
+        b"</form>"
+        b"</body></html>"
+    )
+    return _raw_flow_package(html, b"a,button{display:inline-block;padding:8px;margin:4px}")
+
+
+def hostile_meta_refresh_package() -> list[tuple[str, bytes]]:
+    html = (
+        b'<!DOCTYPE html><html><head><meta charset="utf-8">'
+        b'<meta http-equiv="refresh" content="0;url=/beacon?meta-refresh">'
+        b'<link rel="stylesheet" href="flow.css"></head><body><p>meta</p></body></html>'
+    )
+    return _raw_flow_package(html, b"body{padding:8px}")
 
 
 def gzip_encrypt(files: list[tuple[str, bytes]], key: bytes) -> list[tuple[str, bytes]]:
@@ -231,6 +250,7 @@ def main() -> int:
     )
     write(out / "dual", build_package(dual, {}))
     write(out / "hostile", hostile_flow_package())
+    write(out / "hostile-meta", hostile_meta_refresh_package())
     spans = json.loads(dict(files)["text/0001.json"])["spans"]
     target = next(s for s in spans if len(s["text"].strip()) >= 4)
     page_count = len(conversion.canonical.pages or ())
