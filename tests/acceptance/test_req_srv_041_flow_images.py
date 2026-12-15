@@ -319,7 +319,7 @@ def test_req_srv_041_c2_3_flow_html_figure_caption_escaping_and_fallback() -> No
 
     # stream_files(기본·사용자 지정 tail 모두)도 build_package와 같은 flow.html·images·flow_images를 낸다.
     head = stream_head(FormatCode.HWPX, canonical.metadata.sha256 or "", None)
-    for custom_tail in (None, lambda c: tail_files(c, images)):
+    for custom_tail in (tail_files, lambda c: tail_files(c, images)):
         streamed = dict(stream_files(head, (), images, lambda: canonical, tail=custom_tail))
         assert streamed["flow.html"] == pkg["flow.html"]
         assert streamed[f"images/{sha}.png"] == png

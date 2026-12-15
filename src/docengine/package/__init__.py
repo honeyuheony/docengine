@@ -248,7 +248,7 @@ def stream_files(
     pages: Iterable[Page],
     images: Mapping[str, tuple[bytes, str]],
     finish: Callable[[], Canonical],
-    tail: Callable[[Canonical], list[tuple[str, bytes]]] | None = None,
+    tail: Callable[[Canonical], list[tuple[str, bytes]]] = tail_files,
 ) -> Iterator[tuple[str, bytes]]:
     """쪽을 받는 대로 쪽 파일과 새 그림을 내고, finish가 돌려준 정본으로 tail이 만든 끝 파일과 완결 목록을 낸다."""
     digests: dict[str, str] = {}
@@ -267,7 +267,8 @@ def stream_files(
                 data, media_type = images[item.ref]
                 yield recorded(_image_name(item.ref, media_type), data)
     canonical = finish()
-    if tail is None:
+    if tail is tail_files:
+        # 기본 tail_files일 때만 그림 media_type을 함께 넘겨 흐름 보기 <img>와 flow_images를 연결한다.
         media_types = {ref: media_type for ref, (_, media_type) in images.items()} if images else None
         tail_entries, flow_refs = _tail_files_with_flow_refs(canonical, media_types)
     else:
