@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+import concurrent.futures
 import dataclasses
 import gzip
 import hashlib
@@ -13,6 +14,7 @@ import re
 import tarfile
 import threading
 import time
+import urllib.request
 from typing import Any
 
 import numpy as np
@@ -22,9 +24,11 @@ from external_inputs import corpus_root
 from PIL import Image as PilImage
 from starlette.testclient import TestClient
 from test_req_eng_001_engine_interface import PDF_BYTES, blank_page, canonical_of
+from test_req_srv_023_streaming import WAIT_SECONDS, LiveServer
 
 import docengine.server
 from docengine import api
+from docengine.bench.perf import _multipart
 from docengine.model import FormatCode, Image
 from docengine.package import NONCE_BYTES, _image_name
 from docengine.server import ServerConfig, create_app
@@ -49,16 +53,16 @@ def _wait_job_done(client: TestClient, status_url: str, timeout: float = 60.0) -
     raise AssertionError("작업이 제한 시간 안에 끝나지 않았다")
 
 
-def _pdf_with_4000x3000_png() -> bytes:
-    """4,000×3,000 RGB 그림 XObject를 담은 1쪽 PDF를 만든다."""
+def _pdf_with_rgb_image(width: int, height: int) -> bytes:
+    """width×height RGB 그림 XObject를 담은 1쪽 PDF를 만든다."""
     import zlib
 
     # 세로·가로 계조 + 블록 무늬로 PNG 크기는 크고 WebP 축소 효과는 분명하게 만든다.
-    y = np.arange(3000, dtype=np.uint16)[:, None]
-    x = np.arange(4000, dtype=np.uint16)[None, :]
-    arr = np.empty((3000, 4000, 3), dtype=np.uint8)
-    arr[:, :, 0] = ((x * 255) // 4000).astype(np.uint8)
-    arr[:, :, 1] = ((y * 255) // 3000).astype(np.uint8)
+    y = np.arange(height, dtype=np.uint16)[:, None]
+    x = np.arange(width, dtype=np.uint16)[None, :]
+    arr = np.empty((height, width, 3), dtype=np.uint8)
+    arr[:, :, 0] = ((x * 255) // width).astype(np.uint8)
+    arr[:, :, 1] = ((y * 255) // height).astype(np.uint8)
     arr[:, :, 2] = (((x // 16) * 17 + (y // 16) * 31) % 256).astype(np.uint8)
     compressed = zlib.compress(arr.tobytes(), level=1)
 
@@ -68,9 +72,13 @@ def _pdf_with_4000x3000_png() -> bytes:
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>",
         (
-            b"<< /Type /XObject /Subtype /Image /Width 4000 /Height 3000 "
-            b"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode "
-            b"/Length " + str(len(compressed)).encode() + b" >>\nstream\n" + compressed + b"\nendstream"
+            f"<< /Type /XObject /Subtype /Image /Width {width} /Height {height} ".encode()
+            + b"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode "
+            + b"/Length "
+            + str(len(compressed)).encode()
+            + b" >>\nstream\n"
+            + compressed
+            + b"\nendstream"
         ),
         b"<< /Length " + str(len(content)).encode() + b" >>\nstream\n" + content + b"\nendstream",
     ]
@@ -85,6 +93,11 @@ def _pdf_with_4000x3000_png() -> bytes:
         pdf += f"{off:010d} 00000 n \n".encode()
     pdf += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
     return bytes(pdf)
+
+
+def _pdf_with_4000x3000_png() -> bytes:
+    """4,000×3,000 RGB 그림 XObject를 담은 1쪽 PDF를 만든다."""
+    return _pdf_with_rgb_image(4000, 3000)
 
 
 def _make_image_bytes(
@@ -509,3 +522,100 @@ def test_req_srv_040_invalid_image_options_return_400_bad_request(endpoint: str,
     body = resp.json()
     assert body["error"] == "BAD_REQUEST"
     assert field in body["message"]
+
+
+def test_req_srv_040_webp_concurrency_is_bounded_and_excess_requests_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from PIL import ImageOps
+
+    from docengine.server import outputs as server_outputs
+
+    monkeypatch.delenv("DOCENGINE_OCR_MODEL_DIR", raising=False)
+    small_pdf = _pdf_with_rgb_image(400, 300)
+
+    lock = threading.Lock()
+    active = 0
+    peak = 0
+    total_calls = 0
+    job_entered = threading.Event()
+    exceeded = threading.Event()
+    real_transpose = ImageOps.exif_transpose
+
+    def spy_transpose(im: PilImage.Image) -> PilImage.Image:
+        nonlocal active, peak, total_calls
+        with lock:
+            active += 1
+            total_calls += 1
+            peak = max(peak, active)
+            job_entered.set()
+            if active > 2:
+                exceeded.set()
+        try:
+            exceeded.wait(timeout=0.25)
+            return real_transpose(im)
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr(ImageOps, "exif_transpose", spy_transpose)
+
+    def _post_convert(base: str, filename: str, payload: bytes, fields: dict[str, str]) -> bytes:
+        body, content_type = _multipart(fields, {"file": (filename, payload)})
+        req = urllib.request.Request(f"{base}/v1/convert", data=body, headers={"Content-Type": content_type})
+        with urllib.request.urlopen(req, timeout=WAIT_SECONDS * 3) as resp:
+            assert resp.status == 200
+            return resp.read()
+
+    def _run_job(base: str, filename: str, payload: bytes, fields: dict[str, str]) -> bytes:
+        body, content_type = _multipart(fields, {"file": (filename, payload)})
+        req = urllib.request.Request(f"{base}/v1/jobs", data=body, headers={"Content-Type": content_type})
+        with urllib.request.urlopen(req, timeout=WAIT_SECONDS * 3) as resp:
+            assert resp.status == 202
+            urls = json.loads(resp.read())
+        deadline = time.monotonic() + WAIT_SECONDS * 3
+        while time.monotonic() < deadline:
+            with urllib.request.urlopen(f"{base}{urls['status_url']}", timeout=WAIT_SECONDS) as sresp:
+                snap = json.loads(sresp.read())
+            if snap["status"] in ("succeeded", "failed", "cancelled"):
+                assert snap["status"] == "succeeded", snap
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("비동기 작업이 제한 시간 안에 끝나지 않았다")
+        with urllib.request.urlopen(f"{base}{urls['result_url']}", timeout=WAIT_SECONDS) as rresp:
+            assert rresp.status == 200
+            return rresp.read()
+
+    webp_fields = {"outputs": "package", "image_format": "webp", "image_max_side": "256", "image_quality": "80"}
+    config = ServerConfig(
+        max_active=2,
+        max_active_jobs=2,
+        retention_seconds=60.0,
+        ready_interval_seconds=3600.0,
+    )
+    with LiveServer(config) as server:
+        # 보관 경로 준비: 먼저 original로 1회 변환해 retained에 적재한다(WebP 변환 미호출).
+        warm = _post_convert(server.base, "retained.pdf", small_pdf, {"outputs": "package"})
+        assert any(name.endswith(".png") for name, _ in api.open_package(warm))
+        assert total_calls == 0
+
+        # /v1/jobs 2건 + 보관 경로 /v1/convert 3건이 동시에 WebP 변환을 요청해 상한(2) 초과 경합을 만든다.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+            job_futures = [
+                pool.submit(_run_job, server.base, f"job{i}.pdf", small_pdf + f"\n%j{i}".encode(), webp_fields)
+                for i in range(2)
+            ]
+            assert job_entered.wait(timeout=WAIT_SECONDS * 2), "비동기 작업이 WebP 변환에 진입하지 않았다"
+            conv_futures = [
+                pool.submit(_post_convert, server.base, "retained.pdf", small_pdf, webp_fields) for _ in range(3)
+            ]
+            results = [fut.result(timeout=WAIT_SECONDS * 3) for fut in (*job_futures, *conv_futures)]
+
+    assert total_calls == 5
+    for tar_bytes in results:
+        opened = dict(api.open_package(tar_bytes))
+        assert any(name.startswith("images/") and name.endswith(".webp") for name in opened)
+    assert peak <= 2, f"동시 WebP 변환 수가 상한(2)을 넘었다: peak={peak}"
+    assert peak == 2, f"동시 WebP 변환 경합이 실제로 상한(2)에 닿지 않았다: peak={peak}"
+    assert getattr(server_outputs, "WEBP_MAX_CONCURRENT", None) == 2
