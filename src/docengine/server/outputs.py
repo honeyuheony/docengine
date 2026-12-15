@@ -5,12 +5,15 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
+import io
 import json
+import re
 import tarfile
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal, cast
 
 from starlette.responses import JSONResponse
 
@@ -18,14 +21,17 @@ from docengine.engines import EngineOptions
 from docengine.errors import ErrorCode, ParseError
 from docengine.model import Canonical, Image, Page, iter_draw_items, to_json
 from docengine.package import (
+    GZIP_COMPRESSLEVEL,
+    PACKAGE_ENCODINGS,
     _image_name,
     _json,
     _known_metadata,
     _page_sizes,
     _relative_href,
+    is_gzip_entry,
     tail_files,
 )
-from docengine.understand.chunks import chunk
+from docengine.understand.chunks import CHUNK_SCHEMA_VERSION, DEFAULT_CEILING, TableFormat, chunk
 from docengine.understand.markdown import to_markdown
 from docengine.view.svg import page_svg
 from docengine.view.toc import table_of_contents
@@ -33,6 +39,21 @@ from docengine.view.toc import table_of_contents
 UNDERSTANDING_OUTPUTS = frozenset({"markdown", "chunks"})
 KNOWN_OUTPUTS = frozenset({"package", "canonical"}) | UNDERSTANDING_OUTPUTS
 TAR_END = b"\0" * 1024
+CHUNK_CEILING_MIN = 80
+CHUNK_CEILING_MAX = 10_000
+VALID_CHUNK_TABLE_FORMATS: frozenset[str] = frozenset({"md", "key_value"})
+VALID_IMAGE_FORMATS: frozenset[str] = frozenset({"original", "webp"})
+#: 요청자 실측값, 이 저장소에서 다시 재지 않음(긴 변 2000·품질 85·6,000만 화소).
+DEFAULT_IMAGE_MAX_SIDE = 2000
+IMAGE_MAX_SIDE_MIN = 256
+IMAGE_MAX_SIDE_MAX = 8192
+DEFAULT_IMAGE_QUALITY = 85
+IMAGE_QUALITY_MIN = 1
+IMAGE_QUALITY_MAX = 100
+#: 요청자 실측값, 이 저장소에서 다시 재지 않음. 디코딩 메모리 보호 상한(6,000만 화소).
+IMAGE_MAX_PIXELS = 60_000_000
+WEBP_TARGET_MEDIA_TYPES: frozenset[str] = frozenset({"image/png", "image/jpeg", "image/bmp", "image/tiff"})
+_INT_PATTERN = re.compile(r"[+-]?\d+")
 
 
 class BadField(Exception):
@@ -40,15 +61,11 @@ class BadField(Exception):
 
 
 def parse_outputs(raw: str | None) -> set[str]:
-    """outputs 폼 필드를 파싱하고 조합 가능 여부를 검증한다."""
+    """outputs 폼 필드를 파싱하고 알 수 없는 출력만 거절한다."""
     outputs = {item.strip() for item in str(raw or "package").split(",") if item.strip()}
     unknown = outputs - KNOWN_OUTPUTS
     if unknown:
         raise ParseError(ErrorCode.UNSUPPORTED_FORMAT, f"모르는 출력 {sorted(unknown)}")
-    if "package" in outputs and outputs & UNDERSTANDING_OUTPUTS:
-        # 패키지는 쪽을 받는 대로 흘려보내므로 md·청크를 함께 담는 형식을 아직 정하지 않았다.
-        missing = sorted(outputs & UNDERSTANDING_OUTPUTS)
-        raise ParseError(ErrorCode.MISSING_COMPONENT, f"package와 {missing}을 한 응답에 담지 않는다")
     return outputs
 
 
@@ -77,6 +94,121 @@ def parse_bool_field(form: Any, name: str, *, default: bool) -> bool:
     raise BadField(f'{name}는 "true", "false", "1", "0" 가운데 하나여야 한다')
 
 
+def parse_int_field(form: Any, name: str, *, default: int, minimum: int, maximum: int) -> int:
+    raw = form.get(name)
+    if raw is None:
+        return default
+    if isinstance(raw, str) and _INT_PATTERN.fullmatch(raw):
+        value = int(raw)
+        if minimum <= value <= maximum:
+            return value
+    raise BadField(f"{name}는 {minimum}~{maximum} 사이 정수여야 한다")
+
+
+def parse_enum_field(form: Any, name: str, *, default: str, allowed: frozenset[str]) -> str:
+    raw = form.get(name)
+    if raw is None:
+        return default
+    if isinstance(raw, str) and raw in allowed:
+        return raw
+    choices = ", ".join(sorted(allowed))
+    raise BadField(f"{name}는 {choices} 가운데 하나여야 한다")
+
+
+@dataclass(frozen=True)
+class ChunkOptions:
+    ceiling: int = DEFAULT_CEILING
+    context_header: bool = True
+    table_format: TableFormat = "md"
+
+
+DEFAULT_CHUNK_OPTIONS = ChunkOptions()
+
+
+PackageEncoding = Literal["identity", "gzip"]
+ImageFormat = Literal["original", "webp"]
+
+
+@dataclass(frozen=True)
+class ImageOptions:
+    format: ImageFormat = "original"
+    max_side: int = DEFAULT_IMAGE_MAX_SIDE
+    quality: int = DEFAULT_IMAGE_QUALITY
+
+
+DEFAULT_IMAGE_OPTIONS = ImageOptions()
+
+
+def _require_pillow_webp() -> None:
+    """image_format=webp 요청 시 변환 시작 전에 Pillow와 WebP 인코더 지원 여부를 확인한다(C2-4)."""
+    try:
+        from PIL import Image as _pil_image  # noqa: F401
+        from PIL import ImageOps as _pil_image_ops  # noqa: F401
+        from PIL import features as pil_features
+    except ImportError as error:
+        raise ParseError(
+            ErrorCode.MISSING_COMPONENT,
+            "image_format=webp에는 Pillow(image extras)가 필요하다",
+        ) from error
+    if not pil_features.check("webp"):
+        raise ParseError(ErrorCode.MISSING_COMPONENT, "설치된 Pillow가 WebP 인코딩을 지원하지 않는다")
+
+
+def transcode_image_to_webp(
+    data: bytes,
+    media_type: str,
+    *,
+    max_side: int = DEFAULT_IMAGE_MAX_SIDE,
+    quality: int = DEFAULT_IMAGE_QUALITY,
+) -> tuple[bytes, str]:
+    """대상 래스터 그림을 C2-4 6단계 순서로 WebP 축소한다. 실패하거나 커지면 원본을 그대로 돌려준다."""
+    if media_type not in WEBP_TARGET_MEDIA_TYPES:
+        return data, media_type
+    from PIL import Image as PilImage
+    from PIL import ImageOps
+
+    try:
+        # (1) Pillow로 연다(픽셀은 아직 풀지 않는다).
+        with PilImage.open(io.BytesIO(data)) as opened:
+            # (2) 가로×세로가 6,000만 화소를 넘으면 디코딩 전에 원본을 유지한다.
+            width, height = opened.size
+            if width * height > IMAGE_MAX_PIXELS:
+                return data, media_type
+            # (3) EXIF 회전을 먼저 반영한다.
+            img = ImageOps.exif_transpose(opened)
+            try:
+                # (4) 긴 변이 image_max_side보다 크면 비율을 지켜 LANCZOS로 줄인다.
+                w, h = img.size
+                long_side = max(w, h)
+                if long_side > max_side:
+                    scale = max_side / long_side
+                    resized = img.resize(
+                        (max(1, round(w * scale)), max(1, round(h * scale))), PilImage.Resampling.LANCZOS
+                    )
+                    if img is not opened:
+                        img.close()
+                    img = resized
+                # (5) 알파가 있으면 RGBA, 없으면 RGB로 바꿔 품질 image_quality의 WebP로 인코딩한다.
+                target_mode = "RGBA" if img.has_transparency_data else "RGB"
+                if img.mode != target_mode:
+                    converted = img.convert(target_mode)
+                    if img is not opened:
+                        img.close()
+                    img = converted
+                out = io.BytesIO()
+                img.save(out, format="WEBP", quality=quality)
+                encoded = out.getvalue()
+            finally:
+                if img is not opened:
+                    img.close()
+    except Exception:  # noqa: BLE001 - 계약 C2-4: 열기·풀기·인코딩 실패 시 원본을 유지한다
+        return data, media_type
+    # (6) 결과가 원본 이상의 바이트면 원본을 둔다.
+    if len(encoded) >= len(data):
+        return data, media_type
+    return encoded, "image/webp"
+
+
 @dataclass(frozen=True)
 class ConvertForm:
     data: bytes
@@ -87,6 +219,10 @@ class ConvertForm:
     ocr_images: bool = True
     ocr_furniture_pictures: bool = True
     picture_layout: bool = False
+    chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS
+    package_encoding: PackageEncoding = "identity"
+    include_index: bool = False
+    image_options: ImageOptions = DEFAULT_IMAGE_OPTIONS
 
     def engine_options(self) -> EngineOptions:
         return EngineOptions(
@@ -109,6 +245,42 @@ async def parse_convert_form(form: Any) -> ConvertForm:
     ocr_images = parse_bool_field(form, "ocr_images", default=True)
     ocr_furniture_pictures = parse_bool_field(form, "ocr_furniture_pictures", default=True)
     picture_layout = parse_bool_field(form, "picture_layout", default=False)
+    package_encoding = cast(
+        PackageEncoding,
+        parse_enum_field(form, "package_encoding", default="identity", allowed=PACKAGE_ENCODINGS),
+    )
+    include_index = parse_bool_field(form, "include_index", default=False)
+    image_options = ImageOptions(
+        format=cast(
+            ImageFormat,
+            parse_enum_field(form, "image_format", default="original", allowed=VALID_IMAGE_FORMATS),
+        ),
+        max_side=parse_int_field(
+            form,
+            "image_max_side",
+            default=DEFAULT_IMAGE_MAX_SIDE,
+            minimum=IMAGE_MAX_SIDE_MIN,
+            maximum=IMAGE_MAX_SIDE_MAX,
+        ),
+        quality=parse_int_field(
+            form, "image_quality", default=DEFAULT_IMAGE_QUALITY, minimum=IMAGE_QUALITY_MIN, maximum=IMAGE_QUALITY_MAX
+        ),
+    )
+    if image_options.format == "webp":
+        _require_pillow_webp()
+    if "chunks" in outputs:
+        chunk_options = ChunkOptions(
+            ceiling=parse_int_field(
+                form, "chunk_ceiling", default=DEFAULT_CEILING, minimum=CHUNK_CEILING_MIN, maximum=CHUNK_CEILING_MAX
+            ),
+            context_header=parse_bool_field(form, "chunk_context_header", default=True),
+            table_format=cast(
+                Literal["md", "key_value"],
+                parse_enum_field(form, "chunk_table_format", default="md", allowed=VALID_CHUNK_TABLE_FORMATS),
+            ),
+        )
+    else:
+        chunk_options = DEFAULT_CHUNK_OPTIONS
     return ConvertForm(
         data=data,
         filename=filename,
@@ -118,14 +290,24 @@ async def parse_convert_form(form: Any) -> ConvertForm:
         ocr_images=ocr_images,
         ocr_furniture_pictures=ocr_furniture_pictures,
         picture_layout=picture_layout,
+        chunk_options=chunk_options,
+        package_encoding=package_encoding,
+        include_index=include_index,
+        image_options=image_options,
     )
 
 
-def tar_entry(name: str, content: bytes) -> bytes:
+def _tar_parts(name: str, content: bytes) -> tuple[bytes, bytes]:
     info = tarfile.TarInfo(name)
     info.size, info.mtime, info.mode = len(content), 0, 0o644
+    header = info.tobuf(format=tarfile.USTAR_FORMAT)
     padding = b"\0" * ((512 - len(content) % 512) % 512)
-    return info.tobuf(format=tarfile.USTAR_FORMAT) + content + padding
+    return header, header + content + padding
+
+
+def tar_entry(name: str, content: bytes) -> bytes:
+    _, entry = _tar_parts(name, content)
+    return entry
 
 
 def no_output(canonical: Canonical) -> None:
@@ -136,15 +318,45 @@ def output_of(task: Callable[..., Any], arguments: tuple[Any, ...], canonical: C
     return task(canonical, *arguments)
 
 
-def package_tail_and_meta(canonical: Canonical) -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
-    """패키지 끝 파일과 complete.json 조립용 메타를 작업자 안에서 함께 만든다."""
-    meta = {
+def package_tail_files(
+    canonical: Canonical,
+    outputs: set[str] | frozenset[str] = frozenset({"package"}),
+    filename: str = "",
+    chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS,
+) -> list[tuple[str, bytes]]:
+    """패키지 끝 파일(search.json → canonical.json → [chunks.json] → [markdown.md])."""
+    files = tail_files(canonical)
+    if "chunks" in outputs:
+        items = chunk(
+            canonical,
+            ceiling=chunk_options.ceiling,
+            context_header=chunk_options.context_header,
+            table_format=chunk_options.table_format,
+            source_name=filename,
+        )
+        files.append(("chunks.json", _json({"schema_version": CHUNK_SCHEMA_VERSION, "chunks": items})))
+    if "markdown" in outputs:
+        files.append(("markdown.md", to_markdown(canonical).encode("utf-8")))
+    return files
+
+
+def complete_metadata_of(canonical: Canonical) -> dict[str, Any]:
+    return {
         "page_count": len(canonical.pages or ()),
         "toc": table_of_contents(canonical),
         "page_sizes": _page_sizes(canonical),
         "metadata": _known_metadata(canonical),
     }
-    return tail_files(canonical), meta
+
+
+def package_tail_and_meta(
+    canonical: Canonical,
+    outputs: set[str] | frozenset[str] = frozenset({"package"}),
+    filename: str = "",
+    chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS,
+) -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
+    """패키지 끝 파일과 complete.json 조립용 메타를 작업자 안에서 함께 만든다."""
+    return package_tail_files(canonical, outputs, filename, chunk_options), complete_metadata_of(canonical)
 
 
 def stream_pooled_package_files(
@@ -152,9 +364,16 @@ def stream_pooled_package_files(
     pages: Iterator[Page],
     images: Mapping[str, tuple[bytes, str]],
     finish_tail: Callable[[], tuple[list[tuple[str, bytes]], dict[str, Any]]],
+    *,
+    include_index: bool = False,
+    entries_index: Mapping[str, dict[str, Any]] | None = None,
+    image_options: ImageOptions = DEFAULT_IMAGE_OPTIONS,
 ) -> Iterator[tuple[str, bytes]]:
     """정본 객체를 서버 힙에 올리지 않고 docengine.package 규칙과 바이트까지 같은 패키지 흐름을 만든다."""
     digests: dict[str, str] = {}
+    page_images: dict[str, list[str]] = {}
+    use_webp = image_options.format == "webp"
+    prepared: dict[str, tuple[bytes, str]] = {}
 
     def recorded(name: str, content: bytes) -> tuple[str, bytes]:
         digests[name] = hashlib.sha256(content).hexdigest()
@@ -163,19 +382,51 @@ def stream_pooled_package_files(
     yield recorded("head.json", head)
     stored: set[str] = set()
     for page in pages:
-        yield recorded(f"pages/{page.page:04d}.svg", page_svg(page, images, _relative_href).encode("utf-8"))
+        refs_on_page: list[str] = []
+        seen_on_page: set[str] = set()
+        new_images: list[tuple[str, bytes]] = []
+        page_image_view: Mapping[str, tuple[bytes, str]] = prepared if use_webp else images
         for item in iter_draw_items(page.items):
-            if isinstance(item, Image) and item.ref in images and item.ref not in stored:
-                stored.add(item.ref)
-                data, media_type = images[item.ref]
-                yield recorded(_image_name(item.ref, media_type), data)
+            if isinstance(item, Image) and item.ref in images:
+                if use_webp:
+                    if item.ref not in prepared:
+                        raw_img, raw_mt = images[item.ref]
+                        prepared[item.ref] = transcode_image_to_webp(
+                            raw_img,
+                            raw_mt,
+                            max_side=image_options.max_side,
+                            quality=image_options.quality,
+                        )
+                    data, media_type = prepared[item.ref]
+                else:
+                    data, media_type = images[item.ref]
+                image_name = _image_name(item.ref, media_type)
+                if image_name not in seen_on_page:
+                    seen_on_page.add(image_name)
+                    refs_on_page.append(image_name)
+                if item.ref not in stored:
+                    stored.add(item.ref)
+                    new_images.append((image_name, data))
+        page_images[str(page.page)] = refs_on_page
+        yield recorded(f"pages/{page.page:04d}.svg", page_svg(page, page_image_view, _relative_href).encode("utf-8"))
+        for image_name, data in new_images:
+            yield recorded(image_name, data)
     tail, complete_meta = finish_tail()
     for name, content in tail:
         yield recorded(name, content)
-    yield "complete.json", _json({**complete_meta, "files": digests})
+    complete_payload: dict[str, Any] = {**complete_meta, "files": digests}
+    if include_index:
+        complete_payload["entries"] = dict(entries_index or {})
+        complete_payload["page_images"] = page_images
+    yield "complete.json", _json(complete_payload)
 
 
-def outputs_body(canonical: Canonical, outputs: set[str], filename: str) -> tuple[bytes, str]:
+def outputs_body(
+    canonical: Canonical,
+    outputs: set[str],
+    filename: str,
+    chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS,
+) -> tuple[bytes, str]:
     """(응답 본문, media type). 출력 하나는 그 형식 그대로, 여럿은 출력 이름을 키로 둔 JSON이다."""
     if outputs == {"canonical"}:
         return to_json(canonical).encode("utf-8"), "application/json"
@@ -187,21 +438,87 @@ def outputs_body(canonical: Canonical, outputs: set[str], filename: str) -> tupl
     if "markdown" in outputs:
         found["markdown"] = to_markdown(canonical)
     if "chunks" in outputs:
-        found["chunks"] = chunk(canonical, source_name=filename)
+        found["chunks"] = chunk(
+            canonical,
+            ceiling=chunk_options.ceiling,
+            context_header=chunk_options.context_header,
+            table_format=chunk_options.table_format,
+            source_name=filename,
+        )
     return bytes(JSONResponse(found["chunks"] if outputs == {"chunks"} else found).body), "application/json"
 
 
-def tar_chunks(
-    files: Iterator[tuple[str, bytes]],
+def encode_tar_chunks(
+    files: Iterable[tuple[str, bytes]],
+    *,
+    package_encoding: str = "identity",
+    seal: Callable[[str, bytes], bytes] | None = None,
+    entries_out: dict[str, dict[str, Any]] | None = None,
+) -> Iterator[bytes]:
+    """패키지 항목 목록을 C2-3 순서(원본 → gzip → 암호화 → USTAR)로 인코딩하고 실제 tar 오프셋을 기록한다."""
+    cursor = 0
+    for name, raw in files:
+        compressed = is_gzip_entry(name, package_encoding)
+        payload = gzip.compress(raw, compresslevel=GZIP_COMPRESSLEVEL, mtime=0) if compressed else raw
+        if seal is not None:
+            payload = seal(name, payload)
+        header, entry_bytes = _tar_parts(name, payload)
+        if entries_out is not None and name != "complete.json":
+            entries_out[name] = {
+                "offset": cursor + len(header),
+                "size": len(payload),
+                "raw_size": len(raw),
+                "encoding": "gzip" if compressed else "identity",
+                "encrypted": seal is not None,
+            }
+        cursor += len(entry_bytes)
+        yield entry_bytes
+    yield TAR_END
+
+
+def package_tar_chunks(
+    head: bytes,
+    pages: Iterator[Page],
+    images: Mapping[str, tuple[bytes, str]],
+    finish_tail: Callable[[], tuple[list[tuple[str, bytes]], dict[str, Any]]],
+    *,
+    package_encoding: str = "identity",
+    include_index: bool = False,
+    image_options: ImageOptions = DEFAULT_IMAGE_OPTIONS,
+    seal: Callable[[str, bytes], bytes] | None = None,
+    guard: Callable[[Iterator[tuple[str, bytes]]], Iterator[tuple[str, bytes]]] | None = None,
+) -> Iterator[bytes]:
+    """스트리밍 변환과 비동기 작업 API가 같은 tar 바이트를 내도록 패키지 흐름·압축·암호화·색인을 한 곳에서 조립한다."""
+    entries_index: dict[str, dict[str, Any]] | None = {} if include_index else None
+    files = stream_pooled_package_files(
+        head,
+        pages,
+        images,
+        finish_tail,
+        include_index=include_index,
+        entries_index=entries_index,
+        image_options=image_options,
+    )
+    if guard is not None:
+        files = guard(files)
+    return encode_tar_chunks(
+        files,
+        package_encoding=package_encoding,
+        seal=seal,
+        entries_out=entries_index,
+    )
+
+
+def tar_chunks_with_error(
+    chunks: Iterator[bytes],
     seal: Callable[[str, bytes], bytes] | None,
     on_failure: Callable[[ParseError], None],
 ) -> Iterator[bytes]:
-    """첫 쪽 뒤에는 상태 코드를 바꿀 수 없으므로 실패를 끝 항목 error.json으로 알린다(REQ-SRV-023)."""
+    """첫 쪽 뒤에는 상태 코드를 바꿀 수 없으므로 실패를 압축하지 않은 끝 항목 error.json으로 알린다(REQ-SRV-023·C2-3)."""
     try:
-        for name, content in files:
-            yield tar_entry(name, seal(name, content) if seal else content)
+        yield from chunks
     except ParseError as error:
         on_failure(error)
         report = json.dumps({"error": error.code.value, "message": error.message}, ensure_ascii=False).encode("utf-8")
         yield tar_entry("error.json", seal("error.json", report) if seal else report)
-    yield TAR_END
+        yield TAR_END

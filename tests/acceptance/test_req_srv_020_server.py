@@ -88,9 +88,11 @@ def test_req_srv_022_canonical_alone_is_json() -> None:
 
 
 @pytest.mark.corpus
-def test_req_srv_022_package_with_understanding_output_is_missing_component() -> None:
+def test_req_srv_022_package_with_understanding_output_bundles_markdown() -> None:
     response = convert(client(), "package,markdown")
-    assert (response.status_code, response.json()["error"]) == (501, "MISSING_COMPONENT")
+    assert response.status_code == 200 and response.headers["content-type"] == "application/x-tar"
+    names = tar_names(response.content)
+    assert {"head.json", "pages/0001.svg", "canonical.json", "markdown.md", "complete.json"} <= set(names)
 
 
 def convert_json(test_client: TestClient) -> Canonical:
@@ -355,7 +357,7 @@ def test_req_api_043_openapi_document_matches_routes_and_health_shape() -> None:
     health = Draft202012Validator({"$ref": "#/components/schemas/Health", "components": {"schemas": schemas}})
     assert list(health.iter_errors(TestClient(app).get("/v1/health").json())) == []
     error = Draft202012Validator({"$ref": "#/components/schemas/Error", "components": {"schemas": schemas}})
-    assert list(error.iter_errors(convert(TestClient(app), "package,markdown").json())) == []
+    assert list(error.iter_errors(convert(TestClient(app), "unknown").json())) == []
 
 
 def test_req_srv_020_large_upload_is_not_spooled_to_a_disk_file(monkeypatch: Any) -> None:

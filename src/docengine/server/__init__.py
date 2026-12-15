@@ -11,6 +11,7 @@ import contextlib
 import gc
 import hashlib
 import hmac
+import importlib.util
 import json
 import logging
 import math
@@ -41,7 +42,7 @@ from starlette.types import Receive, Scope, Send
 
 from docengine.engines import REGISTRY, CappedCall, EngineOptions, Finish, detect
 from docengine.engines import run as _DEFAULT_RUN
-from docengine.engines.image.models import MODEL_DIR_ENV
+from docengine.engines.image.models import MODEL_DIR_ENV, ocr_model_tag
 from docengine.engines.worker import configure_server_allocator, release_unused_heap
 from docengine.errors import ERROR_CODES, ErrorCode, ParseError
 from docengine.link import find_text, hit_test, locate, locate_cell
@@ -57,9 +58,7 @@ from docengine.model.versions import parse_signature, view_signature
 from docengine.package import (
     file_sealer,
     read_package,
-    stream_files,
     stream_head,
-    tail_files,
 )
 from docengine.server.jobs import (
     DEFAULT_JOB_RETENTION_SECONDS,
@@ -85,6 +84,9 @@ from docengine.server.outputs import (
     BadField as _BadField,
 )
 from docengine.server.outputs import (
+    complete_metadata_of as _complete_metadata_of,
+)
+from docengine.server.outputs import (
     no_output as _no_output,
 )
 from docengine.server.outputs import (
@@ -97,13 +99,16 @@ from docengine.server.outputs import (
     package_tail_and_meta as _package_tail_and_meta,
 )
 from docengine.server.outputs import (
+    package_tail_files as _package_tail_files,
+)
+from docengine.server.outputs import (
+    package_tar_chunks as _package_tar_chunks,
+)
+from docengine.server.outputs import (
     parse_convert_form as _parse_convert_form,
 )
 from docengine.server.outputs import (
-    stream_pooled_package_files as _stream_pooled_package_files,
-)
-from docengine.server.outputs import (
-    tar_chunks as _tar_chunks,
+    tar_chunks_with_error as _tar_chunks_with_error,
 )
 from docengine.server.pool import (
     DEFAULT_MAX_JOBS_PER_WORKER,
@@ -120,6 +125,7 @@ from docengine.view.text_layer import page_view_from_json
 
 # 기존 시험이 docengine.server.run을 monkeypatch해 대역 엔진을 주입하므로 모듈 이름을 유지한다.
 run = _DEFAULT_RUN
+_logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 SIGNATURE_HEADER = "x-docengine-signature"
@@ -128,7 +134,14 @@ SEND_GRACE_SECONDS = 10.0
 #: 자리·공유 결과를 기다리다 멈춤 요청을 알아채는 주기. 검증 안 됨: 사람이 느끼지 못할 만큼 짧게 잡은 값.
 WAIT_POLL_SECONDS = 0.05
 Converted = tuple[Canonical, dict[str, tuple[bytes, str]]]
-_MEDIA_TYPES = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "bmp": "image/bmp", "svg": "image/svg+xml"}
+_MEDIA_TYPES = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "gif": "image/gif",
+    "bmp": "image/bmp",
+    "svg": "image/svg+xml",
+    "webp": "image/webp",
+}
 
 ENV_MAX_ACTIVE = "DOCENGINE_SERVER_MAX_ACTIVE"
 ENV_MAX_WAITING = "DOCENGINE_SERVER_MAX_WAITING"
@@ -995,20 +1008,28 @@ class _DrainState:
             work.stop(reason)
 
 
+def _image_extra_available() -> bool:
+    """onnxruntime 등을 실제로 적재하지 않고 image 설치 묶음 존재 여부만 확인한다."""
+    try:
+        return all(importlib.util.find_spec(name) is not None for name in ("numpy", "onnxruntime", "PIL", "yaml"))
+    except (ModuleNotFoundError, ValueError):
+        # 설치 묶음을 막거나 sys.modules에 None을 둔 환경은 없는 경우와 같게 다룬다.
+        return False
+
+
 def _detect_server_ocr_tag() -> str | None:
-    """서버 시작 시 한 번 OCR 모델 폴더와 image extras를 검증해 서명 표지를 정한다."""
+    """서버 시작 시 한 번 image extras와 OCR 모델 세 파일을 onnxruntime 적재 없이 검증해 표지를 정한다."""
     folder = os.environ.get(MODEL_DIR_ENV)
     if not folder:
         return None
-    try:
-        from docengine.engines.image.ocr import ocr_model_tag
-    except ImportError:
-        # image extras가 없는 서버는 OCR이 꺼진 상태(ocroff)로 서명을 낸다.
+    if not _image_extra_available():
+        _logger.warning("image 설치 묶음이 없어 OCR 없이(ocroff) 시작한다")
         return None
     try:
         return ocr_model_tag(Path(folder))
-    except (ParseError, OSError):
-        # 모델 파일이 없거나 손상되면 서버 기동을 막지 않고 ocroff 표지로 동작한다.
+    except (ParseError, OSError) as error:
+        # 모델 파일이 없거나 해시가 틀리면 서버 기동을 막지 않고 이유를 한 줄 남긴 뒤 ocroff로 시작한다.
+        _logger.warning("OCR 모델 검증에 실패해 ocroff로 시작한다: %s", error)
         return None
 
 
@@ -1356,9 +1377,14 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             use_conditional = ready is None and config.retention_seconds == 0 and run is _DEFAULT_RUN
             first_page = None
             if "package" in outputs:
-                work.plan_output(_package_tail_and_meta if use_conditional else tail_files)
+                work.plan_output(
+                    _package_tail_and_meta if use_conditional else _package_tail_files,
+                    outputs,
+                    filename,
+                    parsed.chunk_options,
+                )
             else:
-                work.plan_output(_outputs_body, outputs, filename)
+                work.plan_output(_outputs_body, outputs, filename, parsed.chunk_options)
             if ready is None:
                 assert flight is not None
                 want_cb: CanonicalNeeded | None = (
@@ -1403,20 +1429,35 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                     picture_layout=parsed.picture_layout,
                 ),
                 view_signature=view_signature(),
+                package_encoding=parsed.package_encoding,
             )
             if use_conditional and work.is_pooled_engine:
 
-                def finish_pooled_package() -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
+                def finish_package_tail() -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
                     conclude_pooled_unretained()
                     produced: tuple[list[tuple[str, bytes]], dict[str, Any]] = work.produce(None)
                     return produced
-
-                files = work.guarded(_stream_pooled_package_files(head, pages, images, finish_pooled_package))
             else:
-                files = work.guarded(stream_files(head, pages, images, conclude_conversion, work.produce))
+
+                def finish_package_tail() -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
+                    canonical = conclude_conversion()
+                    tail: list[tuple[str, bytes]] = work.produce(canonical)
+                    return tail, _complete_metadata_of(canonical)
+
+            chunks = _package_tar_chunks(
+                head,
+                pages,
+                images,
+                finish_package_tail,
+                package_encoding=parsed.package_encoding,
+                include_index=parsed.include_index,
+                image_options=parsed.image_options,
+                seal=seal,
+                guard=work.guarded,
+            )
             handed_off = True
             return _PackageResponse(
-                _tar_chunks(files, seal, count_stream_failure),
+                _tar_chunks_with_error(chunks, seal, count_stream_failure),
                 send_deadline,
                 end_request,
                 on_sent=lambda: drain.leave_convert(work),
@@ -1571,6 +1612,10 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 ocr_images=parsed.ocr_images,
                 ocr_furniture_pictures=parsed.ocr_furniture_pictures,
                 picture_layout=parsed.picture_layout,
+                chunk_options=parsed.chunk_options,
+                package_encoding=parsed.package_encoding,
+                include_index=parsed.include_index,
+                image_options=parsed.image_options,
                 request_id=log_ctx.request_id if log_ctx is not None else None,
             )
             if log_ctx is not None:

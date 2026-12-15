@@ -1,0 +1,511 @@
+"""REQ-SRV-040: WebP 축소(image_format·image_max_side·image_quality), 그림 이름·href, 예외 폴백, Pillow 501(C2-4, A2-1·A2-3)."""
+
+from __future__ import annotations
+
+import asyncio
+import builtins
+import dataclasses
+import gzip
+import hashlib
+import io
+import json
+import re
+import tarfile
+import threading
+import time
+from typing import Any
+
+import numpy as np
+import pytest
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from external_inputs import corpus_root
+from PIL import Image as PilImage
+from starlette.testclient import TestClient
+from test_req_eng_001_engine_interface import PDF_BYTES, blank_page, canonical_of
+
+import docengine.server
+from docengine import api
+from docengine.model import FormatCode, Image
+from docengine.package import NONCE_BYTES, _image_name
+from docengine.server import ServerConfig, create_app
+
+CORPUS = corpus_root()
+LARGE_PNG_HWP = CORPUS / "oss/rhwp/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp"
+HREF_PATTERN = re.compile(r'href="\.\./(images/[^"]+)"')
+
+
+def _tar_entries(raw: bytes) -> list[tuple[str, bytes]]:
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+        return [(m.name, archive.extractfile(m).read()) for m in archive.getmembers()]  # type: ignore[union-attr]
+
+
+def _wait_job_done(client: TestClient, status_url: str, timeout: float = 60.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        snapshot: dict[str, Any] = client.get(status_url).json()
+        if snapshot["status"] in ("succeeded", "failed", "cancelled"):
+            return snapshot
+        time.sleep(0.05)
+    raise AssertionError("작업이 제한 시간 안에 끝나지 않았다")
+
+
+def _pdf_with_4000x3000_png() -> bytes:
+    """4,000×3,000 RGB 그림 XObject를 담은 1쪽 PDF를 만든다."""
+    import zlib
+
+    # 세로·가로 계조 + 블록 무늬로 PNG 크기는 크고 WebP 축소 효과는 분명하게 만든다.
+    y = np.arange(3000, dtype=np.uint16)[:, None]
+    x = np.arange(4000, dtype=np.uint16)[None, :]
+    arr = np.empty((3000, 4000, 3), dtype=np.uint8)
+    arr[:, :, 0] = ((x * 255) // 4000).astype(np.uint8)
+    arr[:, :, 1] = ((y * 255) // 3000).astype(np.uint8)
+    arr[:, :, 2] = (((x // 16) * 17 + (y // 16) * 31) % 256).astype(np.uint8)
+    compressed = zlib.compress(arr.tobytes(), level=1)
+
+    content = b"q 400 0 0 300 72 400 cm /Im0 Do Q\n"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>",
+        (
+            b"<< /Type /XObject /Subtype /Image /Width 4000 /Height 3000 "
+            b"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode "
+            b"/Length " + str(len(compressed)).encode() + b" >>\nstream\n" + compressed + b"\nendstream"
+        ),
+        b"<< /Length " + str(len(content)).encode() + b" >>\nstream\n" + content + b"\nendstream",
+    ]
+    pdf = bytearray(b"%PDF-1.4\n")
+    offs = []
+    for i, obj in enumerate(objects, 1):
+        offs.append(len(pdf))
+        pdf += f"{i} 0 obj\n".encode() + obj + b"\nendobj\n"
+    xref = len(pdf)
+    pdf += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    for off in offs:
+        pdf += f"{off:010d} 00000 n \n".encode()
+    pdf += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return bytes(pdf)
+
+
+def _make_image_bytes(
+    width: int,
+    height: int,
+    fmt: str,
+    *,
+    mode: str = "RGB",
+    exif_orientation: int | None = None,
+    noisy: bool = True,
+) -> bytes:
+    if noisy:
+        rng = np.random.default_rng(42)
+        channels = 4 if mode == "RGBA" else 3
+        data = rng.integers(0, 256, size=(height, width, channels), dtype=np.uint8)
+        if mode == "RGBA":
+            data[:, :, 3] = np.linspace(40, 220, width, dtype=np.uint8)[None, :]
+        img = PilImage.fromarray(data, mode=mode)
+    else:
+        color: tuple[int, ...] = (120, 180, 240, 128) if mode == "RGBA" else (120, 180, 240)
+        img = PilImage.new(mode, (width, height), color)
+    buf = io.BytesIO()
+    save_kwargs: dict[str, Any] = {}
+    if exif_orientation is not None:
+        exif = img.getexif()
+        exif[0x0112] = exif_orientation
+        save_kwargs["exif"] = exif.tobytes()
+    img.save(buf, format=fmt, **save_kwargs)
+    return buf.getvalue()
+
+
+def test_req_srv_040_a2_3_4000x3000_png_downscales_to_webp_and_updates_svg_href_and_a2_1_combined() -> None:
+    pdf_bytes = _pdf_with_4000x3000_png()
+    key = bytes(range(32))
+    app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
+    with TestClient(app) as client:
+        orig_resp = client.post("/v1/convert", files={"file": ("big4k.pdf", pdf_bytes)}, data={"outputs": "package"})
+        assert orig_resp.status_code == 200, orig_resp.text
+        orig_files = dict(api.open_package(orig_resp.content))
+        orig_imgs = [n for n in orig_files if n.startswith("images/")]
+        assert len(orig_imgs) == 1 and orig_imgs[0].endswith(".png")
+        orig_ref = orig_imgs[0].removeprefix("images/").removesuffix(".png")
+        with PilImage.open(io.BytesIO(orig_files[orig_imgs[0]])) as im:
+            assert im.size == (4000, 3000)
+
+        webp_resp = client.post(
+            "/v1/convert",
+            files={"file": ("big4k.pdf", pdf_bytes)},
+            data={"outputs": "package", "image_format": "webp", "image_max_side": "2000", "include_index": "true"},
+        )
+        assert webp_resp.status_code == 200, webp_resp.text
+        webp_files = dict(api.open_package(webp_resp.content))
+        webp_imgs = [n for n in webp_files if n.startswith("images/")]
+        assert webp_imgs == [f"images/{orig_ref}.webp"]
+        with PilImage.open(io.BytesIO(webp_files[webp_imgs[0]])) as im:
+            assert im.format == "WEBP"
+            assert max(im.size) <= 2000
+            assert im.size == (2000, 1500)
+        assert len(webp_files[webp_imgs[0]]) < len(orig_files[orig_imgs[0]])
+
+        svg_text = webp_files["pages/0001.svg"].decode("utf-8")
+        assert f'href="../images/{orig_ref}.webp"' in svg_text
+        assert f'href="../images/{orig_ref}.png"' not in svg_text
+
+        complete = json.loads(webp_files["complete.json"])
+        assert complete["files"][f"images/{orig_ref}.webp"] == hashlib.sha256(webp_files[webp_imgs[0]]).hexdigest()
+        assert complete["page_images"]["1"] == [f"images/{orig_ref}.webp"]
+
+        # 정본 안의 그림 ref(원본 바이트 SHA-256)는 바꾸지 않는다(C2-4).
+        canonical_obj = json.loads(webp_files["canonical.json"])
+        page_refs = [item["ref"] for item in canonical_obj["pages"][0]["items"] if item.get("type") == "image"]
+        assert page_refs == [orig_ref]
+
+        # A2-1 전체 조합: include_index=true + package_encoding=gzip + image_format=webp + key.
+        combo_resp = client.post(
+            "/v1/convert",
+            files={"file": ("big4k.pdf", pdf_bytes)},
+            data={
+                "outputs": "package",
+                "include_index": "true",
+                "package_encoding": "gzip",
+                "image_format": "webp",
+                "image_max_side": "2000",
+                "key": key.hex(),
+            },
+        )
+        assert combo_resp.status_code == 200, combo_resp.text
+        tar_bytes = combo_resp.content
+        raw_tar = _tar_entries(tar_bytes)
+        cipher = AESGCM(key)
+        complete_plain = cipher.decrypt(raw_tar[-1][1][:NONCE_BYTES], raw_tar[-1][1][NONCE_BYTES:], b"complete.json")
+        combo_complete = json.loads(complete_plain)
+        for name, meta in combo_complete["entries"].items():
+            sliced = tar_bytes[meta["offset"] : meta["offset"] + meta["size"]]
+            decrypted = cipher.decrypt(sliced[:NONCE_BYTES], sliced[NONCE_BYTES:], name.encode("utf-8"))
+            restored = gzip.decompress(decrypted) if meta["encoding"] == "gzip" else decrypted
+            assert hashlib.sha256(restored).hexdigest() == combo_complete["files"][name]
+        combo_opened = dict(api.open_package(tar_bytes, key=key))
+        assert f"images/{orig_ref}.webp" in combo_opened
+
+
+@pytest.mark.corpus
+def test_req_srv_040_real_hwp_with_large_png_shrinks_and_matches_jobs_tar_bytes() -> None:
+    assert LARGE_PNG_HWP.is_file(), f"HWP 표본 {LARGE_PNG_HWP}이 없다"
+    raw_doc = LARGE_PNG_HWP.read_bytes()
+    fields = {
+        "outputs": "package",
+        "image_format": "webp",
+        "image_max_side": "2000",
+        "image_quality": "85",
+        "package_encoding": "gzip",
+        "include_index": "true",
+    }
+    app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
+    with TestClient(app) as client:
+        orig_files = dict(
+            api.open_package(
+                client.post(
+                    "/v1/convert", files={"file": (LARGE_PNG_HWP.name, raw_doc)}, data={"outputs": "package"}
+                ).content
+            )
+        )
+        large_refs = []
+        for name, raw_img in orig_files.items():
+            if name.startswith("images/") and name.endswith(".png"):
+                with PilImage.open(io.BytesIO(raw_img)) as im:
+                    if max(im.size) > 2000:
+                        large_refs.append(name.removeprefix("images/").removesuffix(".png"))
+        assert large_refs, "긴 변 2000px 초과 PNG가 표본에 없다"
+
+        conv = client.post("/v1/convert", files={"file": (LARGE_PNG_HWP.name, raw_doc)}, data=fields)
+        assert conv.status_code == 200, conv.text
+        submitted = client.post("/v1/jobs", files={"file": (LARGE_PNG_HWP.name, raw_doc)}, data=fields)
+        assert submitted.status_code == 202
+        urls = submitted.json()
+        assert _wait_job_done(client, urls["status_url"])["status"] == "succeeded"
+        job_tar = client.get(urls["result_url"]).content
+        assert conv.content == job_tar
+
+        opened = dict(api.open_package(conv.content))
+        complete = json.loads(opened["complete.json"])
+        for ref in large_refs:
+            webp_name = f"images/{ref}.webp"
+            assert webp_name in opened
+            with PilImage.open(io.BytesIO(opened[webp_name])) as im:
+                assert im.format == "WEBP"
+                assert max(im.size) <= 2000
+            assert len(opened[webp_name]) < len(orig_files[f"images/{ref}.png"])
+            assert any(webp_name in imgs for imgs in complete["page_images"].values())
+
+
+def test_req_srv_040_webp_edge_cases_exif_alpha_60m_fallback_corrupt_and_passthrough(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _image_name("abc", "image/webp") == "images/abc.webp"
+
+    # 1) 6,000만 화소 초과 PNG(10,000×6,001 = 60,010,000): 디코딩(exif_transpose) 전에 원본 유지.
+    huge_img = PilImage.new("1", (10_000, 6_001), 0)
+    huge_buf = io.BytesIO()
+    huge_img.save(huge_buf, format="PNG")
+    huge_png = huge_buf.getvalue()
+    from PIL import ImageOps
+
+    from docengine.server import outputs as server_outputs
+
+    transcode_fn = getattr(server_outputs, "transcode_image_to_webp", None)
+    assert callable(transcode_fn), "server.outputs.transcode_image_to_webp가 없다"
+    transposed_sizes: list[tuple[int, int]] = []
+    real_transpose = ImageOps.exif_transpose
+
+    def spy_transpose(im: PilImage.Image) -> PilImage.Image:
+        transposed_sizes.append(im.size)
+        return real_transpose(im)
+
+    monkeypatch.setattr(ImageOps, "exif_transpose", spy_transpose)
+    assert transcode_fn(huge_png, "image/png", max_side=2000, quality=85) == (huge_png, "image/png")
+    assert transposed_sizes == []
+    monkeypatch.setattr(ImageOps, "exif_transpose", real_transpose)
+
+    # 2) EXIF 회전(Orientation=6, 90도 시계방향): 600×300 -> 회전 후 300×600 -> max_side=300이면 150×300.
+    exif_jpg = _make_image_bytes(600, 300, "JPEG", mode="RGB", exif_orientation=6, noisy=True)
+
+    # 3) 알파 채널 있는 PNG(RGBA 유지) + 불투명 BMP·TIFF(RGB 변환).
+    rgba_png = _make_image_bytes(400, 300, "PNG", mode="RGBA", noisy=True)
+    bmp_bytes = _make_image_bytes(400, 300, "BMP", mode="RGB", noisy=True)
+    tiff_bytes = _make_image_bytes(400, 300, "TIFF", mode="RGB", noisy=True)
+
+    # 4) 결과가 원본 이상인 1비트 체크무늬 PNG(PNG 105B vs WebP ~8.7KB) -> 원본 유지.
+    checker = PilImage.new("1", (200, 200), 0)
+    checker_px = checker.load()
+    assert checker_px is not None
+    for y in range(200):
+        for x in range(200):
+            checker_px[x, y] = (x + y) & 1
+    checker_buf = io.BytesIO()
+    checker.save(checker_buf, format="PNG", optimize=True)
+    tiny_png = checker_buf.getvalue()
+
+    # 5) 풀지 못하는 손상 PNG -> 원본 유지.
+    corrupt_png = b"\x89PNG\r\n\x1a\ncorrupt-payload-bytes"
+
+    # 6) 대상 밖 형식(GIF·SVG·WebP) -> 바이트 그대로 유지(WebP는 확장자 .webp).
+    gif_buf = io.BytesIO()
+    PilImage.new("RGB", (300, 300), (10, 20, 30)).save(gif_buf, format="GIF")
+    gif_bytes = gif_buf.getvalue()
+    svg_bytes = b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'
+    webp_buf = io.BytesIO()
+    PilImage.new("RGB", (500, 500), (20, 40, 60)).save(webp_buf, format="WEBP", quality=90)
+    orig_webp = webp_buf.getvalue()
+
+    samples = [
+        ("huge", huge_png, "image/png"),
+        ("exif", exif_jpg, "image/jpeg"),
+        ("rgba", rgba_png, "image/png"),
+        ("bmp", bmp_bytes, "image/bmp"),
+        ("tiff", tiff_bytes, "image/tiff"),
+        ("tiny", tiny_png, "image/png"),
+        ("corrupt", corrupt_png, "image/png"),
+        ("gif", gif_bytes, "image/gif"),
+        ("svg", svg_bytes, "image/svg+xml"),
+        ("webp", orig_webp, "image/webp"),
+    ]
+    refs: dict[str, str] = {}
+    images_map: dict[str, tuple[bytes, str]] = {}
+    draw_items = []
+    for idx, (label, data, mt) in enumerate(samples):
+        ref = hashlib.sha256(data).hexdigest()
+        refs[label] = ref
+        images_map[ref] = (data, mt)
+        draw_items.append(Image(f"s0/p{idx}", (0.0, float(idx * 10), 10.0, float(idx * 10 + 10)), ref, mt))
+    page = dataclasses.replace(blank_page(1), items=tuple(draw_items))
+
+    class _EdgeRun:
+        def __init__(self) -> None:
+            self.pages = (page,)
+            self.images = images_map
+
+        def __iter__(self) -> Any:
+            return iter(self.pages)
+
+        def result(self) -> Any:
+            return canonical_of("edge", FormatCode.PDF, self.pages)
+
+        def kill(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(docengine.server, "run", lambda *_a, **_kw: _EdgeRun())
+    app = create_app(ServerConfig(max_active=1, retention_seconds=60.0, ready_interval_seconds=3600.0))
+    with TestClient(app) as client:
+        resp_webp = client.post(
+            "/v1/convert",
+            files={"file": ("edge.pdf", PDF_BYTES)},
+            data={
+                "outputs": "package",
+                "image_format": "webp",
+                "image_max_side": "300",
+                "image_quality": "80",
+                "include_index": "true",
+            },
+        )
+        assert resp_webp.status_code == 200, resp_webp.text
+        files = dict(api.open_package(resp_webp.content))
+        svg_text = files["pages/0001.svg"].decode("utf-8")
+
+        # 6000만 화소 초과: 원본 PNG 유지.
+        assert files[f"images/{refs['huge']}.png"] == huge_png
+        assert f'href="../images/{refs["huge"]}.png"' in svg_text
+
+        # EXIF 회전 선반영 후 300 축소 -> 150×300 WebP.
+        exif_out = files[f"images/{refs['exif']}.webp"]
+        with PilImage.open(io.BytesIO(exif_out)) as im:
+            assert im.format == "WEBP"
+            assert im.size == (150, 300)
+            assert im.mode == "RGB"
+
+        # RGBA PNG -> RGBA WebP.
+        with PilImage.open(io.BytesIO(files[f"images/{refs['rgba']}.webp"])) as im:
+            assert im.format == "WEBP"
+            assert im.mode == "RGBA"
+            assert im.size == (300, 225)
+
+        # BMP·TIFF -> RGB WebP.
+        for label in ("bmp", "tiff"):
+            with PilImage.open(io.BytesIO(files[f"images/{refs[label]}.webp"])) as im:
+                assert im.format == "WEBP"
+                assert im.mode == "RGB"
+                assert im.size == (300, 225)
+
+        # 결과가 원본 이상(tiny), 손상(corrupt), 비대상(gif·svg·webp) -> 원본 바이트 유지.
+        assert files[f"images/{refs['tiny']}.png"] == tiny_png
+        assert files[f"images/{refs['corrupt']}.png"] == corrupt_png
+        assert files[f"images/{refs['gif']}.gif"] == gif_bytes
+        assert files[f"images/{refs['svg']}.svg"] == svg_bytes
+        assert files[f"images/{refs['webp']}.webp"] == orig_webp
+
+        # 같은 보관 결과에 image_format=original 요청 시 원본 PNG를 그대로 받는다(결과 공유 키 미분리, 원본 images 미변조).
+        resp_orig = client.post(
+            "/v1/convert",
+            files={"file": ("edge.pdf", PDF_BYTES)},
+            data={"outputs": "package"},
+        )
+        assert resp_orig.status_code == 200
+        assert app.state.retained.size() == 1
+        orig_files = dict(api.open_package(resp_orig.content))
+        assert orig_files[f"images/{refs['rgba']}.png"] == rgba_png
+        assert orig_files[f"images/{refs['webp']}.webp"] == orig_webp
+
+
+def test_req_srv_040_missing_pillow_returns_501_before_starting_conversion(monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[str] = []
+
+    def fail_if_started(*_args: Any, **_kwargs: Any) -> Any:
+        started.append("called")
+        raise AssertionError("Pillow가 없을 때 변환을 시작하면 안 된다")
+
+    monkeypatch.setattr(docengine.server, "run", fail_if_started)
+
+    real_import = builtins.__import__
+
+    def fake_import(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "PIL" or name.startswith("PIL."):
+            raise ImportError("No module named 'PIL'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+    app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
+    client = TestClient(app)
+    for endpoint in ("/v1/convert", "/v1/jobs"):
+        resp = client.post(
+            endpoint,
+            files={"file": ("a.pdf", PDF_BYTES)},
+            data={"outputs": "package", "image_format": "webp"},
+        )
+        assert resp.status_code == 501, (endpoint, resp.status_code, resp.text)
+        assert resp.json()["error"] == "MISSING_COMPONENT"
+    assert started == []
+
+
+def test_req_srv_040_webp_conversion_does_not_run_on_event_loop_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    from docengine.server import outputs as server_outputs
+
+    big_png = _make_image_bytes(600, 400, "PNG", mode="RGB", noisy=True)
+    ref = hashlib.sha256(big_png).hexdigest()
+    page = dataclasses.replace(blank_page(1), items=(Image("s0/p0", (0.0, 0.0, 100.0, 100.0), ref, "image/png"),))
+
+    class _OneImgRun:
+        def __init__(self) -> None:
+            self.pages = (page,)
+            self.images = {ref: (big_png, "image/png")}
+
+        def __iter__(self) -> Any:
+            return iter(self.pages)
+
+        def result(self) -> Any:
+            return canonical_of("loopcheck", FormatCode.PDF, self.pages)
+
+        def kill(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(docengine.server, "run", lambda *_a, **_kw: _OneImgRun())
+
+    transcode_fn = getattr(server_outputs, "transcode_image_to_webp", None)
+    assert callable(transcode_fn), "server.outputs.transcode_image_to_webp가 없다"
+    in_running_loop: list[bool] = []
+    threads_seen: list[int] = []
+
+    def spy_transcode(*args: Any, **kwargs: Any) -> Any:
+        threads_seen.append(threading.get_ident())
+        try:
+            asyncio.get_running_loop()
+            in_running_loop.append(True)
+        except RuntimeError:
+            in_running_loop.append(False)
+        return transcode_fn(*args, **kwargs)
+
+    monkeypatch.setattr(server_outputs, "transcode_image_to_webp", spy_transcode)
+    app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
+    with TestClient(app) as client:
+        resp = client.post(
+            "/v1/convert",
+            files={"file": ("a.pdf", PDF_BYTES)},
+            data={"outputs": "package", "image_format": "webp", "image_max_side": "300"},
+        )
+        assert resp.status_code == 200
+    assert threads_seen, "transcode_image_to_webp가 호출되지 않았다"
+    assert in_running_loop == [False]
+
+
+@pytest.mark.parametrize("endpoint", ["/v1/convert", "/v1/jobs"])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("image_format", "avif"),
+        ("image_format", "WEBP"),
+        ("image_format", ""),
+        ("image_max_side", "255"),
+        ("image_max_side", "8193"),
+        ("image_max_side", "abc"),
+        ("image_max_side", "2000.5"),
+        ("image_quality", "0"),
+        ("image_quality", "101"),
+        ("image_quality", "-5"),
+        ("image_quality", "high"),
+    ],
+)
+def test_req_srv_040_invalid_image_options_return_400_bad_request(endpoint: str, field: str, value: str) -> None:
+    app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
+    client = TestClient(app)
+    resp = client.post(
+        endpoint,
+        files={"file": ("note.txt", b"hello\n")},
+        data={"outputs": "package", field: value},
+    )
+    assert resp.status_code == 400
+    body = resp.json()
+    assert body["error"] == "BAD_REQUEST"
+    assert field in body["message"]

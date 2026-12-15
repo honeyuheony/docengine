@@ -26,12 +26,15 @@ from docengine.model import FormatCode, Page
 from docengine.model.versions import parse_signature, view_signature
 from docengine.package import file_sealer, stream_head
 from docengine.server.outputs import (
-    TAR_END,
+    DEFAULT_CHUNK_OPTIONS,
+    DEFAULT_IMAGE_OPTIONS,
+    ChunkOptions,
+    ImageOptions,
+    PackageEncoding,
     output_of,
     outputs_body,
     package_tail_and_meta,
-    stream_pooled_package_files,
-    tar_entry,
+    package_tar_chunks,
 )
 from docengine.server.pool import PRIORITY_JOB, PooledEngineRun, WorkerPool
 
@@ -89,6 +92,10 @@ class _JobRecord:
     ocr_images: bool = True
     ocr_furniture_pictures: bool = True
     picture_layout: bool = False
+    chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS
+    package_encoding: PackageEncoding = "identity"
+    include_index: bool = False
+    image_options: ImageOptions = DEFAULT_IMAGE_OPTIONS
     status: str = "queued"
     created_at: str = ""
     started_at: str | None = None
@@ -269,6 +276,10 @@ class JobStore:
         ocr_images: bool = True,
         ocr_furniture_pictures: bool = True,
         picture_layout: bool = False,
+        chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS,
+        package_encoding: PackageEncoding = "identity",
+        include_index: bool = False,
+        image_options: ImageOptions = DEFAULT_IMAGE_OPTIONS,
         request_id: str | None = None,
     ) -> dict[str, str]:
         self.ensure_started()
@@ -300,6 +311,10 @@ class JobStore:
                 ocr_images=ocr_images,
                 ocr_furniture_pictures=ocr_furniture_pictures,
                 picture_layout=picture_layout,
+                chunk_options=chunk_options,
+                package_encoding=package_encoding,
+                include_index=include_index,
+                image_options=image_options,
                 status="queued",
                 created_at=now_iso,
             )
@@ -608,9 +623,9 @@ class JobStore:
         try:
             wants_package = "package" in job.outputs
             if wants_package:
-                finish = partial(output_of, package_tail_and_meta, ())
+                finish = partial(output_of, package_tail_and_meta, (job.outputs, job.filename, job.chunk_options))
             else:
-                finish = partial(output_of, outputs_body, (job.outputs, job.filename))
+                finish = partial(output_of, outputs_body, (job.outputs, job.filename, job.chunk_options))
 
             handle = self._pool.run(
                 data,
@@ -656,6 +671,7 @@ class JobStore:
                         picture_layout=job.picture_layout,
                     ),
                     view_signature=view_signature(),
+                    package_encoding=job.package_encoding,
                 )
 
                 def finish_tail() -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
@@ -666,18 +682,25 @@ class JobStore:
 
                 seal = file_sealer(job.package_key) if job.package_key is not None else None
                 buffer = bytearray()
-                for name, content in stream_pooled_package_files(head, all_pages, handle.images, finish_tail):
+                for chunk_bytes in package_tar_chunks(
+                    head,
+                    all_pages,
+                    handle.images,
+                    finish_tail,
+                    package_encoding=job.package_encoding,
+                    include_index=job.include_index,
+                    image_options=job.image_options,
+                    seal=seal,
+                ):
                     if job.stop_event.is_set():
                         raise ParseError(ErrorCode.BUSY, "작업이 중단됐다")
-                    entry = tar_entry(name, seal(name, content) if seal else content)
-                    if len(buffer) + len(entry) + len(TAR_END) > self._store_max_bytes:
+                    if len(buffer) + len(chunk_bytes) > self._store_max_bytes:
                         buffer.clear()
                         raise ParseError(
                             ErrorCode.LIMIT_EXCEEDED,
                             f"작업 결과 크기가 메모리 보관 총량 상한({self._store_max_bytes}바이트)을 넘었다",
                         )
-                    buffer += entry
-                buffer += TAR_END
+                    buffer += chunk_bytes
                 result_body = bytes(buffer)
                 result_media_type = "application/x-tar"
         except ParseError as error:
