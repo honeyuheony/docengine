@@ -258,7 +258,7 @@ uv run docengine --help
 | `GET /v1/health`, `GET /v1/ready` | 살아 있음과 파싱·뷰 서명(`parse_signature`·`view_signature`), 형식별 실제 변환으로 확인한 준비 상태 |
 | `GET /metrics` | 운영 지표(Prometheus 텍스트) |
 
-- **요청 옵션(`/v1/convert`·`/v1/jobs`)**: 선택 폼 필드로 그림 OCR(`ocr_images`·`ocr_furniture_pictures`·`picture_layout`), 청크(`chunk_ceiling`·`chunk_context_header`·`chunk_table_format`, `chunks` 요청 시 적용), 패키지(`package_encoding`·`include_index`·`image_format`·`image_max_side`·`image_quality`, `package` 요청 시 적용)를 지정할 수 있다. 자세한 허용 값과 기본값은 [docs/spec/openapi.yaml](docs/spec/openapi.yaml)과 [docs/release/0.0.4.md](docs/release/0.0.4.md)에 있다.
+- **요청 옵션(`/v1/convert`·`/v1/jobs`)**: 선택 폼 필드로 그림 OCR(`ocr_images`·`ocr_furniture_pictures`·`picture_layout`), 청크(`chunk_ceiling`·`chunk_context_header`·`chunk_table_format`, `chunks` 요청 시 적용), 패키지(`package_encoding`·`include_index`·`image_format`·`image_max_side`·`image_quality`, `package` 요청 시 적용)를 지정할 수 있다. 허용 범위나 정수 자릿수 상한(4,300자리)을 넘는 값은 `400 BAD_REQUEST`로 거절하며, WebP 축소는 주 프로세스 동시 상한 안에서 대기하다 시간 초과·연결 끊김·작업 취소 시 바로 빠져나간다. 자세한 허용 값과 기본값은 [docs/spec/openapi.yaml](docs/spec/openapi.yaml)과 [docs/release/0.0.4.md](docs/release/0.0.4.md)에 있다.
 
 - **작업자 풀**: `max_active`개의 엔진 작업자를 미리 띄워 두고(OCR 모델 사전 적재), 처리 건수·상한 초과·비정상 종료 뒤에는 새로 바꾼다. 대화형 요청이 비동기 작업보다 먼저 작업자를 받는다.
 - **넘침 처리**: 동시 수와 대기 수를 넘는 요청은 `503 BUSY`와 `Retry-After`로 거절한다. 처리 시간 상한을 넘으면 `504 TIMEOUT`이다.
