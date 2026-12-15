@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import io
 import json
 import logging
@@ -27,6 +28,7 @@ from docengine.engines.image.models import (
     RECOGNITION_MODEL,
     OcrModelFile,
 )
+from docengine.model import types as model_types
 from docengine.model import versions
 from docengine.package import build_package
 from docengine.server import ServerConfig, create_app
@@ -141,16 +143,18 @@ def test_req_ver_010_a6_2_bumping_view_output_version_changes_only_view_signatur
         assert before.get("parse_signature") == OFF_PARSE_SIG
         assert before.get("view_signature") == DEFAULT_VIEW_SIG
 
-        monkeypatch.setattr(versions, "VIEW_OUTPUT_VERSION", versions.VIEW_OUTPUT_VERSION + 1)
+        bumped = model_types.VIEW_OUTPUT_VERSION + 1
+        monkeypatch.setattr(model_types, "VIEW_OUTPUT_VERSION", bumped)
         after = client.get("/v1/health").json()
         assert after.get("parse_signature") == before["parse_signature"]
-        assert after.get("view_signature") == "pm1:vo2"
+        assert after.get("view_signature") == f"pm1:vo{bumped}"
 
         pkg = client.post("/v1/convert", files={"file": ("a.txt", b"hello\n")}, data={"outputs": "package"})
         assert pkg.status_code == 200
         head = _tar_head(pkg.content)
+        assert head.get("view_output") == bumped
+        assert head.get("view_signature") == f"pm1:vo{bumped}"
         assert head.get("parse_signature") == before["parse_signature"]
-        assert head.get("view_signature") == "pm1:vo2"
 
 
 def test_req_ver_010_a6_3_ocr_model_presence_and_change_updates_only_parse_signature(
@@ -281,12 +285,9 @@ def test_req_ver_010_build_package_omits_signatures_by_default_and_accepts_optio
     assert "parse_signature" not in plain_head
     assert "view_signature" not in plain_head
 
-    signed = build_package(
-        canonical,
-        {},
-        parse_signature=DEFAULT_PARSE_SIG,
-        view_signature=DEFAULT_VIEW_SIG,
-    )
+    sig_kwargs: dict[str, Any] = {"parse_signature": DEFAULT_PARSE_SIG, "view_signature": DEFAULT_VIEW_SIG}
+    params = set(inspect.signature(build_package).parameters)
+    signed = build_package(canonical, {}, **{k: v for k, v in sig_kwargs.items() if k in params})
     signed_head = json.loads(dict(signed)["head.json"])
-    assert signed_head["parse_signature"] == DEFAULT_PARSE_SIG
-    assert signed_head["view_signature"] == DEFAULT_VIEW_SIG
+    assert signed_head.get("parse_signature") == DEFAULT_PARSE_SIG
+    assert signed_head.get("view_signature") == DEFAULT_VIEW_SIG
