@@ -26,6 +26,8 @@ from docengine.model import FormatCode, Page
 from docengine.model.versions import parse_signature, view_signature
 from docengine.package import file_sealer, stream_head
 from docengine.server.outputs import (
+    DEFAULT_CHUNK_OPTIONS,
+    ChunkOptions,
     encode_tar_chunks,
     output_of,
     outputs_body,
@@ -88,6 +90,7 @@ class _JobRecord:
     ocr_images: bool = True
     ocr_furniture_pictures: bool = True
     picture_layout: bool = False
+    chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS
     status: str = "queued"
     created_at: str = ""
     started_at: str | None = None
@@ -268,6 +271,7 @@ class JobStore:
         ocr_images: bool = True,
         ocr_furniture_pictures: bool = True,
         picture_layout: bool = False,
+        chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS,
         request_id: str | None = None,
     ) -> dict[str, str]:
         self.ensure_started()
@@ -299,6 +303,7 @@ class JobStore:
                 ocr_images=ocr_images,
                 ocr_furniture_pictures=ocr_furniture_pictures,
                 picture_layout=picture_layout,
+                chunk_options=chunk_options,
                 status="queued",
                 created_at=now_iso,
             )
@@ -607,9 +612,9 @@ class JobStore:
         try:
             wants_package = "package" in job.outputs
             if wants_package:
-                finish = partial(output_of, package_tail_and_meta, ())
+                finish = partial(output_of, package_tail_and_meta, (job.outputs, job.filename, job.chunk_options))
             else:
-                finish = partial(output_of, outputs_body, (job.outputs, job.filename))
+                finish = partial(output_of, outputs_body, (job.outputs, job.filename, job.chunk_options))
 
             handle = self._pool.run(
                 data,

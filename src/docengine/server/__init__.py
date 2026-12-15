@@ -60,7 +60,6 @@ from docengine.package import (
     read_package,
     stream_files,
     stream_head,
-    tail_files,
 )
 from docengine.server.jobs import (
     DEFAULT_JOB_RETENTION_SECONDS,
@@ -96,6 +95,9 @@ from docengine.server.outputs import (
 )
 from docengine.server.outputs import (
     package_tail_and_meta as _package_tail_and_meta,
+)
+from docengine.server.outputs import (
+    package_tail_files as _package_tail_files,
 )
 from docengine.server.outputs import (
     parse_convert_form as _parse_convert_form,
@@ -1366,9 +1368,14 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             use_conditional = ready is None and config.retention_seconds == 0 and run is _DEFAULT_RUN
             first_page = None
             if "package" in outputs:
-                work.plan_output(_package_tail_and_meta if use_conditional else tail_files)
+                work.plan_output(
+                    _package_tail_and_meta if use_conditional else _package_tail_files,
+                    outputs,
+                    filename,
+                    parsed.chunk_options,
+                )
             else:
-                work.plan_output(_outputs_body, outputs, filename)
+                work.plan_output(_outputs_body, outputs, filename, parsed.chunk_options)
             if ready is None:
                 assert flight is not None
                 want_cb: CanonicalNeeded | None = (
@@ -1581,6 +1588,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 ocr_images=parsed.ocr_images,
                 ocr_furniture_pictures=parsed.ocr_furniture_pictures,
                 picture_layout=parsed.picture_layout,
+                chunk_options=parsed.chunk_options,
                 request_id=log_ctx.request_id if log_ctx is not None else None,
             )
             if log_ctx is not None:

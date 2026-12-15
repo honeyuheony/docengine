@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import tarfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal, cast
 
 from starlette.responses import JSONResponse
 
@@ -25,7 +26,7 @@ from docengine.package import (
     _relative_href,
     tail_files,
 )
-from docengine.understand.chunks import chunk
+from docengine.understand.chunks import CHUNK_SCHEMA_VERSION, DEFAULT_CEILING, TableFormat, chunk
 from docengine.understand.markdown import to_markdown
 from docengine.view.svg import page_svg
 from docengine.view.toc import table_of_contents
@@ -33,6 +34,10 @@ from docengine.view.toc import table_of_contents
 UNDERSTANDING_OUTPUTS = frozenset({"markdown", "chunks"})
 KNOWN_OUTPUTS = frozenset({"package", "canonical"}) | UNDERSTANDING_OUTPUTS
 TAR_END = b"\0" * 1024
+CHUNK_CEILING_MIN = 80
+CHUNK_CEILING_MAX = 10_000
+VALID_CHUNK_TABLE_FORMATS: frozenset[str] = frozenset({"md", "key_value"})
+_INT_PATTERN = re.compile(r"[+-]?\d+")
 
 
 class BadField(Exception):
@@ -40,15 +45,11 @@ class BadField(Exception):
 
 
 def parse_outputs(raw: str | None) -> set[str]:
-    """outputs 폼 필드를 파싱하고 조합 가능 여부를 검증한다."""
+    """outputs 폼 필드를 파싱하고 알 수 없는 출력만 거절한다."""
     outputs = {item.strip() for item in str(raw or "package").split(",") if item.strip()}
     unknown = outputs - KNOWN_OUTPUTS
     if unknown:
         raise ParseError(ErrorCode.UNSUPPORTED_FORMAT, f"모르는 출력 {sorted(unknown)}")
-    if "package" in outputs and outputs & UNDERSTANDING_OUTPUTS:
-        # 패키지는 쪽을 받는 대로 흘려보내므로 md·청크를 함께 담는 형식을 아직 정하지 않았다.
-        missing = sorted(outputs & UNDERSTANDING_OUTPUTS)
-        raise ParseError(ErrorCode.MISSING_COMPONENT, f"package와 {missing}을 한 응답에 담지 않는다")
     return outputs
 
 
@@ -77,6 +78,37 @@ def parse_bool_field(form: Any, name: str, *, default: bool) -> bool:
     raise BadField(f'{name}는 "true", "false", "1", "0" 가운데 하나여야 한다')
 
 
+def parse_int_field(form: Any, name: str, *, default: int, minimum: int, maximum: int) -> int:
+    raw = form.get(name)
+    if raw is None:
+        return default
+    if isinstance(raw, str) and _INT_PATTERN.fullmatch(raw):
+        value = int(raw)
+        if minimum <= value <= maximum:
+            return value
+    raise BadField(f"{name}는 {minimum}~{maximum} 사이 정수여야 한다")
+
+
+def parse_enum_field(form: Any, name: str, *, default: str, allowed: frozenset[str]) -> str:
+    raw = form.get(name)
+    if raw is None:
+        return default
+    if isinstance(raw, str) and raw in allowed:
+        return raw
+    choices = ", ".join(sorted(allowed))
+    raise BadField(f"{name}는 {choices} 가운데 하나여야 한다")
+
+
+@dataclass(frozen=True)
+class ChunkOptions:
+    ceiling: int = DEFAULT_CEILING
+    context_header: bool = True
+    table_format: TableFormat = "md"
+
+
+DEFAULT_CHUNK_OPTIONS = ChunkOptions()
+
+
 @dataclass(frozen=True)
 class ConvertForm:
     data: bytes
@@ -87,6 +119,7 @@ class ConvertForm:
     ocr_images: bool = True
     ocr_furniture_pictures: bool = True
     picture_layout: bool = False
+    chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS
 
     def engine_options(self) -> EngineOptions:
         return EngineOptions(
@@ -109,6 +142,19 @@ async def parse_convert_form(form: Any) -> ConvertForm:
     ocr_images = parse_bool_field(form, "ocr_images", default=True)
     ocr_furniture_pictures = parse_bool_field(form, "ocr_furniture_pictures", default=True)
     picture_layout = parse_bool_field(form, "picture_layout", default=False)
+    if "chunks" in outputs:
+        chunk_options = ChunkOptions(
+            ceiling=parse_int_field(
+                form, "chunk_ceiling", default=DEFAULT_CEILING, minimum=CHUNK_CEILING_MIN, maximum=CHUNK_CEILING_MAX
+            ),
+            context_header=parse_bool_field(form, "chunk_context_header", default=True),
+            table_format=cast(
+                Literal["md", "key_value"],
+                parse_enum_field(form, "chunk_table_format", default="md", allowed=VALID_CHUNK_TABLE_FORMATS),
+            ),
+        )
+    else:
+        chunk_options = DEFAULT_CHUNK_OPTIONS
     return ConvertForm(
         data=data,
         filename=filename,
@@ -118,6 +164,7 @@ async def parse_convert_form(form: Any) -> ConvertForm:
         ocr_images=ocr_images,
         ocr_furniture_pictures=ocr_furniture_pictures,
         picture_layout=picture_layout,
+        chunk_options=chunk_options,
     )
 
 
@@ -136,7 +183,34 @@ def output_of(task: Callable[..., Any], arguments: tuple[Any, ...], canonical: C
     return task(canonical, *arguments)
 
 
-def package_tail_and_meta(canonical: Canonical) -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
+def package_tail_files(
+    canonical: Canonical,
+    outputs: set[str] | frozenset[str] = frozenset({"package"}),
+    filename: str = "",
+    chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS,
+) -> list[tuple[str, bytes]]:
+    """패키지 끝 파일(search.json → canonical.json → [chunks.json] → [markdown.md])."""
+    files = tail_files(canonical)
+    if "chunks" in outputs:
+        items = chunk(
+            canonical,
+            ceiling=chunk_options.ceiling,
+            context_header=chunk_options.context_header,
+            table_format=chunk_options.table_format,
+            source_name=filename,
+        )
+        files.append(("chunks.json", _json({"schema_version": CHUNK_SCHEMA_VERSION, "chunks": items})))
+    if "markdown" in outputs:
+        files.append(("markdown.md", to_markdown(canonical).encode("utf-8")))
+    return files
+
+
+def package_tail_and_meta(
+    canonical: Canonical,
+    outputs: set[str] | frozenset[str] = frozenset({"package"}),
+    filename: str = "",
+    chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS,
+) -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
     """패키지 끝 파일과 complete.json 조립용 메타를 작업자 안에서 함께 만든다."""
     meta = {
         "page_count": len(canonical.pages or ()),
@@ -144,7 +218,7 @@ def package_tail_and_meta(canonical: Canonical) -> tuple[list[tuple[str, bytes]]
         "page_sizes": _page_sizes(canonical),
         "metadata": _known_metadata(canonical),
     }
-    return tail_files(canonical), meta
+    return package_tail_files(canonical, outputs, filename, chunk_options), meta
 
 
 def stream_pooled_package_files(
@@ -175,7 +249,12 @@ def stream_pooled_package_files(
     yield "complete.json", _json({**complete_meta, "files": digests})
 
 
-def outputs_body(canonical: Canonical, outputs: set[str], filename: str) -> tuple[bytes, str]:
+def outputs_body(
+    canonical: Canonical,
+    outputs: set[str],
+    filename: str,
+    chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS,
+) -> tuple[bytes, str]:
     """(응답 본문, media type). 출력 하나는 그 형식 그대로, 여럿은 출력 이름을 키로 둔 JSON이다."""
     if outputs == {"canonical"}:
         return to_json(canonical).encode("utf-8"), "application/json"
@@ -187,7 +266,13 @@ def outputs_body(canonical: Canonical, outputs: set[str], filename: str) -> tupl
     if "markdown" in outputs:
         found["markdown"] = to_markdown(canonical)
     if "chunks" in outputs:
-        found["chunks"] = chunk(canonical, source_name=filename)
+        found["chunks"] = chunk(
+            canonical,
+            ceiling=chunk_options.ceiling,
+            context_header=chunk_options.context_header,
+            table_format=chunk_options.table_format,
+            source_name=filename,
+        )
     return bytes(JSONResponse(found["chunks"] if outputs == {"chunks"} else found).body), "application/json"
 
 
