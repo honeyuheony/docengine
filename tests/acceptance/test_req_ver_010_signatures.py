@@ -84,9 +84,7 @@ def test_req_ver_010_a6_1_health_and_server_head_signatures_match_and_reflect_re
         assert health.get("parse_signature") == DEFAULT_PARSE_SIG
         assert health.get("view_signature") == DEFAULT_VIEW_SIG
 
-        conv_default = client.post(
-            "/v1/convert", files={"file": ("a.txt", b"hello\n")}, data={"outputs": "package"}
-        )
+        conv_default = client.post("/v1/convert", files={"file": ("a.txt", b"hello\n")}, data={"outputs": "package"})
         assert conv_default.status_code == 200
         head_default = _tar_head(conv_default.content)
         assert head_default.get("parse_signature") == health["parse_signature"] == DEFAULT_PARSE_SIG
@@ -110,9 +108,7 @@ def test_req_ver_010_a6_1_health_and_server_head_signatures_match_and_reflect_re
         assert conv_off.status_code == 200
         assert _tar_head(conv_off.content).get("parse_signature") == OFF_PARSE_SIG
 
-        submitted = client.post(
-            "/v1/jobs", files={"file": ("a.txt", b"hello\n")}, data={"outputs": "package"}
-        )
+        submitted = client.post("/v1/jobs", files={"file": ("a.txt", b"hello\n")}, data={"outputs": "package"})
         assert submitted.status_code == 202
         created = submitted.json()
         assert _wait_job_done(client, created["status_url"])["status"] == "succeeded"
@@ -163,14 +159,14 @@ def test_req_ver_010_a6_3_ocr_model_presence_and_change_updates_only_parse_signa
 
     # 1) 모델 폴더가 있을 때와 없을 때 비교
     monkeypatch.setenv(MODEL_DIR_ENV, str(MODEL_FOLDER))
-    with_models = TestClient(create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))).get(
-        "/v1/health"
-    ).json()
+    with_models = (
+        TestClient(create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))).get("/v1/health").json()
+    )
 
     monkeypatch.delenv(MODEL_DIR_ENV, raising=False)
-    without_models = TestClient(create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))).get(
-        "/v1/health"
-    ).json()
+    without_models = (
+        TestClient(create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))).get("/v1/health").json()
+    )
 
     assert with_models.get("parse_signature") == DEFAULT_PARSE_SIG
     assert without_models.get("parse_signature") == OFF_PARSE_SIG
@@ -181,9 +177,9 @@ def test_req_ver_010_a6_3_ocr_model_presence_and_change_updates_only_parse_signa
     bad_dir.mkdir()
     (bad_dir / DETECTION_MODEL.name).write_bytes(b"corrupt")
     monkeypatch.setenv(MODEL_DIR_ENV, str(bad_dir))
-    bad_health = TestClient(create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))).get(
-        "/v1/health"
-    ).json()
+    bad_health = (
+        TestClient(create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))).get("/v1/health").json()
+    )
     assert bad_health.get("parse_signature") == OFF_PARSE_SIG
     assert bad_health.get("view_signature") == DEFAULT_VIEW_SIG
 
@@ -213,7 +209,9 @@ def test_req_ver_010_a6_3_ocr_model_presence_and_change_updates_only_parse_signa
 
     # 4) image extras를 import할 수 없으면 ocroff
     monkeypatch.setitem(sys.modules, "docengine.engines.image.ocr", None)
-    no_extra = TestClient(create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))).get("/v1/health").json()
+    no_extra = (
+        TestClient(create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))).get("/v1/health").json()
+    )
     assert no_extra.get("parse_signature") == OFF_PARSE_SIG
     assert no_extra.get("view_signature") == DEFAULT_VIEW_SIG
 

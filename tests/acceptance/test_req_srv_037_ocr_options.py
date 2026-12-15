@@ -166,8 +166,14 @@ def test_req_srv_037_a3_2_concurrent_requests_with_different_options_do_not_shar
 
     assert len(seen) == 2
     assert {opt.ocr_images for opt in seen} == {True, False}
-    assert resp_on["engine_log"]["engines"][0]["name"] == "ocr_images=True,ocr_furniture_pictures=True,picture_layout=False"
-    assert resp_off["engine_log"]["engines"][0]["name"] == "ocr_images=False,ocr_furniture_pictures=True,picture_layout=False"
+    assert (
+        resp_on["engine_log"]["engines"][0]["name"]
+        == "ocr_images=True,ocr_furniture_pictures=True,picture_layout=False"
+    )
+    assert (
+        resp_off["engine_log"]["engines"][0]["name"]
+        == "ocr_images=False,ocr_furniture_pictures=True,picture_layout=False"
+    )
 
 
 def test_req_srv_037_result_key_distinguishes_all_three_options_and_accepts_binary_spellings(
@@ -184,7 +190,9 @@ def test_req_srv_037_result_key_distinguishes_all_three_options_and_accepts_bina
     client = TestClient(app)
 
     def convert_text(fields: dict[str, str]) -> str:
-        resp = client.post("/v1/convert", files={"file": ("doc.pdf", PDF_BYTES)}, data={"outputs": "canonical", **fields})
+        resp = client.post(
+            "/v1/convert", files={"file": ("doc.pdf", PDF_BYTES)}, data={"outputs": "canonical", **fields}
+        )
         assert resp.status_code == 200, resp.text
         return str(resp.json()["engine_log"]["engines"][0]["name"])
 
@@ -250,9 +258,7 @@ def test_req_srv_037_jobs_passes_all_three_options_to_engine_options(monkeypatch
         ("picture_layout", "True"),
     ],
 )
-def test_req_srv_037_a3_3_invalid_boolean_options_return_400_bad_request(
-    endpoint: str, field: str, value: str
-) -> None:
+def test_req_srv_037_a3_3_invalid_boolean_options_return_400_bad_request(endpoint: str, field: str, value: str) -> None:
     app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
     client = TestClient(app)
     resp = client.post(
