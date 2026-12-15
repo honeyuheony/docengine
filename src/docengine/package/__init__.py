@@ -54,6 +54,7 @@ NONCE_BYTES = 12
 PACKAGE_ENCODINGS = frozenset({"identity", "gzip"})
 GZIP_COMPRESSLEVEL = 6
 _UNCOMPRESSED_ENTRIES = frozenset({"head.json", "complete.json", "error.json"})
+_FLOW_WITH_PAGES_FORMATS = frozenset({FormatCode.XLSX, FormatCode.ODS})
 _FLOW_IMG_REF = re.compile(rb'<img src="images/([0-9a-f]{64})\.[a-z0-9]+"')
 _EXTENSIONS = {
     "image/png": "png",
@@ -115,8 +116,12 @@ def _head(
     return _json(payload)
 
 
-def _include_flow_view(canonical: Canonical) -> bool:
-    return not canonical.pages
+def _include_flow_view(canonical: Canonical, *, raster: bool = False) -> bool:
+    if not canonical.pages:
+        return True
+    if raster:
+        return False
+    return canonical.metadata.format in _FLOW_WITH_PAGES_FORMATS and bool(canonical.grids)
 
 
 def _flow_files_and_refs(
@@ -361,7 +366,7 @@ def build_package(
             files.extend((f"thumbs/{number}-{width}.png", rasterize(preview, width)) for width in THUMB_WIDTHS)
     files.extend(text_files)
     flow_images: list[str] | None = None
-    if _include_flow_view(canonical):
+    if _include_flow_view(canonical, raster=raster):
         media_types = {ref: media_type for ref, (_, media_type) in images.items()} if images else None
         flow_bytes, flow_css_bytes, flow_refs = _flow_files_and_refs(canonical, media_types)
         files.append((FLOW_FILE, flow_bytes))
