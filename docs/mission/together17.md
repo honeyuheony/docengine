@@ -53,8 +53,8 @@
 
 | 점검 항목 | 원시 검출 | 실제 유출(판정) | 근거 |
 |---|---|---|---|
-| `public_check.py`: `/home/` 절대 경로 | 0건 | 0건 | `data/mission17/together17/public_check_report.json`(`home`) |
-| `public_check.py`: `backend/` 경로·깊은 상대 경로·`docparse` 소스 줄 참조 | 각 0건 | 0건 | `public_check_report.json`(`backend`, `deep_relative`, `docparse_source`) |
+| `public_check.py`: 절대 경로(`home`) | 0건 | 0건 | `data/mission17/together17/public_check_report.json`(`home`) |
+| `public_check.py`: 내부 백엔드 경로(`backend`)·깊은 상대 경로·호환 소스 줄 참조 | 각 0건 | 0건 | `public_check_report.json`(`backend`, `deep_relative`, `docparse_source`) |
 | `public_check.py`: 32자 연속 문자열 겹침(`overlaps`) | 91건 | 0건(전부 공개 API·저장소 경로·공개 말뭉치 파일명·SVG 머리글) | `public_check_report.json`(`overlaps` 전수 확인) |
 | `public_check.py`: 16진 해시 겹침(`company_hex`) | 10건 | 0건(전부 0.0.3 공개 OCR 모델 SHA-256 앞 8자리 `a4319856`·`92f0b778`) | `public_check_report.json`(`company_hex` 전수 확인) |
 | `internal_names.py`: 새로 들어온 회사 자료 식별자 | 13건 | 0건(전부 0.0.4 공개 API·파일명 13개) | `data/mission17/together17/internal_names_report.txt` |
