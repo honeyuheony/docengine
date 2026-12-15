@@ -16,6 +16,12 @@
 - 영향 형식: 이미지와 그림 OCR이 도는 hwp5·pdf. OCR 엔진 판 표시(`EngineInfo.version`)의 해시가 `a4319856+92f0b778`로 바뀐다.
 - 점수판 차이: 옛 모델과 같은 그림의 OCR 결과 비교는 `docs/release/0.0.3.md`에 있다.
 
+## 스키마 1.2 / 결과 판 document_model 1, page_model 1
+
+- 스키마: `Element`에 선택 필드 `image_ref`(`Kind.PICTURE` 요소가 가리키는 원본 그림 바이트의 소문자 64자리 SHA-256, 기본 `None`, JSON 직렬화 시 기본값이면 생략)를 더했다. 필드 추가만 있어 1.0·1.1 정본 JSON을 `image_ref=None`으로 그대로 읽고, `needs_reprocess`는 1.0·1.1 정본에 스키마 `RECOMMENDED`를 낸다. 결과 판(`document_model 1`, `page_model 1`)과 뷰 출력 판(`1`)은 그대로다.
+- 영향 형식: hwpx(`BinData/*` 래스터 그림 새로 추출)·docx·pptx·odt·odp의 `Kind.PICTURE` 요소에 `image_ref`를 채우고, 흐름 보기(`flow.html`)가 그림을 `<figure><img src="images/<ref>.<ext>">`로 내며 패키지가 그 그림(WebP 규칙 포함)과 `complete.json`의 `flow_images`(흐름 보기가 있는 패키지에만 수록, 쪽 전용 패키지는 생략)를 담는다. hwp5·pdf·이미지·xlsx·ods 정본에는 `image_ref`를 넣지 않는다.
+- 점수판 차이: 0.0.4(`120df55`) 사본 서버와 나란히 띄워 LibreOffice·OCR 포함 6개 형식 14건(hwp5·pdf·이미지·docx·pptx·xlsx 각 2건 이상)을 새 필드 없이 비교한 결과, 모든 쪽 SVG·글 층·그림·`search.json`과 tar 헤더의 바이트 차이는 0건이었다(허용 차이인 `schema_version` `1.1→1.2`, `parse_signature` `s1.1→s1.2`, docx·pptx 그림 요소의 `image_ref`, 흐름 격자 xlsx의 `flow_images: []`와 해당 해시만 변경, `docs/mission/image18.md`).
+
 ## 스키마 1.1 / 결과 판 document_model 1, page_model 1
 
 - 스키마: 선택 필드 `figures`(문서에 그린 래스터 그림 목록과 그림마다 OCR 결과)와 정의 `figure`·`figure_text`·`ocr_outcome`을 더했다. 나눠 저장한 문서 모델 파일(`document_part`)도 `figures`를 가진다. 필드 추가만 있어 1.0 정본을 `figures` 없이 그대로 읽는다. 결과 판은 그대로다.
