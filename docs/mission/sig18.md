@@ -100,3 +100,22 @@
 - **확인하지 못한 것**:
   - Windows·macOS 호스트에서의 실제 `soffice` `--version` 호출과 `WorkerPool` Windows `spawn` 경로는 리눅스 환경이라 실행하지 못했습니다(코드 수준에서 `hasattr(os, "getuid")`, `os.name == "posix"` 분기와 `_spawn_pool_worker_main` 환경 변수 전달은 반영했습니다).
   - `viewer18` 통합 및 말뭉치 전체 규모 바이트 비교는 후속 노드 범위이므로 실행하지 않았습니다.
+
+## 7. fix18 후속 정리
+
+`sig18` 검토에서 제기된 ordinary 1건과 minor 지적을 `mission/fix18` 브랜치(`c146d00`)에서 보강하고 검증했습니다.
+
+1. **LibreOffice 부분 실패(`pages.py:588-592`) 및 전체 실패 자동 시험 추가**:
+   - `tests/acceptance/test_req_srv_043_office_renderer_signature.py::test_req_srv_043_c4_1_libreoffice_partial_and_total_render_failure_signatures`를 추가했습니다.
+   - **부분 실패(1쪽 성공·2쪽 실패)**: 가짜 `soffice`가 1쪽을 정상 방출한 뒤 2쪽 적재에서 PDFium `ParseError`를 내는 2쪽 PDF를 돌려주도록 해 `src/docengine/engines/render/pages.py` 588~592행(`ctx.guard.pages > 0`)을 실행합니다. `partial.docx`(`pm1:vo1:lo26.2`)와 `partial.xlsx`(`pm1:vo1:fl2:lo26.2`) 모두 스트리밍(`shared: false`)·보관(`shared: true`)·`/v1/jobs` tar 바이트와 `view_signature`가 일치하고 정본 `engine_log.engines`에 `{"role": "layout_backend", "name": "libreoffice", "version": "26.2.6.3"}`와 `RENDER_DEGRADED` 경고가 들어 있음을 단언합니다.
+   - **분기 제거 변이 확인**: `PYTHONPATH` 사본에서 `pages.py` 588~592행을 지우고 같은 시험을 실행했을 때 스트리밍(`pm1:vo1:lo26.2`)과 보관(`pm1:vo1`)의 서명이 갈라져 단언 실패함을 확인했습니다(`data/mission18/fix18/mutation_partial_fail.txt`).
+   - **전체 조판 실패(0쪽)**: LibreOffice가 설치돼 `/v1/health`가 `office_renderer="libreoffice"`·`libreoffice_version="26.2.6.3"`을 돌려주지만 `soffice --convert-to`가 실패(종료 코드 1)하는 경우, `fail.docx`·`fail.xlsx`가 스트리밍·보관 양쪽에서 `:lo` 없이 `pm1:vo1:fl2`, `RENDER_DEGRADED`, `flow.html`·`flow.css`, `layout_backend` 미수록으로 일치함을 단언합니다.
+2. **`InFlight` 실제 공유 단언 보강**:
+   - `test_req_srv_043_c4_1_a7_2_live_servers_match_all_five_contract_examples_across_paths`의 `InFlight` 구간에서 지연 가짜 `soffice`(`convert_delay=0.6`)와 `threading.Barrier(2)`, 서버 구조화 JSON 로그 기록을 사용해 동시 요청 2건의 `POST /v1/convert` 로그 `shared` 값이 `[False, True]`이고 `soffice --convert-to` 호출이 정확히 `1`회임을 단언하도록 보강했습니다.
+3. **문서 보강**:
+   - `docs/spec/package.md`와 `docs/ops/README.md`에 LibreOffice가 있는데 조판이 실패한 문서(`:lo` 없이 `pm1:vo1:fl2`), 부분 실패 문서(`:lo<주판>.<부판>` 유지), `doc`·`ppt`·`xls` 서명(`:lo<판>` / 인쇄 영역 없는 `xls` `:fl2`), 판을 읽지 못한 경우(`unknown` 등, `:lo` 접미사 없음 및 재처리 대상 누락 주의)를 추가했습니다.
+   - 본 문서 2절·5절의 `120df55` 실패 설명을 다섯 예시 실서버 시험이 `/v1/health` 단언에서 먼저 실패한 사실대로 바로잡고, 6절 범위 밖 영향에 부분 실패 `engine_log` `layout_backend` 항목의 계약 C0-2 지휘자 승인 사실을 기록했습니다.
+4. **시험 결과**:
+   - `tests/acceptance/test_req_srv_04*.py`: `99 passed` (`data/mission18/fix18/test_req_srv_04x.out`).
+   - 공통 `check` 7개 파일: `93 passed` (`data/mission18/fix18/check.out`).
+   - `ruff check`·`ruff format --check`(431파일)·`mypy src`(162파일) 오류 0건.
