@@ -1,12 +1,13 @@
 """쪽 모델이 없는 형식의 보기(REQ-VIEW-005·006). 정본에서 다시 만들므로 원문의 스크립트·이벤트·외부 자원이 들어갈 자리가 없다.
 
-글에는 data-eid·data-off를 달아 쪽 글 층과 같은 방법으로 viewer-js가 강조한다. 링크는 글로만 두고 그림은 대체 글만 보인다.
+글에는 data-eid·data-off를 달아 쪽 글 층과 같은 방법으로 viewer-js가 강조한다. 링크는 글로만 두고,
+그림은 정본 image_ref와 그림 바이트가 있으면 패키지 상대 경로 <img>로, 없으면 대체 글만 보인다.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from itertools import accumulate
 from xml.sax.saxutils import escape, quoteattr
 
@@ -23,6 +24,7 @@ from docengine.model import (
     iter_all_elements,
 )
 from docengine.model.grid import GridBudget, grid_slots
+from docengine.view.svg import ImageHref
 
 _STYLE = (
     "body{margin:16px;font:14px/1.6 sans-serif;color:#000;background:#fff}"
@@ -39,6 +41,22 @@ _LINE_RANGE = re.compile(r"L(\d+)-L(\d+)")
 _DEFAULT_ROW_POINTS = 15.0
 #: 너비를 저장하지 않은 열의 고정 위치 계산값(글자 폭). 검증 안 됨: 스프레드시트 기본 열 너비 어림값이다.
 _DEFAULT_COLUMN_CHARS = 8.43
+#: 흐름 보기 img src에 허용하는 정본 그림 SHA-256과 패키지 상대 경로 형식(C0-4).
+_SHA256_REF = re.compile(r"^[0-9a-f]{64}$")
+_SAFE_IMAGE_SRC = re.compile(r"^images/[0-9a-f]{64}\.[a-z0-9]+$")
+_IMAGE_EXTENSIONS = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/gif": "gif",
+    "image/bmp": "bmp",
+    "image/svg+xml": "svg",
+    "image/webp": "webp",
+}
+_ImageResolver = Callable[[str], str | None]
+
+
+def _default_image_href(ref: str, media_type: str) -> str:
+    return f"images/{ref}.{_IMAGE_EXTENSIONS.get(media_type, 'bin')}"
 
 
 def _document(body: str) -> str:
@@ -75,11 +93,59 @@ def _text_spans(element: Element) -> str:
     )
 
 
-def _children(element: Element) -> str:
-    return "".join(_element(child) for child in element.children)
+def _resolve_picture_href(element: Element, resolve: _ImageResolver | None) -> str | None:
+    if resolve is None or not element.image_ref or _SHA256_REF.fullmatch(element.image_ref) is None:
+        return None
+    href = resolve(element.image_ref)
+    if href is None or _SAFE_IMAGE_SRC.fullmatch(href) is None:
+        return None
+    return href
 
 
-def _table(table: Element) -> str:
+def _figure(
+    element: Element,
+    href: str,
+    captions: Sequence[Element],
+    extra_children: Sequence[Element],
+    resolve: _ImageResolver | None,
+) -> str:
+    alt = escape(element.text or "", {'"': "&quot;"})
+    caption_parts = [
+        part for caption in captions if (part := f"{_text_spans(caption)}{_elements(caption.children, resolve)}")
+    ]
+    figcaption = f"<figcaption>{'<br>'.join(caption_parts)}</figcaption>" if caption_parts else ""
+    extra = _elements(extra_children, resolve) if extra_children else ""
+    return f'<figure data-eid={quoteattr(element.id)}><img src="{href}" alt="{alt}">{figcaption}</figure>{extra}'
+
+
+def _elements(elements: Sequence[Element], resolve: _ImageResolver | None) -> str:
+    parts: list[str] = []
+    index = 0
+    total = len(elements)
+    while index < total:
+        element = elements[index]
+        if element.kind is Kind.PICTURE:
+            href = _resolve_picture_href(element, resolve)
+            if href is not None:
+                captions = [child for child in element.children if child.kind is Kind.CAPTION]
+                extra_children = [child for child in element.children if child.kind is not Kind.CAPTION]
+                next_index = index + 1
+                while next_index < total and elements[next_index].kind is Kind.CAPTION:
+                    captions.append(elements[next_index])
+                    next_index += 1
+                parts.append(_figure(element, href, captions, extra_children, resolve))
+                index = next_index
+                continue
+        parts.append(_element(element, resolve))
+        index += 1
+    return "".join(parts)
+
+
+def _children(element: Element, resolve: _ImageResolver | None) -> str:
+    return _elements(element.children, resolve)
+
+
+def _table(table: Element, resolve: _ImageResolver | None) -> str:
     rows: dict[int, list[str]] = {}
     for cell in table.children:
         if cell.cell is None:
@@ -90,36 +156,38 @@ def _table(table: Element) -> str:
         if cell.cell.col_span > 1:
             spans += f' colspan="{cell.cell.col_span}"'
         tag = "th" if cell.cell.header else "td"
-        rows.setdefault(cell.cell.row, []).append(f"<{tag}{spans}>{_text_spans(cell)}{_children(cell)}</{tag}>")
+        rows.setdefault(cell.cell.row, []).append(
+            f"<{tag}{spans}>{_text_spans(cell)}{_children(cell, resolve)}</{tag}>"
+        )
     return "<table>" + "".join(f"<tr>{''.join(rows[row])}</tr>" for row in sorted(rows)) + "</table>"
 
 
-def _element(element: Element) -> str:
+def _element(element: Element, resolve: _ImageResolver | None = None) -> str:
     kind = element.kind
     if kind is Kind.TABLE:
-        return _table(element)
+        return _table(element, resolve)
     if kind is Kind.LIST:
         ordered = any(c.list_item and c.list_item.marker_type.value != "bullet" for c in element.children)
         tag = "ol" if ordered else "ul"
-        return f"<{tag}>{_children(element)}</{tag}>"
+        return f"<{tag}>{_children(element, resolve)}</{tag}>"
     if kind is Kind.LIST_ITEM:
-        return f"<li>{_text_spans(element)}{_children(element)}</li>"
+        return f"<li>{_text_spans(element)}{_children(element, resolve)}</li>"
     if kind is Kind.QUOTE:
-        return f"<blockquote>{_text_spans(element)}{_children(element)}</blockquote>"
+        return f"<blockquote>{_text_spans(element)}{_children(element, resolve)}</blockquote>"
     if kind is Kind.HEADING:
         level = min(element.heading.level if element.heading else 1, _MAX_HTML_HEADING)
-        return f"<h{level}>{_text_spans(element)}</h{level}>{_children(element)}"
+        return f"<h{level}>{_text_spans(element)}</h{level}>{_children(element, resolve)}"
     if kind in {Kind.CODE_BLOCK, Kind.EMBEDDED_OBJECT, Kind.FORMULA}:
         # md 안의 HTML도 여기로 온다. 실행하지 않고 글로 보인다.
-        return f"<pre>{_text_spans(element)}</pre>{_children(element)}"
+        return f"<pre>{_text_spans(element)}</pre>{_children(element, resolve)}"
     if kind is Kind.LINK:
         # 글이 부모 문단에 이미 있다.
         return ""
     if kind is Kind.PICTURE:
         return f"<p>[그림] {_text_spans(element)}</p>"
     if element.text:
-        return f"<p>{_text_spans(element)}</p>{_children(element)}"
-    return _children(element)
+        return f"<p>{_text_spans(element)}</p>{_children(element, resolve)}"
+    return _children(element, resolve)
 
 
 def _plain_text(canonical: Canonical) -> str:
@@ -136,11 +204,45 @@ def _plain_text(canonical: Canonical) -> str:
     return "<pre>" + "".join(parts) + "</pre>"
 
 
-def flow_html(canonical: Canonical) -> str:
-    """html·md는 구조를 살린 정적 HTML로, txt는 고정폭 글로 보인다."""
+def _flow_html_with_refs(
+    canonical: Canonical,
+    media_types: Mapping[str, str] | None = None,
+    image_href: ImageHref | None = None,
+) -> tuple[str, list[str]]:
+    """흐름 보기 HTML과 그 안에서 처음 참조한 차례의 그림 ref(SHA-256) 목록을 함께 돌려준다."""
     if canonical.metadata.format is FormatCode.TXT:
-        return _document(_plain_text(canonical))
-    return _document("".join(_element(element) for element in canonical.document.body))
+        return _document(_plain_text(canonical)), []
+    refs: list[str] = []
+    seen: set[str] = set()
+    resolve: _ImageResolver | None = None
+    if media_types:
+        make_href = image_href or _default_image_href
+
+        def _resolve(ref: str) -> str | None:
+            media_type = media_types.get(ref)
+            if media_type is None:
+                return None
+            href = make_href(ref, media_type)
+            if _SAFE_IMAGE_SRC.fullmatch(href) is None:
+                return None
+            if ref not in seen:
+                seen.add(ref)
+                refs.append(ref)
+            return href
+
+        resolve = _resolve
+    return _document(_elements(canonical.document.body, resolve)), refs
+
+
+def flow_html(
+    canonical: Canonical,
+    images: Mapping[str, tuple[bytes, str]] | None = None,
+    image_href: ImageHref | None = None,
+) -> str:
+    """html·md는 구조를 살린 정적 HTML로, txt는 고정폭 글로 보인다. images를 주면 그림을 <img>로 낸다."""
+    media_types = {ref: media_type for ref, (_, media_type) in images.items()} if images else None
+    html, _ = _flow_html_with_refs(canonical, media_types, image_href)
+    return html
 
 
 def _parsed_position(ref: str) -> tuple[int, int] | None:

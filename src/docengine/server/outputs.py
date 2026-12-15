@@ -22,6 +22,7 @@ from docengine.engines import EngineOptions
 from docengine.errors import ErrorCode, ParseError
 from docengine.model import Canonical, Image, Page, iter_draw_items, to_json
 from docengine.package import (
+    FLOW_FILE,
     GZIP_COMPRESSLEVEL,
     PACKAGE_ENCODINGS,
     _image_name,
@@ -29,8 +30,8 @@ from docengine.package import (
     _known_metadata,
     _page_sizes,
     _relative_href,
+    _tail_files_with_flow_refs,
     is_gzip_entry,
-    tail_files,
 )
 from docengine.understand.chunks import CHUNK_SCHEMA_VERSION, DEFAULT_CEILING, TableFormat, chunk
 from docengine.understand.markdown import to_markdown
@@ -345,18 +346,32 @@ def no_output(canonical: Canonical) -> None:
     return None
 
 
+PackageTailResult = tuple[list[tuple[str, bytes]], dict[str, Any], list[str] | None]
+
+
 def output_of(task: Callable[..., Any], arguments: tuple[Any, ...], canonical: Canonical, images: Any) -> Any:
     return task(canonical, *arguments)
 
 
-def package_tail_files(
+def package_output_of(
+    task: Callable[..., Any],
+    arguments: tuple[Any, ...],
+    canonical: Canonical,
+    images: Mapping[str, tuple[bytes, str]],
+) -> Any:
+    media_types = {ref: media_type for ref, (_, media_type) in images.items()}
+    return task(canonical, *arguments, media_types)
+
+
+def _package_tail_with_flow_refs(
     canonical: Canonical,
     outputs: set[str] | frozenset[str] = frozenset({"package"}),
     filename: str = "",
     chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS,
-) -> list[tuple[str, bytes]]:
-    """패키지 끝 파일(search.json → canonical.json → [chunks.json] → [markdown.md])."""
-    files = tail_files(canonical)
+    image_media_types: Mapping[str, str] | None = None,
+) -> tuple[list[tuple[str, bytes]], list[str] | None]:
+    """패키지 끝 파일(글 층 → [flow.html] → search.json → canonical.json → [chunks.json] → [markdown.md])과 흐름 보기 그림 ref 목록."""
+    files, flow_refs = _tail_files_with_flow_refs(canonical, image_media_types)
     if "chunks" in outputs:
         items = chunk(
             canonical,
@@ -368,6 +383,18 @@ def package_tail_files(
         files.append(("chunks.json", _json({"schema_version": CHUNK_SCHEMA_VERSION, "chunks": items})))
     if "markdown" in outputs:
         files.append(("markdown.md", to_markdown(canonical).encode("utf-8")))
+    return files, flow_refs
+
+
+def package_tail_files(
+    canonical: Canonical,
+    outputs: set[str] | frozenset[str] = frozenset({"package"}),
+    filename: str = "",
+    chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS,
+    image_media_types: Mapping[str, str] | None = None,
+) -> list[tuple[str, bytes]]:
+    """패키지 끝 파일(search.json → canonical.json → [chunks.json] → [markdown.md])."""
+    files, _ = _package_tail_with_flow_refs(canonical, outputs, filename, chunk_options, image_media_types)
     return files
 
 
@@ -385,16 +412,18 @@ def package_tail_and_meta(
     outputs: set[str] | frozenset[str] = frozenset({"package"}),
     filename: str = "",
     chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS,
-) -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
-    """패키지 끝 파일과 complete.json 조립용 메타를 작업자 안에서 함께 만든다."""
-    return package_tail_files(canonical, outputs, filename, chunk_options), complete_metadata_of(canonical)
+    image_media_types: Mapping[str, str] | None = None,
+) -> PackageTailResult:
+    """패키지 끝 파일, complete.json 조립용 메타, 흐름 보기 그림 ref 목록을 작업자 안에서 함께 만든다."""
+    files, flow_refs = _package_tail_with_flow_refs(canonical, outputs, filename, chunk_options, image_media_types)
+    return files, complete_metadata_of(canonical), flow_refs
 
 
 def stream_pooled_package_files(
     head: bytes,
     pages: Iterator[Page],
     images: Mapping[str, tuple[bytes, str]],
-    finish_tail: Callable[[], tuple[list[tuple[str, bytes]], dict[str, Any]]],
+    finish_tail: Callable[[], PackageTailResult],
     *,
     include_index: bool = False,
     entries_index: Mapping[str, dict[str, Any]] | None = None,
@@ -450,10 +479,54 @@ def stream_pooled_package_files(
         yield recorded(f"pages/{page.page:04d}.svg", page_svg(page, page_image_view, _relative_href).encode("utf-8"))
         for image_name, data in new_images:
             yield recorded(image_name, data)
-    tail, complete_meta = finish_tail()
+    tail, complete_meta, flow_refs = finish_tail()
+    flow_images: list[str] | None = None
+    new_flow_images: list[tuple[str, bytes]] = []
+    renamed_srcs: dict[bytes, bytes] = {}
+    if flow_refs is not None:
+        flow_images = []
+        for ref in flow_refs:
+            if ref not in images:
+                continue
+            raw_img, raw_mt = images[ref]
+            orig_name = _image_name(ref, raw_mt)
+            if use_webp:
+                if ref not in prepared:
+                    if check_stop is not None:
+                        check_stop()
+                    prepared[ref] = transcode_image_to_webp(
+                        raw_img,
+                        raw_mt,
+                        max_side=image_options.max_side,
+                        quality=image_options.quality,
+                        check_stop=check_stop,
+                    )
+                data, media_type = prepared[ref]
+            else:
+                data, media_type = raw_img, raw_mt
+            final_name = _image_name(ref, media_type)
+            flow_images.append(final_name)
+            if final_name != orig_name:
+                renamed_srcs[f'<img src="{orig_name}"'.encode("ascii")] = f'<img src="{final_name}"'.encode("ascii")
+            if ref not in stored:
+                stored.add(ref)
+                new_flow_images.append((final_name, data))
+    flow_images_emitted = False
     for name, content in tail:
+        if name == FLOW_FILE and renamed_srcs:
+            for old_src, new_src in renamed_srcs.items():
+                content = content.replace(old_src, new_src)
+        if name == "search.json" and new_flow_images and not flow_images_emitted:
+            flow_images_emitted = True
+            for image_name, data in new_flow_images:
+                yield recorded(image_name, data)
         yield recorded(name, content)
+    if new_flow_images and not flow_images_emitted:
+        for image_name, data in new_flow_images:
+            yield recorded(image_name, data)
     complete_payload: dict[str, Any] = {**complete_meta, "files": digests}
+    if flow_images is not None:
+        complete_payload["flow_images"] = flow_images
     if include_index:
         complete_payload["entries"] = dict(entries_index or {})
         complete_payload["page_images"] = page_images
@@ -519,7 +592,7 @@ def package_tar_chunks(
     head: bytes,
     pages: Iterator[Page],
     images: Mapping[str, tuple[bytes, str]],
-    finish_tail: Callable[[], tuple[list[tuple[str, bytes]], dict[str, Any]]],
+    finish_tail: Callable[[], PackageTailResult],
     *,
     package_encoding: str = "identity",
     include_index: bool = False,

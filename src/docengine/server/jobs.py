@@ -31,8 +31,10 @@ from docengine.server.outputs import (
     ChunkOptions,
     ImageOptions,
     PackageEncoding,
+    PackageTailResult,
     output_of,
     outputs_body,
+    package_output_of,
     package_tail_and_meta,
     package_tar_chunks,
 )
@@ -623,7 +625,9 @@ class JobStore:
         try:
             wants_package = "package" in job.outputs
             if wants_package:
-                finish = partial(output_of, package_tail_and_meta, (job.outputs, job.filename, job.chunk_options))
+                finish = partial(
+                    package_output_of, package_tail_and_meta, (job.outputs, job.filename, job.chunk_options)
+                )
             else:
                 finish = partial(output_of, outputs_body, (job.outputs, job.filename, job.chunk_options))
 
@@ -674,10 +678,10 @@ class JobStore:
                     package_encoding=job.package_encoding,
                 )
 
-                def finish_tail() -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
+                def finish_tail() -> PackageTailResult:
                     assert handle is not None
                     handle.optional_result()
-                    tail_and_meta: tuple[list[tuple[str, bytes]], dict[str, Any]] = handle.finished()
+                    tail_and_meta: PackageTailResult = handle.finished()
                     return tail_and_meta
 
                 def check_job_stop() -> None:
