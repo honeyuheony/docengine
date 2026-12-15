@@ -29,14 +29,14 @@ paths:
                 ocr_images: {type: string, enum: ["true", "false", "1", "0"], default: "true", description: "문서 안 그림의 글을 OCR로 읽을지 여부(기본 true). 불리언 값은 true·false·1·0만 받는다(REQ-SRV-037)"}
                 ocr_furniture_pictures: {type: string, enum: ["true", "false", "1", "0"], default: "true", description: "머리말·꼬리말 그림을 OCR할지 여부(기본 true). 거짓이면 머리말·꼬리말 그림은 furniture_skipped로 남는다. 현재 hwp5 엔진에서만 효과가 있다(REQ-SRV-037)"}
                 picture_layout: {type: string, enum: ["true", "false", "1", "0"], default: "false", description: "그림 OCR 줄을 제목·문단·표로 나눌지 여부(기본 false). 현재 hwp5 엔진에서만 효과가 있다(REQ-SRV-037)"}
-                chunk_ceiling: {type: integer, minimum: 80, maximum: 10000, default: 1200, description: "청크 최대 글자 수 상한(기본 1200). outputs에 chunks가 있을 때만 읽고 검사하며 없으면 무시한다(REQ-SRV-038)"}
+                chunk_ceiling: {type: integer, minimum: 80, maximum: 10000, default: 1200, description: "청크 최대 글자 수 상한(기본 1200, 부호 없는 ASCII 10진수 [0-9]+·앞자리 0 허용). outputs에 chunks가 있을 때만 읽고 검사하며 없으면 무시한다(REQ-SRV-038)"}
                 chunk_context_header: {type: string, enum: ["true", "false", "1", "0"], default: "true", description: "청크 앞에 문서 제목·절 경로 맥락 머리를 붙일지 여부(기본 true). outputs에 chunks가 있을 때만 읽고 검사한다(REQ-SRV-038)"}
                 chunk_table_format: {type: string, enum: ["md", "key_value"], default: "md", description: "청크 안 표 직렬화 형식(기본 md). outputs에 chunks가 있을 때만 읽고 검사한다(REQ-SRV-038)"}
-                package_encoding: {type: string, enum: ["identity", "gzip"], default: "identity", description: "패키지 항목 인코딩(기본 identity). gzip이면 head.json·complete.json·error.json·images/*를 뺀 모든 항목을 gzip(level=6, mtime=0)으로 개별 압축한다(REQ-SRV-039)"}
-                include_index: {type: string, enum: ["true", "false", "1", "0"], default: "false", description: "참이면 complete.json에 항목별 tar 바이트 위치 표(entries)와 쪽별 그림 목록(page_images)을 더한다(REQ-SRV-039)"}
-                image_format: {type: string, enum: ["original", "webp"], default: "original", description: "패키지 그림 형식(기본 original). webp이면 png·jpeg·bmp·tiff를 축소·WebP 인코딩한다. Pillow가 없으면 변환 시작 전에 501 MISSING_COMPONENT를 돌려준다(REQ-SRV-040)"}
-                image_max_side: {type: integer, minimum: 256, maximum: 8192, default: 2000, description: "image_format=webp일 때 긴 변 최대 화소 수(기본 2000, EXIF 회전 선반영 후 LANCZOS 축소, REQ-SRV-040)"}
-                image_quality: {type: integer, minimum: 1, maximum: 100, default: 85, description: "image_format=webp일 때 WebP 인코딩 품질(기본 85, REQ-SRV-040)"}
+                package_encoding: {type: string, enum: ["identity", "gzip"], default: "identity", description: "패키지 항목 인코딩(기본 identity). outputs에 package가 있을 때만 읽고 검사하며 없으면 무시한다. gzip이면 head.json·complete.json·error.json·images/*를 뺀 모든 항목을 gzip(level=6, mtime=0)으로 개별 압축한다(REQ-SRV-039)"}
+                include_index: {type: string, enum: ["true", "false", "1", "0"], default: "false", description: "참이면 complete.json에 항목별 tar 바이트 위치 표(entries)와 쪽별 그림 목록(page_images)을 더한다. outputs에 package가 있을 때만 읽고 검사하며 없으면 무시한다(REQ-SRV-039)"}
+                image_format: {type: string, enum: ["original", "webp"], default: "original", description: "패키지 그림 형식(기본 original). outputs에 package가 있을 때만 읽고 검사하며 없으면 무시한다. webp이면 png·jpeg·bmp·tiff를 축소·WebP 인코딩하며, Pillow가 없으면 변환 시작 전에 501 MISSING_COMPONENT를 돌려준다(REQ-SRV-040)"}
+                image_max_side: {type: integer, minimum: 256, maximum: 8192, default: 2000, description: "image_format=webp일 때 긴 변 최대 화소 수(기본 2000, 부호 없는 ASCII 10진수 [0-9]+·앞자리 0 허용, EXIF 회전 선반영 후 LANCZOS 축소). outputs에 package가 있을 때만 읽고 검사하며 없으면 무시한다(REQ-SRV-040)"}
+                image_quality: {type: integer, minimum: 1, maximum: 100, default: 85, description: "image_format=webp일 때 WebP 인코딩 품질(기본 85, 부호 없는 ASCII 10진수 [0-9]+·앞자리 0 허용). outputs에 package가 있을 때만 읽고 검사하며 없으면 무시한다(REQ-SRV-040)"}
       responses:
         "200":
           description: >-
@@ -53,7 +53,7 @@ paths:
         "413": {description: TOO_LARGE, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "415": {description: UNSUPPORTED_FORMAT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "422": {description: ENCRYPTED·CORRUPT·LIMIT_EXCEEDED, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
-        "501": {description: "MISSING_COMPONENT(형식 엔진 미설치 또는 Pillow 없이 image_format=webp 요청)", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "501": {description: "MISSING_COMPONENT(형식 엔진 미설치 또는 outputs에 package가 있을 때 Pillow 없이 image_format=webp 요청)", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "503":
           description: BUSY(대기열 상한 또는 정상 종료 중). Retry-After 머리글을 붙인다
           headers: {Retry-After: {schema: {type: integer}}}
@@ -85,14 +85,14 @@ paths:
                 ocr_images: {type: string, enum: ["true", "false", "1", "0"], default: "true", description: "/v1/convert와 같은 그림 OCR 여부(기본 true)"}
                 ocr_furniture_pictures: {type: string, enum: ["true", "false", "1", "0"], default: "true", description: "/v1/convert와 같은 머리말·꼬리말 그림 OCR 여부(기본 true). 현재 hwp5 엔진에서만 효과가 있다"}
                 picture_layout: {type: string, enum: ["true", "false", "1", "0"], default: "false", description: "/v1/convert와 같은 그림 OCR 줄 구조화 여부(기본 false). 현재 hwp5 엔진에서만 효과가 있다"}
-                chunk_ceiling: {type: integer, minimum: 80, maximum: 10000, default: 1200, description: "/v1/convert와 같은 청크 글자 수 상한(outputs에 chunks가 있을 때만 검사·적용)"}
+                chunk_ceiling: {type: integer, minimum: 80, maximum: 10000, default: 1200, description: "/v1/convert와 같은 청크 글자 수 상한(부호 없는 ASCII 10진수 [0-9]+·앞자리 0 허용, outputs에 chunks가 있을 때만 검사·적용)"}
                 chunk_context_header: {type: string, enum: ["true", "false", "1", "0"], default: "true", description: "/v1/convert와 같은 청크 맥락 머리 포함 여부(outputs에 chunks가 있을 때만 검사·적용)"}
                 chunk_table_format: {type: string, enum: ["md", "key_value"], default: "md", description: "/v1/convert와 같은 청크 표 직렬화 형식(outputs에 chunks가 있을 때만 검사·적용)"}
-                package_encoding: {type: string, enum: ["identity", "gzip"], default: "identity", description: "/v1/convert와 같은 패키지 항목 인코딩(기본 identity)"}
-                include_index: {type: string, enum: ["true", "false", "1", "0"], default: "false", description: "/v1/convert와 같은 complete.json 바이트 색인(entries·page_images) 포함 여부(기본 false)"}
-                image_format: {type: string, enum: ["original", "webp"], default: "original", description: "/v1/convert와 같은 패키지 그림 형식(기본 original). Pillow가 없으면 501 MISSING_COMPONENT"}
-                image_max_side: {type: integer, minimum: 256, maximum: 8192, default: 2000, description: "/v1/convert와 같은 WebP 축소 긴 변 상한(기본 2000)"}
-                image_quality: {type: integer, minimum: 1, maximum: 100, default: 85, description: "/v1/convert와 같은 WebP 품질(기본 85)"}
+                package_encoding: {type: string, enum: ["identity", "gzip"], default: "identity", description: "/v1/convert와 같은 패키지 항목 인코딩(기본 identity, outputs에 package가 있을 때만 검사·적용)"}
+                include_index: {type: string, enum: ["true", "false", "1", "0"], default: "false", description: "/v1/convert와 같은 complete.json 바이트 색인(entries·page_images) 포함 여부(기본 false, outputs에 package가 있을 때만 검사·적용)"}
+                image_format: {type: string, enum: ["original", "webp"], default: "original", description: "/v1/convert와 같은 패키지 그림 형식(기본 original, outputs에 package가 있을 때만 검사·적용). package 요청에 Pillow가 없으면 501 MISSING_COMPONENT"}
+                image_max_side: {type: integer, minimum: 256, maximum: 8192, default: 2000, description: "/v1/convert와 같은 WebP 축소 긴 변 상한(기본 2000, 부호 없는 ASCII 10진수 [0-9]+·앞자리 0 허용, outputs에 package가 있을 때만 검사·적용)"}
+                image_quality: {type: integer, minimum: 1, maximum: 100, default: 85, description: "/v1/convert와 같은 WebP 품질(기본 85, 부호 없는 ASCII 10진수 [0-9]+·앞자리 0 허용, outputs에 package가 있을 때만 검사·적용)"}
       responses:
         "202":
           description: 작업이 메모리 대기열에 접수됨
@@ -104,7 +104,7 @@ paths:
         "413": {description: TOO_LARGE, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "415": {description: UNSUPPORTED_FORMAT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "422": {description: CORRUPT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
-        "501": {description: "MISSING_COMPONENT(형식 엔진 미설치 또는 Pillow 없이 image_format=webp 요청)", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "501": {description: "MISSING_COMPONENT(형식 엔진 미설치 또는 outputs에 package가 있을 때 Pillow 없이 image_format=webp 요청)", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "503":
           description: BUSY(작업 대기열 상한, 메모리 보관 총량 상한, 또는 정상 종료 중). Retry-After 머리글을 붙인다
           headers: {Retry-After: {schema: {type: integer}}}

@@ -128,6 +128,14 @@ uv run --python 3.12 python data/bench/package17/compare_512f031.py \
   - `tools/trace_requirements.py`: `EXPECTED_REQUIREMENT_COUNT` 247 → 250, `POST_REV135_REQUIREMENTS`에 `REQ-SRV-038`~`040` 추가.
   - `tests/unit/test_trace_requirements.py`: 요구사항 수 247 → 250, 정의서 대조 추가 항목 8개 → 11개.
   - `tests/acceptance/test_req_qa_001_tooling.py`: 요구사항 수 247 → 250.
+- **바뀐 오류 동작(`79985d7` 대비, `fix17` 후속 정리)**:
+  - 정상 패키지에서 `read_package`·`open_package`의 결과는 `79985d7`과 같고, 아래 비정상 입력 다섯 가지는 모두 `ParseError(ErrorCode.PACKAGE_CORRUPT)`로 통일했습니다(`tests/acceptance/test_req_srv_039_gzip_index.py::test_req_srv_039_read_package_and_open_package_reject_corrupt_inputs_as_package_corrupt`에서 검증, `79985d7` 사본에서 해당 경우들이 각각 예전 예외·통과로 재현됨을 확인):
+    1. `complete.json`이 JSON이 아닌 경우: `json.JSONDecodeError` → `PACKAGE_CORRUPT`
+    2. `complete.json`에 `files` 키가 없는 경우: `KeyError` → `PACKAGE_CORRUPT`
+    3. tar 안에 같은 이름의 항목이 겹치는 경우: 통과 → `PACKAGE_CORRUPT`
+    4. `head.json`이 JSON이 아닌 경우: 통과 → `PACKAGE_CORRUPT`
+    5. `open_package(data, key=...)`에 tar가 아닌 입력을 넘긴 경우: `tarfile.ReadError` → `PACKAGE_CORRUPT` (`key` 없는 `read_package`·`open_package`도 동일하게 `PACKAGE_CORRUPT`)
+  - 같은 `fix17` 후속 정리에서 `package17` 검토 지적 나머지 세 건도 반영했습니다: (1) `transcode_image_to_webp`에 프로세스 전역 `WEBP_MAX_CONCURRENT = 2`(`threading.BoundedSemaphore`)를 두고 `docs/api/README.md`에 주 프로세스 WebP 변환 실행 위치·한 장 최대 약 830MB(검토 측정)·동시 상한을 명시, (2) `_INT_PATTERN`을 부호 없는 ASCII 10진수(`[0-9]+`, 앞자리 0은 `/v1/render`의 `page`와 같이 허용)로 좁혀 유니코드 숫자와 `+300` 거절, (3) `package_encoding`·`include_index`·`image_*`와 Pillow `501` 검사를 `outputs`에 `package`가 있을 때만 수행하도록 통일(`docs/spec/openapi.yaml`·`docs/api/README.md` 반영).
 
 ## 7. 확인하지 못한 것
 
