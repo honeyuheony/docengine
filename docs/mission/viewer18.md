@@ -50,7 +50,7 @@ default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: da
    - `fetchFile`로 `flow.html`·`flow.css`·`flow_images`를 받아 복호화·gzip 해제·SHA-256 검증을 마친 뒤, `flow_images`는 `blob:` URL로 치환해 `srcdoc`에 넣고, 틀의 `load` 뒤 `new frame.contentWindow.CSSStyleSheet()`·`replaceSync(cssText)`·`frame.contentDocument.adoptedStyleSheets = [styleSheet]`로 스타일을 적용합니다.
    - 이 방식은 `src/` 수정과 CSP 완화 없이 평문·`gzip`·AES-256-GCM 암호화·`docengine review` 환경 모두에서 Chromium과 Firefox 양쪽 콘솔 오류 0건으로 동작합니다.
    - **스크립트 없는 격리 불변식 검증(CSP와 `sandbox` 역할 구분)**:
-     - 뷰어 CSP(`script-src 'self'`)는 인라인 `<script>`, `<img onerror=...>`, `javascript:` URL을 차단합니다(검토자의 `csp_only_probe.out` 확인대로 `sandbox="allow-same-origin allow-scripts"`로 넓혀도 이 세 가지는 CSP만으로 막힙니다).
+     - 뷰어 CSP(`script-src 'self'`)는 인라인 `<script>`, `<img onerror=...>`, `javascript:` URL을 차단합니다(검토 단계의 CSP 단독 실행 확인대로 `sandbox="allow-same-origin allow-scripts"`로 넓혀도 이 세 가지는 CSP만으로 막힙니다).
      - `sandbox="allow-same-origin"`(`allow-scripts`·`allow-forms`·`allow-popups`·`allow-top-navigation` 부재)은 CSP가 허용하는 같은 출처 `<script src="/evil.js">`, `<meta http-equiv="refresh">`, `<form>` 제출, `target="_blank"`·`window.open` 팝업, `target="_top"` 최상위 창 이동을 차단합니다.
      - `viewer18` 초기 시험(`test_flow_view_blocks_scripts_inline_events_javascript_urls_and_top_navigation`, `viewer.test.mjs`)은 인라인 공격과 `target="_top"`만 다루어 `allow-scripts` 회귀를 토큰 문자열 비교로만 잡는 한계가 있었으며, `fix18` 후속 정리(8절)에서 CSP가 허용하는 위 공격을 모두 추가해 `sandbox` 토큰에 `allow-scripts`·`allow-forms`·`allow-popups`·`allow-top-navigation`을 더하면 Chromium·Firefox 양쪽에서 행동 단언이 실패함을 확인했습니다.
 

@@ -84,7 +84,7 @@
 
 ### canonical: 정본
 
-문서 하나를 담은 JSON 하나다(스키마 1.1). 같은 문서는 같은 바이트로 저장된다(실행마다 다른 처리 시간 `engine_log.timings`만 예외).
+문서 하나를 담은 JSON 하나다(스키마 1.2). 같은 문서는 같은 바이트로 저장된다(실행마다 다른 처리 시간 `engine_log.timings`만 예외).
 
 | 키 | 내용 |
 |---|---|
@@ -129,7 +129,7 @@
 
 - 머리와 첫 쪽이 맨 앞에 와서, 서버는 변환이 끝나기 전에 쪽을 내보내고 뷰어는 첫 쪽부터 그린다.
 - 32바이트 키를 주면 파일마다 AES-256-GCM으로 암호화한다. 복사를 막을 문서는 쪽 PNG만 담는 래스터(raster) 방식으로 만든다.
-- 변환 서버에서는 `package_encoding=gzip`으로 항목별 gzip 압축(`head.json`·`complete.json`·`error.json`·`images/*` 제외)을 켜고 `open_package`로 복호화·해제·색인 검증을 함께 할 수 있다. 기본 뷰어(`viewer/`)는 `identity` 패키지만 연다.
+- 변환 서버에서는 `package_encoding=gzip`으로 항목별 gzip 압축(`head.json`·`complete.json`·`error.json`·`images/*` 제외)을 켜고 `open_package`로 복호화·해제·색인 검증을 함께 할 수 있다. 기본 뷰어(`viewer/`)는 `identity`와 `gzip`·암호화 패키지를 모두 열고, 흐름 보기 그림과 `flow.css`를 적용한다.
 - 쪽 모델이 없는 문서는 쪽 파일 대신 `flow.html`을 담는다.
 
 ## 설치
