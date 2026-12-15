@@ -19,6 +19,7 @@ from docengine.engines.limits import LimitGuard
 from docengine.engines.render.backends import (
     DEFAULT_TIMEOUT_SECONDS,
     backends_for,
+    office_renderer_disabled,
     render_first_working,
     require_supported_libreoffice,
 )
@@ -534,12 +535,12 @@ def with_rendered_pages(
         guard=ctx.guard,
     )
     if output is None:
-        reason = "; ".join(failures)[:500]
-        warnings.append(
-            WarningRecord(
-                WarningCode.RENDER_DEGRADED, f"조판 백엔드가 모두 실패해 쪽 모델 없이 흐름 보기만 낸다: {reason}"
-            )
-        )
+        if office_renderer_disabled():
+            message = "DOCENGINE_OFFICE_RENDERER=none으로 조판기가 꺼져 있어 쪽 모델 없이 흐름 보기만 낸다"
+        else:
+            reason = "; ".join(failures)[:500]
+            message = f"조판 백엔드가 모두 실패해 쪽 모델 없이 흐름 보기만 낸다: {reason}"
+        warnings.append(WarningRecord(WarningCode.RENDER_DEGRADED, message))
         warnings.extend(_font_records(canonical, collections.Counter())[0])
         return replace(canonical, warnings=tuple(warnings))
     if failures:

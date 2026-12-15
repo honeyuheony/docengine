@@ -3,7 +3,7 @@ info:
   title: docengine 변환 서버
   version: "1.0"
   description: >-
-    원본·중간 결과를 디스크에 저장하지 않는 변환 서버(REQ-SRV-020~042, REQ-VER-010). 사용자 인증은 두지 않고, 설정하면 서비스와 공유한 키로
+    원본·중간 결과를 디스크에 저장하지 않는 변환 서버(REQ-SRV-020~043, REQ-VER-010). 사용자 인증은 두지 않고, 설정하면 서비스와 공유한 키로
     본문을 서명한 요청(HMAC-SHA256, x-docengine-signature 머리글, 16진 문자열)만 받는다.
     비동기 작업(/v1/jobs)은 서버 인스턴스 메모리에만 묶이며, 서버를 재시작하면 모든 작업이 사라지고 모르는 id는 404를 돌려준다.
     모든 HTTP 응답에는 X-Request-Id 머리글(요청 값이 영문·숫자·-_ 1~128자면 그대로, 아니면 128비트 난수 생성)을 붙이며,
@@ -41,7 +41,7 @@ paths:
         "200":
           description: >-
             패키지 tar, 정본 JSON, 공통 규격 md(text/markdown), 청크 JSON 배열, 또는 여러 출력을 담은 JSON. tar는 문서 변환이 끝나기 전에 쪽을 받는 대로 보낸다(head.json, 쪽마다 pages/NNNN.svg와
-            새 그림, text/NNNN.json 전체, 쪽 모델이 없는 문서와 xlsx·ods는 flow.html·flow.css와 흐름 보기 그림, search.json, canonical.json, 요청 시 chunks.json·markdown.md, complete.json). 서버가 내보내는 head.json에는 요청에 적용한 옵션 기준의 parse_signature·view_signature(REQ-VER-010)와
+            새 그림, text/NNNN.json 전체, 쪽 모델이 없는 문서와 xlsx·ods는 flow.html·flow.css와 흐름 보기 그림, search.json, canonical.json, 요청 시 chunks.json·markdown.md, complete.json). 서버가 내보내는 head.json에는 요청에 적용한 옵션 기준의 parse_signature와 문서별 view_signature(기본 pm<page>:vo<view> 뒤에 flow.html 수록 시 :fl<flow>, 실제 LibreOffice 조판 쪽 생성 시 :lo<주판>.<부판> 접미사, REQ-VER-010·REQ-SRV-043)와
             package_encoding(REQ-SRV-039)을 싣는다. flow.html이 있는 패키지의 complete.json에는 flow_images(흐름 보기가 참조하는 그림 파일 이름 목록, 처음 참조한 차례·중복 없음, 없으면 [])를 싣고 쪽만 있는 패키지에는 생략한다(REQ-SRV-041·042). include_index=true이면 complete.json에 entries(tar 페이로드 바이트 오프셋·크기·원본 크기·인코딩·암호화 여부)와 page_images(쪽별 참조 그림 목록)를 더한다.
             첫 쪽을 보낸 뒤의 오류와 처리 시간 상한 초과는 complete.json 대신 압축하지 않은 끝 항목 error.json({error, message})으로 알리고 tar를 닫는다.
           content:
@@ -226,7 +226,7 @@ paths:
         "422": {description: CORRUPT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
   /v1/health:
     get:
-      summary: 엔진 판, 스키마 판, 파싱·뷰 서명(parse_signature·view_signature), 설치된 형식 코드, 조판 백엔드와 VLM 상태(REQ-SRV-027, REQ-VER-010)
+      summary: 엔진 판, 스키마 판, 파싱·뷰 서명(parse_signature·view_signature), 오피스 조판기 상태(office_renderer·libreoffice_version·flow_view_version), 설치된 형식 코드, 조판 백엔드와 VLM 상태(REQ-SRV-027·043, REQ-VER-010)
       responses:
         "200": {description: 상태, content: {application/json: {schema: {$ref: "#/components/schemas/Health"}}}}
   /v1/ready:
@@ -260,13 +260,27 @@ components:
         message: {type: string}
     Health:
       type: object
-      required: [engine_version, schema_version, parse_signature, view_signature, formats, engines, layout_backend, vlm]
+      required:
+        - engine_version
+        - schema_version
+        - parse_signature
+        - view_signature
+        - office_renderer
+        - libreoffice_version
+        - flow_view_version
+        - formats
+        - engines
+        - layout_backend
+        - vlm
       additionalProperties: false
       properties:
         engine_version: {type: string}
         schema_version: {type: string}
         parse_signature: {type: string, description: "스키마·문서 모델 판과 서버 OCR 모델 표지(s<schema>:dm<doc>:ocr<tag|off>)"}
-        view_signature: {type: string, description: "쪽 모델·뷰 출력 판(pm<page>:vo<view>)"}
+        view_signature: {type: string, description: "기본 뷰 서명(pm<page>:vo<view>). HWP5·PDF·이미지 패키지의 head.json view_signature와 같으며, 흐름 보기·LibreOffice 조판 문서는 head.json에만 :fl<flow>·:lo<주판>.<부판> 접미사가 붙는다"}
+        office_renderer: {type: string, enum: [libreoffice, none], description: "오피스 조판기 가용 상태. DOCENGINE_OFFICE_RENDERER=none이거나 실행 파일이 없으면 none"}
+        libreoffice_version: {type: [string, "null"], description: "서버 시작 시 1회 확인한 LibreOffice 판(예: 26.2.6.3). 조판기가 꺼져 있거나 실행 파일이 없으면 null"}
+        flow_view_version: {type: integer, description: "흐름 보기 출력 판(FLOW_VIEW_VERSION)"}
         formats: {type: array, items: {type: string}}
         engines:
           type: array

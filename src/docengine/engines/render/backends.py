@@ -65,6 +65,27 @@ _FONTS_CONF = '<?xml version="1.0"?><fontconfig><dir>{font_dir}</dir><include ig
 
 #: 지원 판 범위(REQ-NFR-033). 측정에 쓴 26.2 계열과 그 앞 지원 계열을 받는다. 추측함: 정의서가 수치를 정하지 않았다.
 SUPPORTED_LIBREOFFICE = ((25, 8), (27, 0))
+ENV_OFFICE_RENDERER = "DOCENGINE_OFFICE_RENDERER"
+VALID_OFFICE_RENDERERS: frozenset[str] = frozenset({"libreoffice", "none"})
+_VERSION_PROBE_TIMEOUT_SECONDS = 15.0
+
+
+def office_renderer_mode(env: Mapping[str, str] | None = None) -> str:
+    """DOCENGINE_OFFICE_RENDERER 값을 검증해 'libreoffice' 또는 'none'을 돌려준다."""
+    source = os.environ if env is None else env
+    raw = source.get(ENV_OFFICE_RENDERER)
+    if raw is None or not raw.strip():
+        return "libreoffice"
+    normalized = raw.strip().lower()
+    if normalized not in VALID_OFFICE_RENDERERS:
+        raise ValueError(f"{ENV_OFFICE_RENDERER}는 libreoffice 또는 none이어야 한다: {raw!r}")
+    return normalized
+
+
+def office_renderer_disabled(env: Mapping[str, str] | None = None) -> bool:
+    source = os.environ if env is None else env
+    raw = source.get(ENV_OFFICE_RENDERER)
+    return raw is not None and raw.strip().lower() == "none"
 
 
 def require_supported_libreoffice(version: str) -> None:
@@ -155,24 +176,80 @@ def _memory_limit_mib(extension: str) -> int:
     return memory_limit_bytes(fmt) >> 20
 
 
+def _run_version_probe(command: list[str], timeout: float) -> str | None:
+    try:
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=(os.name == "posix"),
+        )
+    except OSError:
+        # 실행 파일이 없거나 실행할 수 없으면 판을 알 수 없음(None)으로 처리한다.
+        return None
+    try:
+        output, _ = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if os.name == "posix":
+            os.killpg(process.pid, signal.SIGKILL)
+        else:
+            process.kill()
+        process.communicate()
+        return None
+    if process.returncode != 0:
+        return None
+    match = _LO_VERSION.search(output)
+    return match.group(1).decode("ascii") if match else None
+
+
 class LibreOfficeBackend(RenderBackend):
     """문서마다 새 임시 프로필과 작업 폴더로 실행한다(REQ-ENG-046). 네트워크 차단은 실행 명령 틀(docker --network none)이 맡는다."""
 
     name = "libreoffice"
 
-    def __init__(self, command: str | None = None) -> None:
+    def __init__(self, command: str | None = None, *, disabled: bool | None = None) -> None:
         self._command = command or os.environ.get("DOCENGINE_SOFFICE_COMMAND") or "soffice"
+        self._disabled = disabled
+
+    def _is_disabled(self) -> bool:
+        return office_renderer_disabled() if self._disabled is None else self._disabled
 
     def available(self) -> bool:
+        if self._is_disabled():
+            return False
         first = shlex.split(self._command)[0] if self._command.strip() else ""
         return bool(first) and shutil.which(first) is not None
 
-    def command_line(self, workdir: Path, timeout: float, target: str, source_name: str) -> list[str]:
+    def version_command_line(self, workdir: Path, timeout: float = _VERSION_PROBE_TIMEOUT_SECONDS) -> list[str]:
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        gid = os.getgid() if hasattr(os, "getgid") else 0
         filled = {
             "workdir": str(workdir),
             "timeout": str(round(timeout)),
-            "uid": str(os.getuid()),
-            "gid": str(os.getgid()),
+            "uid": str(uid),
+            "gid": str(gid),
+            "memory_mib": str(_memory_limit_mib(".docx")),
+        }
+        prefix = [part.format(**filled) if "{" in part else part for part in shlex.split(self._command)]
+        return [*prefix, "--version"]
+
+    def probe_version(self, timeout: float = _VERSION_PROBE_TIMEOUT_SECONDS) -> str | None:
+        """설치된 LibreOffice의 판 문자열(예: '26.2.6.3')을 확인한다. 없거나 실패하면 None."""
+        if not self.available():
+            return None
+        if "{workdir}" in self._command:
+            with tempfile.TemporaryDirectory(prefix="docengine-lo-ver-") as name:
+                return _run_version_probe(self.version_command_line(Path(name), timeout), timeout)
+        return _run_version_probe(self.version_command_line(Path("."), timeout), timeout)
+
+    def command_line(self, workdir: Path, timeout: float, target: str, source_name: str) -> list[str]:
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        gid = os.getgid() if hasattr(os, "getgid") else 0
+        filled = {
+            "workdir": str(workdir),
+            "timeout": str(round(timeout)),
+            "uid": str(uid),
+            "gid": str(gid),
             "memory_mib": str(_memory_limit_mib(Path(source_name).suffix)),
         }
         prefix = [part.format(**filled) if "{" in part else part for part in shlex.split(self._command)]
@@ -227,6 +304,8 @@ class LibreOfficeBackend(RenderBackend):
         font_aliases: Mapping[str, str] | None = None,
         guard: LimitGuard | None = None,
     ) -> RenderOutput:
+        if self._is_disabled():
+            raise RenderFailed("DOCENGINE_OFFICE_RENDERER=none으로 LibreOffice 조판이 꺼져 있다")
         # 원본 글꼴 폴더가 있으면 그 글꼴을 써야 하므로 바꾸기 표를 넣지 않는다. 표는 Always로만 동작해 원본도 가린다.
         if font_dir is not None:
             settings, font_files = "", []
@@ -241,6 +320,8 @@ class LibreOfficeBackend(RenderBackend):
 
     def convert_binary(self, source: bytes, extension: str, target: str, timeout: float) -> bytes:
         """doc·ppt·xls를 OOXML로 바꾼다(REQ-ENG-045). 글꼴과 무관한 단계이다."""
+        if self._is_disabled():
+            raise RenderFailed("DOCENGINE_OFFICE_RENDERER=none으로 LibreOffice 변환이 꺼져 있다")
         content, _ = self._convert(source, extension, target, None, timeout)
         return content
 
@@ -325,6 +406,8 @@ _BACKENDS: dict[str, type[RenderBackend]] = {
 
 def backends_for(fmt: FormatCode) -> list[RenderBackend]:
     """설정한 시도 순서대로 돌려준다. LibreOffice는 항상 마지막 대체 경로로 남긴다(REQ-ENG-042)."""
+    if office_renderer_disabled():
+        return []
     raw = (
         os.environ.get(f"DOCENGINE_RENDER_ORDER_{fmt.value.upper()}") or os.environ.get("DOCENGINE_RENDER_ORDER") or ""
     )
@@ -335,6 +418,17 @@ def backends_for(fmt: FormatCode) -> list[RenderBackend]:
 
 def any_backend_configured() -> bool:
     return LibreOfficeBackend().available()
+
+
+def detect_office_renderer(mode: str | None = None) -> tuple[str, str | None]:
+    """서버 시작 시 1회 호출해 (office_renderer, libreoffice_version)을 판정한다."""
+    resolved = office_renderer_mode() if mode is None else mode
+    if resolved == "none":
+        return "none", None
+    backend = LibreOfficeBackend(disabled=False)
+    if not backend.available():
+        return "none", None
+    return "libreoffice", backend.probe_version()
 
 
 def render_first_working(

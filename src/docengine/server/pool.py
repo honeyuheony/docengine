@@ -38,6 +38,7 @@ from docengine.engines.limits import (
     limits_for,
     memory_limit_bytes,
 )
+from docengine.engines.render.backends import ENV_OFFICE_RENDERER
 from docengine.engines.render.pages import observe_layout_backend
 from docengine.engines.worker import (
     _CHANNEL_CLOSED,
@@ -481,7 +482,11 @@ def _subprocess_pool_worker_main(inputs: Connection, channel: Connection, lifeli
     _pool_worker_loop(inputs, channel, preload_ocr)
 
 
-def _spawn_pool_worker_main(inputs: Connection, channel: Connection, preload_ocr: bool) -> None:
+def _spawn_pool_worker_main(
+    inputs: Connection, channel: Connection, preload_ocr: bool, office_renderer: str | None = None
+) -> None:
+    if office_renderer is not None:
+        os.environ[ENV_OFFICE_RENDERER] = office_renderer
     _pool_worker_loop(inputs, channel, preload_ocr)
 
 
@@ -566,16 +571,18 @@ def _spawn_worker_process(
     preload_ocr: bool,
     start_timeout: float,
     command_factory: WorkerCommandFactory | None = None,
+    office_renderer: str | None = None,
 ) -> _WorkerProcess:
     if _USES_SUBPROCESS:
-        return _spawn_subprocess_worker(preload_ocr, start_timeout, command_factory)
-    return _spawn_mp_worker(preload_ocr, start_timeout)
+        return _spawn_subprocess_worker(preload_ocr, start_timeout, command_factory, office_renderer)
+    return _spawn_mp_worker(preload_ocr, start_timeout, office_renderer)
 
 
 def _spawn_subprocess_worker(
     preload_ocr: bool,
     start_timeout: float,
     command_factory: WorkerCommandFactory | None = None,
+    office_renderer: str | None = None,
 ) -> _WorkerProcess:
     opened_fds: list[int] = []
     try:
@@ -594,7 +601,11 @@ def _spawn_subprocess_worker(
         opened_fds.extend((sentinel_read, sentinel_write))
         child_fds = (input_read, result_write, lifeline_read, sentinel_write)
         command = (command_factory or _default_worker_command)(child_fds)
-        popen = subprocess.Popen(command, pass_fds=child_fds)
+        worker_env = None
+        if office_renderer is not None:
+            worker_env = dict(os.environ)
+            worker_env[ENV_OFFICE_RENDERER] = office_renderer
+        popen = subprocess.Popen(command, pass_fds=child_fds, env=worker_env)
     except BaseException as exc:
         for fd in opened_fds:
             try:
@@ -616,14 +627,16 @@ def _spawn_subprocess_worker(
     return _await_worker_ready(child, inputs, reader, sender, start_timeout)
 
 
-def _spawn_mp_worker(preload_ocr: bool, start_timeout: float) -> _WorkerProcess:
+def _spawn_mp_worker(preload_ocr: bool, start_timeout: float, office_renderer: str | None = None) -> _WorkerProcess:
     opened_conns: list[Connection] = []
     try:
         reader, writer = _SPAWN.Pipe(duplex=False)
         opened_conns.extend((reader, writer))
         input_reader, input_writer = _SPAWN.Pipe(duplex=False)
         opened_conns.extend((input_reader, input_writer))
-        process = _SPAWN.Process(target=_spawn_pool_worker_main, args=(input_reader, writer, preload_ocr), daemon=True)
+        process = _SPAWN.Process(
+            target=_spawn_pool_worker_main, args=(input_reader, writer, preload_ocr, office_renderer), daemon=True
+        )
         process.start()
     except BaseException as exc:
         for conn in opened_conns:
@@ -1138,6 +1151,7 @@ class WorkerPool:
         backoff_base: float = _DEFAULT_BACKOFF_BASE_SECONDS,
         backoff_max: float = _DEFAULT_BACKOFF_MAX_SECONDS,
         worker_command_factory: WorkerCommandFactory | None = None,
+        office_renderer: str | None = None,
     ) -> None:
         if size < 1:
             raise ValueError(f"작업자 풀 크기는 1 이상이어야 한다: {size}")
@@ -1156,6 +1170,7 @@ class WorkerPool:
         self._backoff_base = backoff_base
         self._backoff_max = backoff_max
         self._command_factory = worker_command_factory
+        self._office_renderer = office_renderer
 
         self._lock = threading.Lock()
         self._available = threading.Condition(self._lock)
@@ -1587,7 +1602,9 @@ class WorkerPool:
 
             spawned: _WorkerProcess | None = None
             try:
-                spawned = _spawn_worker_process(self._preload_ocr, self._start_timeout, command_factory)
+                spawned = _spawn_worker_process(
+                    self._preload_ocr, self._start_timeout, command_factory, self._office_renderer
+                )
             except Exception:  # noqa: BLE001 - EMFILE 등 예기치 않은 기동 예외로 감독 스레드가 죽지 않게 시작 실패로 집계한다(S1)
                 spawned = None
 
