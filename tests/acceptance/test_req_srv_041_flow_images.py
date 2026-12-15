@@ -37,7 +37,7 @@ from docengine.model import (
     iter_all_elements,
 )
 from docengine.model.versions import Reprocess, needs_reprocess
-from docengine.package import NONCE_BYTES, build_package, read_package, stream_files, stream_head
+from docengine.package import NONCE_BYTES, build_package, read_package, stream_files, stream_head, tail_files
 from docengine.server import ServerConfig, create_app
 from docengine.server.outputs import ImageOptions, package_tar_chunks
 from docengine.view.flow import _STYLE, flow_html
@@ -317,12 +317,13 @@ def test_req_srv_041_c2_3_flow_html_figure_caption_escaping_and_fallback() -> No
     complete = json.loads(pkg["complete.json"])
     assert complete["flow_images"] == [f"images/{sha}.png"]
 
-    # stream_files도 build_package와 같은 flow.html·images·flow_images를 낸다.
+    # stream_files(기본·사용자 지정 tail 모두)도 build_package와 같은 flow.html·images·flow_images를 낸다.
     head = stream_head(FormatCode.HWPX, canonical.metadata.sha256 or "", None)
-    streamed = dict(stream_files(head, (), images, lambda: canonical))
-    assert streamed["flow.html"] == pkg["flow.html"]
-    assert streamed[f"images/{sha}.png"] == png
-    assert json.loads(streamed["complete.json"])["flow_images"] == [f"images/{sha}.png"]
+    for custom_tail in (None, lambda c: tail_files(c, images)):
+        streamed = dict(stream_files(head, (), images, lambda: canonical, tail=custom_tail))
+        assert streamed["flow.html"] == pkg["flow.html"]
+        assert streamed[f"images/{sha}.png"] == png
+        assert json.loads(streamed["complete.json"])["flow_images"] == [f"images/{sha}.png"]
 
     # images가 없거나 image_ref가 악성 문자열이면 [그림] 문단으로 물러난다(C0-4).
     assert "[그림]" in flow_html(canonical) and "<img" not in flow_html(canonical)
@@ -557,6 +558,23 @@ def test_req_srv_041_a4_2_empty_flow_images_and_paged_package_omits_key() -> Non
         assert "flow_images" not in pdf_complete
         assert pdf_head["view_signature"] == "pm1:vo1"
 
+    # api.build_package와 stream_files 경로에서도 쪽 전용 패키지는 flow_images를 생략하고, 흐름 전용 빈 패키지는 []를 넣는다.
+    pdf_images: dict[str, tuple[bytes, str]] = {}
+    pdf_canonical = api.parse(pdf, filename="one.pdf", images=pdf_images)
+    pdf_built = dict(api.build_package(pdf_canonical, pdf_images))
+    assert "flow.html" not in pdf_built
+    assert "flow_images" not in json.loads(pdf_built["complete.json"])
+    pdf_head_bytes = stream_head(
+        FormatCode.PDF, pdf_canonical.metadata.sha256 or "", (pdf_canonical.pages or (None,))[0]
+    )
+    pdf_streamed = dict(stream_files(pdf_head_bytes, pdf_canonical.pages or (), pdf_images, lambda: pdf_canonical))
+    assert "flow.html" not in pdf_streamed
+    assert "flow_images" not in json.loads(pdf_streamed["complete.json"])
+
+    txt_canonical = api.parse(b"hello\n", filename="plain.txt")
+    txt_built = dict(api.build_package(txt_canonical, {}))
+    assert json.loads(txt_built["complete.json"])["flow_images"] == []
+
 
 def test_req_srv_041_shared_image_between_page_and_flow_is_stored_once() -> None:
     img_a = _noisy_png(600, 400, seed=41)
@@ -654,3 +672,10 @@ def test_req_srv_041_corpus_noori_hwpx_and_hwp5_paged_package() -> None:
         assert "flow.html" not in hwp_opened
         assert "flow_images" not in json.loads(hwp_opened["complete.json"])
         assert json.loads(hwp_opened["head.json"])["view_signature"] == "pm1:vo1"
+
+    # hwp5의 build_package 경로에서도 flow_images 키가 없음을 확인한다.
+    hwp_images: dict[str, tuple[bytes, str]] = {}
+    hwp_canonical = api.parse(hwp5, images=hwp_images)
+    hwp_built = dict(api.build_package(hwp_canonical, hwp_images))
+    assert "flow.html" not in hwp_built
+    assert "flow_images" not in json.loads(hwp_built["complete.json"])
