@@ -366,6 +366,19 @@ print(f"zombies={zombies} soffice={soffice}")
 | 스키마 주 판이 1판 뒤처지거나 부 판(minor)이 뒤처짐(예: `1.0` → `1.1`), 또는 `document_model`·`page_model`·`view_output` 판이 뒤처짐 | `Reprocess.RECOMMENDED` | `True` | 새 필드(예: 1.1의 `figures`)나 품질 개선이 필요하면 점진적으로 다시 변환한다 |
 | 저장 판이 같거나 더 새 판임(예: 되돌리기 직후 `1.1` 저장물을 `1.0`과 비교) | `Reprocess.NONE` | `False` | 다시 변환하지 않는다 |
 
+#### 릴리스 전 판 올리기 점검 규칙과 두 서명(`parse_signature`·`view_signature`)
+
+변환 서버의 `GET /v1/health`와 서버가 내보내는 패키지 `head.json`은 재처리 대상을 한눈에 비교할 수 있도록 두 서명을 싣는다(`docengine.model.versions.parse_signature`, `view_signature`). `parse_signature`는 `s<SCHEMA_VERSION>:dm<document_model>:ocr<검출8자리+인식8자리|off>`(OCR이 켜진 요청에 한해 `:nofurn`, `:playout` 접미사 포함)이고, `view_signature`는 `pm<page_model>:vo<VIEW_OUTPUT_VERSION>`이다. 릴리스 전에 아래 네 가지 변경 여부를 점검해 해당 판 상수를 올린다.
+
+| 변경 내용 | 올릴 상수 | 바뀌는 서명 | 호출하는 서비스가 다시 만들어야 할 것 |
+|---|---|---|---|
+| 같은 입력 문서에서 정본·markdown·청크·docparse 호환 출력 가운데 하나라도 바뀌는 변경(청크 판을 서명에 따로 넣지 않으므로 청크 규칙만 바뀌어도 올린다) | `RESULT_VERSION.document_model` | `parse_signature` (`dm` 값) | 파싱 산출물(정본·markdown·청크·검색 색인)을 다시 만든다. 쪽 보기는 다시 만들지 않는다 |
+| 정본의 쪽 모델(`pages`의 그리기 항목·글자 위치)이 바뀌는 변경 | `RESULT_VERSION.page_model` | `view_signature` (`pm` 값) | 뷰 패키지와 쪽 보기 산출물을 다시 만든다. 파싱·검색 색인은 다시 만들지 않는다 |
+| 정본은 같고 쪽 SVG·글 층·`flow.html`·패키지 파일 구성이 바뀌는 변경 | `VIEW_OUTPUT_VERSION` | `view_signature` (`vo` 값) | 뷰 패키지와 쪽 보기 산출물을 다시 만든다. 파싱·검색 색인은 다시 만들지 않는다 |
+| 정본 스키마 필드가 바뀌는 변경 | `SCHEMA_VERSION` | `parse_signature` (`s` 값) | 저장된 정본과 파싱 산출물을 다시 만든다(부 판 추가는 필요 시 점진 재처리, 주 판 2판 이상 차이는 필수 재처리) |
+
+OCR 모델 파일을 교체하거나 `DOCENGINE_OCR_MODEL_DIR`을 비우면 판 상수를 올리지 않아도 `parse_signature`의 `ocr` 표지만 바뀌므로, 호출하는 서비스는 파싱 산출물만 선택적으로 다시 만들 수 있다.
+
 ### 7.3 업그레이드와 되돌리기 절차
 
 1. **사전 검증**: 새 묶음의 `sha256sum -c SHA256SUMS` 통과 후 `--network none`으로 이미지를 빌드하고 `deploy/verify.sh`로 동작을 확인한다.

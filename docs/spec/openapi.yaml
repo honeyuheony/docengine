@@ -3,7 +3,7 @@ info:
   title: docengine 변환 서버
   version: "1.0"
   description: >-
-    원본·중간 결과를 디스크에 저장하지 않는 변환 서버(REQ-SRV-020~036). 사용자 인증은 두지 않고, 설정하면 서비스와 공유한 키로
+    원본·중간 결과를 디스크에 저장하지 않는 변환 서버(REQ-SRV-020~037, REQ-VER-010). 사용자 인증은 두지 않고, 설정하면 서비스와 공유한 키로
     본문을 서명한 요청(HMAC-SHA256, x-docengine-signature 머리글, 16진 문자열)만 받는다.
     비동기 작업(/v1/jobs)은 서버 인스턴스 메모리에만 묶이며, 서버를 재시작하면 모든 작업이 사라지고 모르는 id는 404를 돌려준다.
     모든 HTTP 응답에는 X-Request-Id 머리글(요청 값이 영문·숫자·-_ 1~128자면 그대로, 아니면 128비트 난수 생성)을 붙이며,
@@ -26,17 +26,20 @@ paths:
                 password: {type: string}
                 outputs: {type: string, description: "쉼표로 나눈 package, canonical, markdown, chunks. 기본 package. 하나면 그 형식 그대로(markdown은 text/markdown, chunks는 JSON 배열), 여럿이면 출력 이름을 키로 둔 JSON이다. package와 markdown·chunks는 함께 요청할 수 없다(501)"}
                 key: {type: string, description: "64자리 16진 AES-256 키. 주면 패키지를 파일별로 암호화한다"}
+                ocr_images: {type: string, enum: ["true", "false", "1", "0"], default: "true", description: "문서 안 그림의 글을 OCR로 읽을지 여부(기본 true). 불리언 값은 true·false·1·0만 받는다(REQ-SRV-037)"}
+                ocr_furniture_pictures: {type: string, enum: ["true", "false", "1", "0"], default: "true", description: "머리말·꼬리말 그림을 OCR할지 여부(기본 true). 거짓이면 머리말·꼬리말 그림은 furniture_skipped로 남는다. 현재 hwp5 엔진에서만 효과가 있다(REQ-SRV-037)"}
+                picture_layout: {type: string, enum: ["true", "false", "1", "0"], default: "false", description: "그림 OCR 줄을 제목·문단·표로 나눌지 여부(기본 false). 현재 hwp5 엔진에서만 효과가 있다(REQ-SRV-037)"}
       responses:
         "200":
           description: >-
             패키지 tar, 정본 JSON, 공통 규격 md(text/markdown), 청크 JSON 배열, 또는 여러 출력을 담은 JSON. tar는 문서 변환이 끝나기 전에 쪽을 받는 대로 보낸다(head.json, 쪽마다 pages/NNNN.svg와
-            새 그림, text/NNNN.json 전체, search.json, canonical.json, complete.json). 첫 쪽을 보낸 뒤의 오류와 처리 시간 상한
+            새 그림, text/NNNN.json 전체, search.json, canonical.json, complete.json). 서버가 내보내는 head.json에는 요청에 적용한 옵션 기준의 parse_signature와 view_signature를 싣는다(REQ-VER-010). 첫 쪽을 보낸 뒤의 오류와 처리 시간 상한
             초과는 complete.json 대신 끝 항목 error.json({error, message})으로 알리고 tar를 닫는다.
           content:
             application/x-tar: {schema: {type: string, format: binary}}
             application/json: {schema: {}}
             text/markdown: {schema: {type: string}}
-        "400": {description: "BAD_REQUEST(key가 64자리 16진 문자열이 아님)", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "400": {description: "BAD_REQUEST(key가 64자리 16진 문자열이 아니거나 불리언 옵션 값이 true·false·1·0이 아님)", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "401": {description: 서명이 없거나 맞지 않음, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "413": {description: TOO_LARGE, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "415": {description: UNSUPPORTED_FORMAT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
@@ -70,13 +73,16 @@ paths:
                 password: {type: string}
                 outputs: {type: string, description: "/v1/convert와 같은 출력 목록(기본 package)"}
                 key: {type: string, description: "64자리 16진 AES-256 키. 주면 패키지를 파일별로 암호화한다"}
+                ocr_images: {type: string, enum: ["true", "false", "1", "0"], default: "true", description: "/v1/convert와 같은 그림 OCR 여부(기본 true)"}
+                ocr_furniture_pictures: {type: string, enum: ["true", "false", "1", "0"], default: "true", description: "/v1/convert와 같은 머리말·꼬리말 그림 OCR 여부(기본 true). 현재 hwp5 엔진에서만 효과가 있다"}
+                picture_layout: {type: string, enum: ["true", "false", "1", "0"], default: "false", description: "/v1/convert와 같은 그림 OCR 줄 구조화 여부(기본 false). 현재 hwp5 엔진에서만 효과가 있다"}
       responses:
         "202":
           description: 작업이 메모리 대기열에 접수됨
           content:
             application/json:
               schema: {$ref: "#/components/schemas/JobCreated"}
-        "400": {description: "BAD_REQUEST(key 형식 오류)", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "400": {description: "BAD_REQUEST(key 형식 오류 또는 불리언 옵션 값 오류)", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "401": {description: 서명이 없거나 맞지 않음, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "413": {description: TOO_LARGE, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "415": {description: UNSUPPORTED_FORMAT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
@@ -203,7 +209,7 @@ paths:
         "422": {description: CORRUPT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
   /v1/health:
     get:
-      summary: 엔진 판, 스키마 판, 설치된 형식 코드, 조판 백엔드와 VLM 상태(REQ-SRV-027)
+      summary: 엔진 판, 스키마 판, 파싱·뷰 서명(parse_signature·view_signature), 설치된 형식 코드, 조판 백엔드와 VLM 상태(REQ-SRV-027, REQ-VER-010)
       responses:
         "200": {description: 상태, content: {application/json: {schema: {$ref: "#/components/schemas/Health"}}}}
   /v1/ready:
@@ -237,11 +243,13 @@ components:
         message: {type: string}
     Health:
       type: object
-      required: [engine_version, schema_version, formats, engines, layout_backend, vlm]
+      required: [engine_version, schema_version, parse_signature, view_signature, formats, engines, layout_backend, vlm]
       additionalProperties: false
       properties:
         engine_version: {type: string}
         schema_version: {type: string}
+        parse_signature: {type: string, description: "스키마·문서 모델 판과 서버 OCR 모델 표지(s<schema>:dm<doc>:ocr<tag|off>)"}
+        view_signature: {type: string, description: "쪽 모델·뷰 출력 판(pm<page>:vo<view>)"}
         formats: {type: array, items: {type: string}}
         engines:
           type: array
