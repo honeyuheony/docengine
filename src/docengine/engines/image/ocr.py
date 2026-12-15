@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import math
 import os
 from dataclasses import dataclass
@@ -18,13 +17,15 @@ import yaml  # type: ignore[import-untyped]  # bench/report.py와 같이 타입 
 from numpy.typing import NDArray
 from PIL import Image
 
-from docengine.engines.image import models as _models
 from docengine.engines.image.models import (
     DETECTION_MODEL,
     MODEL_DIR_ENV,
     RECOGNITION_DICTIONARY,
     RECOGNITION_MODEL,
-    OcrModelFile,
+    verify_model_file,
+)
+from docengine.engines.image.models import (
+    ocr_model_tag as ocr_model_tag,  # noqa: PLC0414 - 서버 경로 이전 커밋까지 이름 유지
 )
 from docengine.engines.image.page_model import OcrLine
 from docengine.errors import ErrorCode, ParseError
@@ -51,27 +52,6 @@ _LINE_SCORE_MIN = 0.5
 #: 세로로 긴 상자는 돌려서도 읽는다. PP-OCR의 세로줄 판단 값.
 _TALL_RATIO = 1.5
 _SPACE = " "
-
-
-def verify_model_file(folder: Path, model: OcrModelFile) -> Path:
-    path = folder / model.name
-    if not path.is_file():
-        raise ParseError(
-            ErrorCode.MISSING_COMPONENT, f"OCR 모델 {path}이 없다. docengine fetch-ocr-models {folder}로 받는다"
-        )
-    if hashlib.sha256(path.read_bytes()).hexdigest() != model.sha256:
-        raise ParseError(
-            ErrorCode.MISSING_COMPONENT,
-            f"OCR 모델 {path}의 SHA-256이 고정한 값과 다르다. docengine fetch-ocr-models {folder}로 다시 받는다",
-        )
-    return path
-
-
-def ocr_model_tag(folder: Path) -> str:
-    """폴더의 OCR 모델 세 파일을 검증하고 검출·인식 SHA-256 앞 8자리 표지를 돌려준다."""
-    for model in _models.OCR_MODELS:
-        verify_model_file(folder, model)
-    return f"{_models.DETECTION_MODEL.sha256[:8]}+{_models.RECOGNITION_MODEL.sha256[:8]}"
 
 
 def _recognition_characters(path: Path) -> list[str]:
