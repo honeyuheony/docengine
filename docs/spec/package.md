@@ -8,7 +8,7 @@
 
 | 차례 | 파일 | 내용 | 요구사항 |
 |---|---|---|---|
-| 1 | `head.json` | 패키지 판(`package_version` 1.0), 정본 스키마 판, 결과 판, 뷰 출력 판(`view_output`, REQ-VER-001), 원본 SHA-256, 메타데이터, 방식(`vector`·`raster`), 쪽 크기 목록(pt). 변환 서버가 내보내는 `head.json`에는 요청에 실제로 적용한 옵션 기준의 `parse_signature`·`view_signature`(REQ-VER-010)와 `package_encoding`(`identity`·`gzip`, REQ-SRV-039)을 함께 싣고, 라이브러리 `build_package`는 선택 키워드 인자로 넘길 때만 싣는다. 스트림에서는 첫 쪽 시점의 값만 담으므로 메타데이터는 형식과 원본 SHA-256뿐이고 쪽 크기는 첫 쪽 하나뿐이다. 전체 값은 `complete.json`에 있다 | REQ-SRV-001·007·039, REQ-VER-010 |
+| 1 | `head.json` | 패키지 판(`package_version` 1.0), 정본 스키마 판, 결과 판, 뷰 출력 판(`view_output`, REQ-VER-001), 원본 SHA-256, 메타데이터, 방식(`vector`·`raster`), 쪽 크기 목록(pt). 변환 서버가 내보내는 `head.json`에는 요청에 실제로 적용한 옵션 기준의 `parse_signature`와 문서별 `view_signature`(`pm<page>:vo<view>` 뒤에 `flow.html`이 있으면 `:fl<flow>`, 실제 LibreOffice 조판 쪽이 있으면 `:lo<주판>.<부판>` 접미사, REQ-VER-010·REQ-SRV-043), `package_encoding`(`identity`·`gzip`, REQ-SRV-039)을 함께 싣고, 라이브러리 `build_package`는 선택 키워드 인자로 넘길 때만 싣는다. 스트림에서는 첫 쪽 시점의 값만 담으므로 메타데이터는 형식과 원본 SHA-256뿐이고 쪽 크기는 첫 쪽 하나뿐이다. 전체 값은 `complete.json`에 있다 | REQ-SRV-001·007·039·043, REQ-VER-010 |
 | 2 | 쪽마다 `pages/NNNN.svg` | 쪽 SVG. 그림은 `../images/…` 상대 URL로 가리킨다. 그 뒤에 3·4번이 이어지고 다음 쪽으로 넘어간다 | REQ-SRV-001, REQ-VIEW-003 |
 | 3 | 그 쪽에서 처음 쓰인 `images/<sha256>.<확장자>` | 그림 바이트. 같은 그림은 한 번만 담는다. 확장자는 `png`·`jpg`·`gif`·`bmp`·`svg`·`webp`(모르면 `bin`)이며, 서버에서 `image_format=webp`로 바꾼 그림은 `images/<원래 ref>.webp`로 담는다 | REQ-SRV-008·040 |
 | 4 | 쪽마다 `thumbs/NNNN-160.png`, `thumbs/NNNN-320.png` | 썸네일. 래스터 함수를 줄 때만 만든다. 변환 서버의 응답에는 없다 | REQ-VIEW-004 |
@@ -79,3 +79,15 @@
 - 정본 `Kind.PICTURE` 요소에 유효한 `image_ref`(소문자 64자리 SHA-256)가 있고 해당 그림이 패키지에 있으면 `<figure data-eid="…"><img src="images/<ref>.<ext>" alt="…"></figure>`로 낸다(캡션이 있으면 `<figcaption>` 포함). 없으면 `<p>[그림] …</p>`로 물러난다.
 - 흐름 보기가 참조하는 그림은 쪽에서 이미 담은 그림과 겹치지 않게 한 번만 담으며, `complete.json`의 `files`·`entries`(`include_index=true`일 때)와 `flow_images`에 기록한다. `flow_images`는 `flow.html`이 있는 패키지에만 넣고(그림이 없거나 `xlsx`·`ods` 시트 표이면 `[]`), 쪽만 있는 패키지에는 키를 두지 않는다.
 - 흐름 보기 출력 판 상수는 `FLOW_VIEW_VERSION = 2`(`docengine.model.types`)이며 `VIEW_OUTPUT_VERSION`은 `1`을 유지한다.
+
+## 문서별 화면 서명(`view_signature`, REQ-VER-010·REQ-SRV-043)
+
+변환 서버가 내보내는 `head.json`의 `view_signature`는 기본 `pm<page_model>:vo<VIEW_OUTPUT_VERSION>` 뒤에 패키지가 `flow.html`을 담으면 `:fl<FLOW_VIEW_VERSION>`을, 문서의 쪽을 LibreOffice 조판으로 실제로 만들었으면 `:lo<주판>.<부판>`을 차례로 붙인다. 흐름 보기 수록 여부는 `docengine.package.includes_flow_view` 한 함수로 판정하며, 조판기 판은 실제로 실행한 LibreOffice의 판에서 주·부 판만 취한다.
+
+| 문서·조판 상태 | `flow.html` | LibreOffice 조판 쪽 | `head.json` `view_signature` 예 |
+|---|---|---|---|
+| `hwp5`·`pdf`·이미지 | 없음 | 없음 | `pm1:vo1` (`/v1/health`와 같음) |
+| LibreOffice로 조판한 `docx`·`pptx`·`odt`·`odp` | 없음 | 있음 | `pm1:vo1:lo26.2` |
+| LibreOffice로 인쇄 쪽을 만든 `xlsx`·`ods` | 있음 | 있음 | `pm1:vo1:fl2:lo26.2` |
+| `hwpx`·`md`·`txt`·`html`·`csv`, 인쇄 영역 없는 `xlsx`·`ods` | 있음 | 없음 | `pm1:vo1:fl2` |
+| 조판기가 없거나 `DOCENGINE_OFFICE_RENDERER=none`으로 내려간 오피스 문서 | 있음 | 없음 | `pm1:vo1:fl2` |

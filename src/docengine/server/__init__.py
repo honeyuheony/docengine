@@ -43,6 +43,16 @@ from starlette.types import Receive, Scope, Send
 from docengine.engines import REGISTRY, CappedCall, EngineOptions, Finish, detect
 from docengine.engines import run as _DEFAULT_RUN
 from docengine.engines.image.models import MODEL_DIR_ENV, ocr_model_tag
+from docengine.engines.render.backends import (
+    ENV_OFFICE_RENDERER as ENV_OFFICE_RENDERER,
+)
+from docengine.engines.render.backends import (
+    VALID_OFFICE_RENDERERS as VALID_OFFICE_RENDERERS,
+)
+from docengine.engines.render.backends import (
+    detect_office_renderer,
+    office_renderer_mode,
+)
 from docengine.engines.worker import configure_server_allocator, release_unused_heap
 from docengine.errors import ERROR_CODES, ErrorCode, ParseError
 from docengine.link import find_text, hit_test, locate, locate_cell
@@ -54,6 +64,7 @@ from docengine.model import (
     from_json,
     page_from_json,
 )
+from docengine.model import types as _model_types
 from docengine.model.versions import parse_signature, view_signature
 from docengine.package import (
     file_sealer,
@@ -85,6 +96,12 @@ from docengine.server.outputs import (
 )
 from docengine.server.outputs import (
     PackageTailResult as _PackageTailResult,
+)
+from docengine.server.outputs import (
+    canonical_view_signature as _canonical_view_signature,
+)
+from docengine.server.outputs import (
+    document_view_signature as _document_view_signature,
 )
 from docengine.server.outputs import (
     no_output as _no_output,
@@ -238,6 +255,8 @@ class ServerConfig:
     max_active_jobs: int | None = None
     #: 구조화 로그 출력 형식(json 또는 text).
     log_format: str = "json"
+    #: 오피스 조판기 모드(libreoffice 또는 none). None이면 시작 시 DOCENGINE_OFFICE_RENDERER 환경 변수를 읽는다.
+    office_renderer: str | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.max_active, bool) or self.max_active < 1:
@@ -292,6 +311,8 @@ class ServerConfig:
             )
         if self.log_format not in VALID_LOG_FORMATS:
             raise ValueError(f"log_format은 json 또는 text여야 한다: {self.log_format!r}")
+        if self.office_renderer is not None and self.office_renderer not in VALID_OFFICE_RENDERERS:
+            raise ValueError(f"office_renderer는 libreoffice 또는 none이어야 한다: {self.office_renderer!r}")
 
     @property
     def effective_drain_seconds(self) -> float:
@@ -316,6 +337,7 @@ class ServerConfig:
         max_queued_jobs: int | None = None,
         max_active_jobs: int | None = None,
         log_format: str | None = None,
+        office_renderer: str | None = None,
         env: Mapping[str, str] | None = None,
     ) -> ServerConfig:
         """명령줄 인자 > 환경 변수(DOCENGINE_SERVER_*) > 기본값 순서로 설정을 만들고 검증한다."""
@@ -367,6 +389,9 @@ class ServerConfig:
                 log_format.strip().lower()
                 if log_format is not None
                 else _parse_env_str(source, ENV_LOG_FORMAT, defaults.log_format)
+            ),
+            office_renderer=(
+                office_renderer.strip().lower() if office_renderer is not None else office_renderer_mode(source)
             ),
         )
 
@@ -710,6 +735,18 @@ class _RequestWork:
             return self._engine.format_label
         return "unknown"
 
+    @property
+    def layout_backend(self) -> tuple[str, str] | None:
+        if isinstance(self._engine, PooledEngineRun):
+            return self._engine.layout_backend
+        return None
+
+    @property
+    def has_grids(self) -> bool:
+        if isinstance(self._engine, PooledEngineRun):
+            return self._engine.has_grids
+        return False
+
     def stop(self, reason: Exception) -> None:
         """이벤트 루프에서만 부른다. start는 엔진을 띄운 뒤 멈춤을 다시 보므로 어느 순서든 프로세스가 끝난다."""
         if self._stop_reason is not None:
@@ -1037,8 +1074,12 @@ def _detect_server_ocr_tag() -> str | None:
 
 def create_app(config: ServerConfig | None = None) -> Starlette:
     config = config or ServerConfig()
+    configured_office_renderer = (
+        config.office_renderer if config.office_renderer is not None else office_renderer_mode(os.environ)
+    )
     configure_server_allocator()
     server_ocr_tag = _detect_server_ocr_tag()
+    office_renderer, libreoffice_version = detect_office_renderer(configured_office_renderer)
     gate = Gate(config.max_active, config.max_waiting)
     shared = InFlight()
     retained = Retained(config.retention_seconds)
@@ -1046,6 +1087,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         config.max_active,
         max_jobs_per_worker=config.max_jobs_per_worker,
         max_worker_rss_mib=config.max_worker_rss_mib,
+        office_renderer=configured_office_renderer,
     )
     readiness = ReadinessMonitor(pool, interval_seconds=config.ready_interval_seconds)
     drain = _DrainState()
@@ -1415,11 +1457,19 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             if ready is None:
                 pages: Iterator[Page] = chain(() if first_page is None else (first_page,), work.remaining_pages())
                 images = work.images
+                detected_fmt = detect(data, filename).format
+                doc_view_sig = _document_view_signature(
+                    detected_fmt,
+                    has_pages=first_page is not None,
+                    has_grids=work.has_grids,
+                    layout_backend=work.layout_backend,
+                )
             else:
                 pages = iter(ready[0].pages or ())
                 first_page = next(iter(ready[0].pages or ()), None)
                 images = ready[1]
-            detected_fmt = detect(data, filename).format
+                detected_fmt = ready[0].metadata.format or detect(data, filename).format
+                doc_view_sig = _canonical_view_signature(ready[0])
             detected_format = detected_fmt.value
             head = stream_head(
                 detected_fmt,
@@ -1431,7 +1481,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                     ocr_furniture_pictures=parsed.ocr_furniture_pictures,
                     picture_layout=parsed.picture_layout,
                 ),
-                view_signature=view_signature(),
+                view_signature=doc_view_sig,
                 package_encoding=parsed.package_encoding,
             )
             if use_conditional and work.is_pooled_engine:
@@ -1710,6 +1760,9 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 "schema_version": SCHEMA_VERSION,
                 "parse_signature": parse_signature(ocr_tag=server_ocr_tag),
                 "view_signature": view_signature(),
+                "office_renderer": office_renderer,
+                "libreoffice_version": libreoffice_version,
+                "flow_view_version": _model_types.FLOW_VIEW_VERSION,
                 "formats": sorted(f.value for f in REGISTRY.registered_formats()),
                 "engines": engines,
                 "layout_backend": "unavailable",

@@ -116,12 +116,28 @@ def _head(
     return _json(payload)
 
 
-def _include_flow_view(canonical: Canonical, *, raster: bool = False) -> bool:
-    if not canonical.pages:
+def includes_flow_view(
+    format_code: FormatCode | None,
+    *,
+    has_pages: bool,
+    has_grids: bool = False,
+    raster: bool = False,
+) -> bool:
+    """패키지에 flow.html·flow.css를 담는지 판정한다(쪽 없음 또는 비래스터 xlsx·ods 격자)."""
+    if not has_pages:
         return True
     if raster:
         return False
-    return canonical.metadata.format in _FLOW_WITH_PAGES_FORMATS and bool(canonical.grids)
+    return format_code in _FLOW_WITH_PAGES_FORMATS and has_grids
+
+
+def _include_flow_view(canonical: Canonical, *, raster: bool = False) -> bool:
+    return includes_flow_view(
+        canonical.metadata.format,
+        has_pages=bool(canonical.pages),
+        has_grids=bool(canonical.grids),
+        raster=raster,
+    )
 
 
 def _flow_files_and_refs(

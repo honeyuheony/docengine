@@ -20,7 +20,8 @@ from starlette.responses import JSONResponse
 
 from docengine.engines import EngineOptions
 from docengine.errors import ErrorCode, ParseError
-from docengine.model import Canonical, Image, Page, iter_draw_items, to_json
+from docengine.model import Canonical, EngineRole, FormatCode, Image, Page, iter_draw_items, to_json
+from docengine.model.versions import view_signature
 from docengine.package import (
     FLOW_FILE,
     GZIP_COMPRESSLEVEL,
@@ -31,6 +32,7 @@ from docengine.package import (
     _page_sizes,
     _relative_href,
     _tail_files_with_flow_refs,
+    includes_flow_view,
     is_gzip_entry,
 )
 from docengine.understand.chunks import CHUNK_SCHEMA_VERSION, DEFAULT_CEILING, TableFormat, chunk
@@ -344,6 +346,38 @@ def tar_entry(name: str, content: bytes) -> bytes:
 
 def no_output(canonical: Canonical) -> None:
     return None
+
+
+def canonical_libreoffice_version(canonical: Canonical) -> str | None:
+    """정본의 쪽을 LibreOffice 조판으로 실제로 만들었을 때 그 판을 돌려준다."""
+    if not canonical.pages:
+        return None
+    for info in canonical.engine_log.engines:
+        if info.role is EngineRole.LAYOUT_BACKEND and info.name == "libreoffice":
+            return info.version
+    return None
+
+
+def document_view_signature(
+    format_code: FormatCode | None,
+    *,
+    has_pages: bool,
+    has_grids: bool = False,
+    layout_backend: tuple[str, str] | None = None,
+) -> str:
+    """흐름 보기 수록 여부와 실제 LibreOffice 조판 판으로 문서별 head.json view_signature를 만든다."""
+    has_flow = includes_flow_view(format_code, has_pages=has_pages, has_grids=has_grids)
+    lo_version = (
+        layout_backend[1] if has_pages and layout_backend is not None and layout_backend[0] == "libreoffice" else None
+    )
+    return view_signature(has_flow=has_flow, libreoffice_version=lo_version)
+
+
+def canonical_view_signature(canonical: Canonical) -> str:
+    """보관·공유된 정본으로 문서별 head.json view_signature를 만든다."""
+    has_pages = bool(canonical.pages)
+    has_flow = includes_flow_view(canonical.metadata.format, has_pages=has_pages, has_grids=bool(canonical.grids))
+    return view_signature(has_flow=has_flow, libreoffice_version=canonical_libreoffice_version(canonical))
 
 
 PackageTailResult = tuple[list[tuple[str, bytes]], dict[str, Any], list[str] | None]

@@ -32,11 +32,13 @@ from docengine.model import types as model_types
 from docengine.model import versions
 from docengine.package import build_package
 from docengine.server import ServerConfig, create_app
+from docengine.server.readiness import _minimal_hwp5
 
 MODEL_FOLDER = Path(os.environ.get(MODEL_DIR_ENV) or REPO / "data" / "models" / "ocr")
 DEFAULT_PARSE_SIG = "s1.2:dm1:ocra4319856+92f0b778"
 OFF_PARSE_SIG = "s1.2:dm1:ocroff"
 DEFAULT_VIEW_SIG = "pm1:vo1"
+FLOW_VIEW_SIG = f"{DEFAULT_VIEW_SIG}:fl{model_types.FLOW_VIEW_VERSION}"
 
 
 def _tar_head(raw: bytes) -> dict[str, Any]:
@@ -88,11 +90,17 @@ def test_req_ver_010_a6_1_health_and_server_head_signatures_match_and_reflect_re
         assert health.get("parse_signature") == DEFAULT_PARSE_SIG
         assert health.get("view_signature") == DEFAULT_VIEW_SIG
 
+        conv_hwp = client.post("/v1/convert", files={"file": ("a.hwp", _minimal_hwp5())}, data={"outputs": "package"})
+        assert conv_hwp.status_code == 200
+        head_hwp = _tar_head(conv_hwp.content)
+        assert head_hwp.get("parse_signature") == health["parse_signature"] == DEFAULT_PARSE_SIG
+        assert head_hwp.get("view_signature") == health["view_signature"] == DEFAULT_VIEW_SIG
+
         conv_default = client.post("/v1/convert", files={"file": ("a.txt", b"hello\n")}, data={"outputs": "package"})
         assert conv_default.status_code == 200
         head_default = _tar_head(conv_default.content)
         assert head_default.get("parse_signature") == health["parse_signature"] == DEFAULT_PARSE_SIG
-        assert head_default.get("view_signature") == health["view_signature"] == DEFAULT_VIEW_SIG
+        assert head_default.get("view_signature") == FLOW_VIEW_SIG
 
         conv_opts = client.post(
             "/v1/convert",
@@ -102,7 +110,7 @@ def test_req_ver_010_a6_1_health_and_server_head_signatures_match_and_reflect_re
         assert conv_opts.status_code == 200
         head_opts = _tar_head(conv_opts.content)
         assert head_opts.get("parse_signature") == f"{DEFAULT_PARSE_SIG}:nofurn:playout"
-        assert head_opts.get("view_signature") == DEFAULT_VIEW_SIG
+        assert head_opts.get("view_signature") == FLOW_VIEW_SIG
 
         conv_off = client.post(
             "/v1/convert",
@@ -118,7 +126,7 @@ def test_req_ver_010_a6_1_health_and_server_head_signatures_match_and_reflect_re
         assert _wait_job_done(client, created["status_url"])["status"] == "succeeded"
         job_head = _tar_head(client.get(created["result_url"]).content)
         assert job_head.get("parse_signature") == health["parse_signature"] == DEFAULT_PARSE_SIG
-        assert job_head.get("view_signature") == health["view_signature"] == DEFAULT_VIEW_SIG
+        assert job_head.get("view_signature") == FLOW_VIEW_SIG
 
         submitted_opts = client.post(
             "/v1/jobs",
@@ -130,7 +138,7 @@ def test_req_ver_010_a6_1_health_and_server_head_signatures_match_and_reflect_re
         assert _wait_job_done(client, created_opts["status_url"])["status"] == "succeeded"
         job_opts_head = _tar_head(client.get(created_opts["result_url"]).content)
         assert job_opts_head.get("parse_signature") == f"{DEFAULT_PARSE_SIG}:nofurn"
-        assert job_opts_head.get("view_signature") == DEFAULT_VIEW_SIG
+        assert job_opts_head.get("view_signature") == FLOW_VIEW_SIG
 
 
 def test_req_ver_010_a6_2_bumping_view_output_version_changes_only_view_signature(
@@ -153,7 +161,7 @@ def test_req_ver_010_a6_2_bumping_view_output_version_changes_only_view_signatur
         assert pkg.status_code == 200
         head = _tar_head(pkg.content)
         assert head.get("view_output") == bumped
-        assert head.get("view_signature") == f"pm1:vo{bumped}"
+        assert head.get("view_signature") == f"pm1:vo{bumped}:fl{model_types.FLOW_VIEW_VERSION}"
         assert head.get("parse_signature") == before["parse_signature"]
 
 

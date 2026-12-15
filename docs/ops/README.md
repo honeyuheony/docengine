@@ -358,26 +358,36 @@ print(f"zombies={zombies} soffice={soffice}")
 
 ### 7.2 정본 스키마 버전 변경과 재처리 판단(`api.needs_reprocess`)
 
-현재 판은 `SCHEMA_VERSION = "1.1"`, `RESULT_VERSION = ResultVersion(document_model=1, page_model=1)`, `VIEW_OUTPUT_VERSION = 1`이다(`src/docengine/model/types.py`). 업그레이드 뒤 기존에 저장해 둔 정본 JSON이나 뷰 패키지를 다시 변환해야 하는지는 `docengine.api.needs_reprocess(canonical)` 또는 `docengine.model.versions.needs_reprocess(...)`로 판단한다.
+현재 판은 `SCHEMA_VERSION = "1.2"`, `RESULT_VERSION = ResultVersion(document_model=1, page_model=1)`, `VIEW_OUTPUT_VERSION = 1`, `FLOW_VIEW_VERSION = 2`다(`src/docengine/model/types.py`). 업그레이드 뒤 기존에 저장해 둔 정본 JSON이나 뷰 패키지를 다시 변환해야 하는지는 `docengine.api.needs_reprocess(canonical)` 또는 `docengine.model.versions.needs_reprocess(...)`로 판단한다.
 
 | 판 차이 | `versions.needs_reprocess` 수준 | `api.needs_reprocess` 반환 | 운영 조치 |
 |---|---|---|---|
 | 스키마 주 판(major)이 2판 이상 뒤처짐(예: 저장 `1.x` → 서버 `3.0`) | `Reprocess.REQUIRED` | `True` | 저장된 결과를 반드시 다시 변환한다 |
-| 스키마 주 판이 1판 뒤처지거나 부 판(minor)이 뒤처짐(예: `1.0` → `1.1`), 또는 `document_model`·`page_model`·`view_output` 판이 뒤처짐 | `Reprocess.RECOMMENDED` | `True` | 새 필드(예: 1.1의 `figures`)나 품질 개선이 필요하면 점진적으로 다시 변환한다 |
-| 저장 판이 같거나 더 새 판임(예: 되돌리기 직후 `1.1` 저장물을 `1.0`과 비교) | `Reprocess.NONE` | `False` | 다시 변환하지 않는다 |
+| 스키마 주 판이 1판 뒤처지거나 부 판(minor)이 뒤처짐(예: `1.1` → `1.2`), 또는 `document_model`·`page_model`·`view_output` 판이 뒤처짐 | `Reprocess.RECOMMENDED` | `True` | 새 필드(예: 1.1의 `figures`, 1.2의 `Element.image_ref`)나 품질 개선이 필요하면 점진적으로 다시 변환한다 |
+| 저장 판이 같거나 더 새 판임(예: 되돌리기 직후 `1.2` 저장물을 `1.1`과 비교) | `Reprocess.NONE` | `False` | 다시 변환하지 않는다 |
 
 #### 릴리스 전 판 올리기 점검 규칙과 두 서명(`parse_signature`·`view_signature`)
 
-변환 서버의 `GET /v1/health`와 서버가 내보내는 패키지 `head.json`은 재처리 대상을 한눈에 비교할 수 있도록 두 서명을 싣는다(`docengine.model.versions.parse_signature`, `view_signature`). `parse_signature`는 `s<SCHEMA_VERSION>:dm<document_model>:ocr<검출8자리+인식8자리|off>`(OCR이 켜진 요청에 한해 `:nofurn`, `:playout` 접미사 포함)이고, `view_signature`는 `pm<page_model>:vo<VIEW_OUTPUT_VERSION>`이다. 릴리스 전에 아래 네 가지 변경 여부를 점검해 해당 판 상수를 올린다.
+변환 서버의 `GET /v1/health`와 서버가 내보내는 패키지 `head.json`은 재처리 대상을 한눈에 비교할 수 있도록 두 서명을 싣는다(`docengine.model.versions.parse_signature`, `view_signature`).
+
+- `parse_signature`: `s<SCHEMA_VERSION>:dm<document_model>:ocr<검출8자리+인식8자리|off>`(OCR이 켜진 요청에 한해 `:nofurn`, `:playout` 접미사 포함).
+- `view_signature`:
+  - `GET /v1/health`는 기본 서명 `pm<page_model>:vo<VIEW_OUTPUT_VERSION>`(현재 `pm1:vo1`)을 유지하고, 오피스 조판기 가용 상태 `office_renderer`(`"libreoffice"` 또는 `"none"`), 서버 시작 시 1회 확인한 `libreoffice_version`(예 `"26.2.6.3"`, 없거나 조판기가 꺼져 있으면 `null`), 흐름 보기 판 `flow_view_version`(정수, 현재 `2`)을 별도 키로 낸다.
+  - 서버가 내보내는 패키지 `head.json`의 `view_signature`는 문서별로 접미사를 붙인다. 기본 `pm<page_model>:vo<VIEW_OUTPUT_VERSION>` 뒤에 패키지에 `flow.html`이 들어가면 `:fl<FLOW_VIEW_VERSION>`, 그 문서의 쪽을 LibreOffice 조판으로 실제로 만들었으면 `:lo<주판>.<부판>`을 차례로 붙인다(예: `hwp5`·`pdf`·이미지 `pm1:vo1`, LibreOffice `docx` `pm1:vo1:lo26.2`, LibreOffice `xlsx` `pm1:vo1:fl2:lo26.2`, `hwpx`·`md` `pm1:vo1:fl2`, 조판기가 꺼진 `docx` `pm1:vo1:fl2`).
+  - 따라서 0.0.4의 「`health`의 두 서명 = 새 필드 없는 패키지 `head.json`의 두 서명」 규칙은 `hwp5`·`pdf`·이미지 문서에서 그대로 성립하고, 흐름 보기나 LibreOffice 조판을 거치는 문서는 위 접미사만큼 다르다.
+  - 환경 변수 `DOCENGINE_OFFICE_RENDERER=none`을 주면 시작 시 판 확인·`/v1/ready` 준비 확인·변환 전체에서 LibreOffice를 부르지 않으며, `office_renderer`가 `"none"`으로 표시되고 쪽 보기가 필요한 오피스 문서는 `RENDER_DEGRADED` 경고와 흐름 보기(`pm1:vo1:fl2`)로, `doc`·`ppt`·`xls`는 `MISSING_COMPONENT`로 끝난다. 값이 없거나 `libreoffice`이면 기본 동작이며, 그 밖의 값은 서버가 시작을 거부한다(종료 코드 2).
+
+릴리스 전에 아래 다섯 가지 변경 여부를 점검해 해당 판 상수를 올린다.
 
 | 변경 내용 | 올릴 상수 | 바뀌는 서명 | 호출하는 서비스가 다시 만들어야 할 것 |
 |---|---|---|---|
 | 같은 입력 문서에서 정본·markdown·청크·docparse 호환 출력 가운데 하나라도 바뀌는 변경(청크 판을 서명에 따로 넣지 않으므로 청크 규칙만 바뀌어도 올린다) | `RESULT_VERSION.document_model` | `parse_signature` (`dm` 값) | 파싱 산출물(정본·markdown·청크·검색 색인)을 다시 만든다. 쪽 보기는 다시 만들지 않는다 |
 | 정본의 쪽 모델(`pages`의 그리기 항목·글자 위치)이 바뀌는 변경 | `RESULT_VERSION.page_model` | `view_signature` (`pm` 값) | 뷰 패키지와 쪽 보기 산출물을 다시 만든다. 파싱·검색 색인은 다시 만들지 않는다 |
-| 정본은 같고 쪽 SVG·글 층·`flow.html`·패키지 파일 구성이 바뀌는 변경 | `VIEW_OUTPUT_VERSION` | `view_signature` (`vo` 값) | 뷰 패키지와 쪽 보기 산출물을 다시 만든다. 파싱·검색 색인은 다시 만들지 않는다 |
+| 정본은 같고 쪽 SVG·글 층·공통 패키지 파일 구성이 바뀌는 변경 | `VIEW_OUTPUT_VERSION` | `view_signature` (`vo` 값) | 모든 형식의 뷰 패키지를 다시 만든다. 파싱·검색 색인은 다시 만들지 않는다 |
+| 쪽 SVG·글 층은 그대로이고 흐름 보기(`flow.html`·`flow.css`·시트 탭)만 바뀌는 변경 | `FLOW_VIEW_VERSION` | `head.json`의 `view_signature` (`:fl` 값), `/v1/health`의 `flow_view_version` | `flow.html`이 있는 문서의 뷰 패키지만 다시 만든다. `hwp5`·`pdf`·이미지·쪽 전용 패키지는 다시 만들지 않는다 |
 | 정본 스키마 필드가 바뀌는 변경 | `SCHEMA_VERSION` | `parse_signature` (`s` 값) | 저장된 정본과 파싱 산출물을 다시 만든다(부 판 추가는 필요 시 점진 재처리, 주 판 2판 이상 차이는 필수 재처리) |
 
-OCR 모델 파일을 교체하거나 `DOCENGINE_OCR_MODEL_DIR`을 비우면 판 상수를 올리지 않아도 `parse_signature`의 `ocr` 표지만 바뀌므로, 호출하는 서비스는 파싱 산출물만 선택적으로 다시 만들 수 있다.
+OCR 모델 파일을 교체하거나 `DOCENGINE_OCR_MODEL_DIR`을 비우면 판 상수를 올리지 않아도 `parse_signature`의 `ocr` 표지만 바뀌고, 서버의 LibreOffice 주·부 판을 올리면 LibreOffice 조판을 거친 오피스 문서의 `:lo` 접미사만 바뀌므로 호출하는 서비스는 영향받는 문서만 선택적으로 다시 만들 수 있다.
 
 ### 7.3 업그레이드와 되돌리기 절차
 

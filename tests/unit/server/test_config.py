@@ -18,6 +18,7 @@ from docengine.server import (
     ENV_MAX_QUEUED_JOBS,
     ENV_MAX_WAITING,
     ENV_MAX_WORKER_RSS_MIB,
+    ENV_OFFICE_RENDERER,
     ENV_READY_INTERVAL_SECONDS,
     ENV_TIMEOUT_SECONDS,
     ServerConfig,
@@ -34,6 +35,7 @@ def test_server_config_keeps_default_max_active_and_max_waiting() -> None:
     assert config.max_queued_jobs == 64
     assert config.effective_max_active_jobs == 1
     assert config.log_format == "json"
+    assert config.office_renderer == "libreoffice"
     assert ServerConfig(max_active=4).effective_max_active_jobs == 3
     assert ServerConfig(max_active=1).effective_max_active_jobs == 1
 
@@ -52,6 +54,7 @@ def test_server_config_reads_environment_variables_and_prefers_cli_flags() -> No
         ENV_MAX_QUEUED_JOBS: "16",
         ENV_MAX_ACTIVE_JOBS: "2",
         ENV_LOG_FORMAT: "text",
+        ENV_OFFICE_RENDERER: "none",
     }
     from_env = ServerConfig.from_cli_and_env(env=env)
     assert (from_env.max_active, from_env.max_waiting, from_env.timeout_seconds) == (4, 32, 120.5)
@@ -63,7 +66,8 @@ def test_server_config_reads_environment_variables_and_prefers_cli_flags() -> No
         from_env.max_queued_jobs,
         from_env.effective_max_active_jobs,
         from_env.log_format,
-    ) == (120.0, 4194304, 16, 2, "text")
+        from_env.office_renderer,
+    ) == (120.0, 4194304, 16, 2, "text", "none")
 
     overridden = ServerConfig.from_cli_and_env(
         max_active=6,
@@ -75,6 +79,7 @@ def test_server_config_reads_environment_variables_and_prefers_cli_flags() -> No
         max_queued_jobs=8,
         max_active_jobs=4,
         log_format="json",
+        office_renderer="libreoffice",
         env=env,
     )
     assert (overridden.max_active, overridden.max_waiting, overridden.timeout_seconds) == (6, 16, 90.0)
@@ -85,7 +90,8 @@ def test_server_config_reads_environment_variables_and_prefers_cli_flags() -> No
         overridden.max_queued_jobs,
         overridden.effective_max_active_jobs,
         overridden.log_format,
-    ) == (30.0, 1024, 8, 4, "json")
+        overridden.office_renderer,
+    ) == (30.0, 1024, 8, 4, "json", "libreoffice")
 
 
 @pytest.mark.parametrize(
@@ -109,6 +115,8 @@ def test_server_config_reads_environment_variables_and_prefers_cli_flags() -> No
         {"max_active": 2, "max_active_jobs": 0},
         {"max_active": 2, "max_active_jobs": 3},
         {"log_format": "yaml"},
+        {"office_renderer": "off"},
+        {"office_renderer": "pdf"},
     ],
 )
 def test_server_config_rejects_invalid_values(kwargs: dict[str, object]) -> None:
@@ -130,6 +138,8 @@ def test_server_config_rejects_invalid_values(kwargs: dict[str, object]) -> None
         (ENV_MAX_QUEUED_JOBS, "-1"),
         (ENV_MAX_ACTIVE_JOBS, "99"),
         (ENV_LOG_FORMAT, "xml"),
+        (ENV_OFFICE_RENDERER, "off"),
+        (ENV_OFFICE_RENDERER, "invalid"),
     ],
 )
 def test_cli_serve_exits_2_on_invalid_environment_value(

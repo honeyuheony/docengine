@@ -2,13 +2,15 @@
 
 import bisect
 import collections
+import contextlib
+import contextvars
 import dataclasses
 import difflib
 import os
 import re
 import unicodedata
 from array import array
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -17,6 +19,7 @@ from docengine.engines.limits import LimitGuard
 from docengine.engines.render.backends import (
     DEFAULT_TIMEOUT_SECONDS,
     backends_for,
+    office_renderer_disabled,
     render_first_working,
     require_supported_libreoffice,
 )
@@ -76,6 +79,20 @@ _PAGE_TOKEN = re.compile(r"(?P<leader>\.{4,}|…{2,})|(?:(?!\.{4}|…{2})\S)+")
 _PRODUCER_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)+")
 #: 쪽에 그리지 않는 요소. 메모·노트는 슬라이드나 본문 쪽에 없고, 차트 표는 그림으로 그려져 글자 층이 일정하지 않다.
 _NOT_DRAWN = frozenset({Kind.COMMENT, Kind.NOTES, Kind.CHART})
+LayoutBackendHook = Callable[[str, str, bool], None]
+_layout_backend_hook: contextvars.ContextVar[LayoutBackendHook | None] = contextvars.ContextVar(
+    "_layout_backend_hook", default=None
+)
+
+
+@contextlib.contextmanager
+def observe_layout_backend(callback: LayoutBackendHook) -> Iterator[None]:
+    """조판 백엔드가 첫 쪽을 내보내기 직전에 (backend, version, has_grids)를 알린다."""
+    token = _layout_backend_hook.set(callback)
+    try:
+        yield
+    finally:
+        _layout_backend_hook.reset(token)
 
 
 def _flat(text: str) -> str:
@@ -518,12 +535,12 @@ def with_rendered_pages(
         guard=ctx.guard,
     )
     if output is None:
-        reason = "; ".join(failures)[:500]
-        warnings.append(
-            WarningRecord(
-                WarningCode.RENDER_DEGRADED, f"조판 백엔드가 모두 실패해 쪽 모델 없이 흐름 보기만 낸다: {reason}"
-            )
-        )
+        if office_renderer_disabled():
+            message = "DOCENGINE_OFFICE_RENDERER=none으로 조판기가 꺼져 있어 쪽 모델 없이 흐름 보기만 낸다"
+        else:
+            reason = "; ".join(failures)[:500]
+            message = f"조판 백엔드가 모두 실패해 쪽 모델 없이 흐름 보기만 낸다: {reason}"
+        warnings.append(WarningRecord(WarningCode.RENDER_DEGRADED, message))
         warnings.extend(_font_records(canonical, collections.Counter())[0])
         return replace(canonical, warnings=tuple(warnings))
     if failures:
@@ -539,6 +556,8 @@ def with_rendered_pages(
     version = output.version if output.version != "unknown" else (_producer_version(output.pdf) or "unknown")
     if output.backend == "libreoffice":
         require_supported_libreoffice(version)
+    if (hook := _layout_backend_hook.get()) is not None:
+        hook(output.backend, version, bool(canonical.grids))
     linker = _Linker(canonical)
 
     used_fonts: collections.Counter[str] = collections.Counter()
@@ -565,6 +584,12 @@ def with_rendered_pages(
             )
         )
         document = canonical.document
+        engine_log = canonical.engine_log
+        if ctx.guard.pages > 0:
+            engine_log = replace(
+                engine_log,
+                engines=(*engine_log.engines, EngineInfo(EngineRole.LAYOUT_BACKEND, output.backend, version)),
+            )
         return replace(
             canonical,
             document=replace(
@@ -574,6 +599,7 @@ def with_rendered_pages(
                 notes=linker.apply(document.notes),
             ),
             warnings=tuple(warnings),
+            engine_log=engine_log,
         )
     warnings.extend(warning for warning in conversion.canonical.warnings if warning.code is WarningCode.RENDER_DEGRADED)
     font_warnings, font_usage = _font_records(canonical, used_fonts)
