@@ -63,6 +63,35 @@ def _pdf_with_lo_producer(version_text: str = "26.2.6.3") -> bytes:
     return bytes(out)
 
 
+def _pdf_partial_failure_after_first_page(version_text: str = "26.2.6.3") -> bytes:
+    """1쪽은 정상 변환해 내보내고 2쪽 적재에서 PDFium 오류를 내는 2쪽 PDF(pages.py 부분 실패 분기용)."""
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 99 0 R] /Count 2 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length 32 >>\nstream\nBT /F1 12 Tf 72 720 Td (ok) Tj ET\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        f"<< /Producer (LibreOffice {version_text}) >>".encode("ascii"),
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += str(number).encode("ascii") + b" 0 obj\n" + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 " + str(len(objects) + 1).encode("ascii") + b"\n0000000000 65535 f \n"
+    for offset in offsets:
+        out += f"{offset:010d} 00000 n \n".encode("ascii")
+    out += (
+        b"trailer\n<< /Size "
+        + str(len(objects) + 1).encode("ascii")
+        + b" /Root 1 0 R /Info 6 0 R >>\nstartxref\n"
+        + str(xref).encode("ascii")
+        + b"\n%%EOF\n"
+    )
+    return bytes(out)
+
+
 def _minimal_xlsx(*, with_print_area: bool) -> bytes:
     defined = (
         '<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">Sheet1!$A$1:$B$2</definedName></definedNames>'
@@ -121,15 +150,24 @@ def _minimal_doc() -> bytes:
     return build_cfb({"WordDocument": b"\xec\xa5" + b"\0" * 30, "1Table": b"\0" * 8})
 
 
-def _make_fake_soffice(folder: Path, *, version_text: str = "26.2.6.3") -> tuple[str, Path]:
+def _make_fake_soffice(
+    folder: Path,
+    *,
+    version_text: str = "26.2.6.3",
+    pdf_bytes: bytes | None = None,
+    fail_convert: bool = False,
+    convert_delay: float = 0.0,
+) -> tuple[str, Path]:
     pdf_path = folder / "out.pdf"
-    pdf_path.write_bytes(_pdf_with_lo_producer(version_text))
+    pdf_path.write_bytes(pdf_bytes if pdf_bytes is not None else _pdf_with_lo_producer(version_text))
     log_path = folder / "lo_calls.jsonl"
     script_path = folder / "fake_soffice.py"
     script_path.write_text(
-        "import json, pathlib, sys\n"
+        "import json, pathlib, sys, time\n"
         f"log_path = pathlib.Path({str(log_path)!r})\n"
         f"pdf_bytes = pathlib.Path({str(pdf_path)!r}).read_bytes()\n"
+        f"fail_convert = {fail_convert!r}\n"
+        f"convert_delay = {convert_delay!r}\n"
         "args = sys.argv[1:]\n"
         "with log_path.open('a', encoding='utf-8') as f:\n"
         "    f.write(json.dumps(args) + '\\n')\n"
@@ -137,6 +175,11 @@ def _make_fake_soffice(folder: Path, *, version_text: str = "26.2.6.3") -> tuple
         f"    print('LibreOffice {version_text} 8221e31b3ac356a1623c672912a3d2b492f7e3d1')\n"
         "    raise SystemExit(0)\n"
         "if '--outdir' in args:\n"
+        "    if convert_delay > 0:\n"
+        "        time.sleep(convert_delay)\n"
+        "    if fail_convert:\n"
+        "        print('simulated soffice conversion failure', file=sys.stderr)\n"
+        "        raise SystemExit(1)\n"
         "    outdir = pathlib.Path(args[args.index('--outdir') + 1])\n"
         "    outdir.mkdir(parents=True, exist_ok=True)\n"
         "    target = args[args.index('--convert-to') + 1].partition(':')[0]\n"
@@ -194,8 +237,30 @@ def _http_post_multipart(
         return err.code, err.read()
 
 
+def _read_server_json_logs(log_path: Path) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    if not log_path.is_file():
+        return records
+    for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            parsed = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            records.append(parsed)
+    return records
+
+
 @contextmanager
-def _live_uvicorn_server(env_overrides: dict[str, str | None], *, retention_seconds: float = 0.0) -> Any:
+def _live_uvicorn_server(
+    env_overrides: dict[str, str | None],
+    *,
+    retention_seconds: float = 0.0,
+    stderr_log: Path | None = None,
+) -> Any:
     port = _free_port()
     env = os.environ.copy()
     for key, value in env_overrides.items():
@@ -209,18 +274,22 @@ def _live_uvicorn_server(env_overrides: dict[str, str | None], *, retention_seco
         f"config = ServerConfig(max_active=2, ready_interval_seconds=0.0, retention_seconds={retention_seconds!r})\n"
         f"uvicorn.run(create_app(config), host='127.0.0.1', port={port}, log_level='warning')\n"
     )
+    log_handle = stderr_log.open("wb") if stderr_log is not None else None
     proc = subprocess.Popen(
         [sys.executable, "-c", code],
         env=env,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=log_handle if log_handle is not None else subprocess.PIPE,
     )
     base = f"http://127.0.0.1:{port}"
     deadline = time.monotonic() + 30.0
     try:
         while time.monotonic() < deadline:
             if proc.poll() is not None:
-                stderr = proc.stderr.read().decode("utf-8", "replace") if proc.stderr else ""
+                if stderr_log is not None:
+                    stderr = stderr_log.read_text(encoding="utf-8", errors="replace")
+                else:
+                    stderr = proc.stderr.read().decode("utf-8", "replace") if proc.stderr else ""
                 raise AssertionError(f"서버가 기동 중 종료됐다(code={proc.returncode}): {stderr}")
             try:
                 status, _ = _http_get_json(f"{base}/v1/health", timeout=2.0)
@@ -242,6 +311,8 @@ def _live_uvicorn_server(env_overrides: dict[str, str | None], *, retention_seco
             proc.stdout.close()
         if proc.stderr:
             proc.stderr.close()
+        if log_handle is not None:
+            log_handle.close()
 
 
 def _wait_ready_checked(base: str, timeout: float = 30.0) -> dict[str, Any]:
@@ -498,14 +569,23 @@ def test_req_srv_043_c4_1_a7_2_live_servers_match_all_five_contract_examples_acr
             assert "flow.html" in files and "pages/0001.svg" not in files
             assert json.loads(files["head.json"]).get("view_signature") == "pm1:vo1:fl2"
 
-    # 서버 A-2: InFlight 동시 공유 경로(retention_seconds=0)에서 docx·xlsx 서명과 바이트 일치
+    # 서버 A-2: InFlight 동시 공유 경로(retention_seconds=0)에서 실제 공유(shared=True, soffice 1회)와 서명·바이트 일치
+    inflight_dir = tmp_path / "inflight_lo"
+    inflight_dir.mkdir()
+    lo_cmd_shared, shared_lo_calls = _make_fake_soffice(inflight_dir, version_text="26.2.6.3", convert_delay=0.6)
+    inflight_stderr = tmp_path / "inflight_server.log"
     with _live_uvicorn_server(
-        {"DOCENGINE_SOFFICE_COMMAND": lo_cmd, "DOCENGINE_OFFICE_RENDERER": "libreoffice"},
+        {"DOCENGINE_SOFFICE_COMMAND": lo_cmd_shared, "DOCENGINE_OFFICE_RENDERER": "libreoffice"},
         retention_seconds=0.0,
+        stderr_log=inflight_stderr,
     ) as base_shared:
+        _wait_ready_checked(base_shared)
+        calls_before = len([c for c in _read_calls(shared_lo_calls) if "--convert-to" in c])
         results: list[tuple[int, bytes]] = []
+        barrier = threading.Barrier(2)
 
         def _fetch() -> None:
+            barrier.wait(timeout=10.0)
             results.append(
                 _http_post_multipart(
                     f"{base_shared}/v1/convert", {"outputs": "package"}, {"file": ("shared.xlsx", xlsx_printed_bytes)}
@@ -523,6 +603,20 @@ def test_req_srv_043_c4_1_a7_2_live_servers_match_all_five_contract_examples_acr
         assert json.loads(_tar_entries(results[0][1])["head.json"]).get("view_signature") == (
             f"pm1:vo1:fl2:lo{expected_lo_short}"
         )
+        convert_calls_after = len([c for c in _read_calls(shared_lo_calls) if "--convert-to" in c])
+        assert convert_calls_after - calls_before == 1, (
+            f"InFlight 동시 요청 2건이 조판기를 1회만 호출해야 한다: {convert_calls_after - calls_before}"
+        )
+
+    convert_logs = [
+        rec
+        for rec in _read_server_json_logs(inflight_stderr)
+        if rec.get("method") == "POST" and rec.get("path") == "/v1/convert"
+    ]
+    assert len(convert_logs) == 2, f"InFlight 변환 로그가 2건이어야 한다: {convert_logs}"
+    assert sorted(bool(rec.get("shared")) for rec in convert_logs) == [False, True], (
+        f"InFlight 동시 요청 중 1건은 shared=True여야 한다: {convert_logs}"
+    )
 
     # 서버 B: DOCENGINE_OFFICE_RENDERER=none -> 조판기 꺼진 docx pm1:vo1:fl2, hwp5는 여전히 pm1:vo1
     with _live_uvicorn_server(
@@ -554,3 +648,107 @@ def test_req_srv_043_c4_1_a7_2_live_servers_match_all_five_contract_examples_acr
         hwp_head = json.loads(dict(read_package(raw_hwp))["head.json"])
         assert hwp_head.get("view_signature") == "pm1:vo1" == health_none["view_signature"]
         assert hwp_head.get("parse_signature") == health_none["parse_signature"]
+
+
+def test_req_srv_043_c4_1_libreoffice_partial_and_total_render_failure_signatures(tmp_path: Path) -> None:
+    docx_bytes = _minimal_docx()
+    xlsx_printed_bytes = _minimal_xlsx(with_print_area=True)
+
+    # 1) 부분 실패: 1쪽을 내보낸 뒤 2쪽에서 PDF 변환이 실패하면 정본 engine_log에 layout_backend를 남겨 스트리밍·보관·작업 경로 서명이 모두 일치한다.
+    partial_dir = tmp_path / "partial_lo"
+    partial_dir.mkdir()
+    partial_cmd, _ = _make_fake_soffice(
+        partial_dir,
+        version_text="26.2.6.3",
+        pdf_bytes=_pdf_partial_failure_after_first_page("26.2.6.3"),
+    )
+    partial_log = tmp_path / "partial_server.log"
+    with _live_uvicorn_server(
+        {"DOCENGINE_SOFFICE_COMMAND": partial_cmd, "DOCENGINE_OFFICE_RENDERER": "libreoffice"},
+        retention_seconds=60.0,
+        stderr_log=partial_log,
+    ) as base_partial:
+        for fname, payload, expect_flow, expect_sig in (
+            ("partial.docx", docx_bytes, False, "pm1:vo1:lo26.2"),
+            ("partial.xlsx", xlsx_printed_bytes, True, "pm1:vo1:fl2:lo26.2"),
+        ):
+            st1, raw1 = _http_post_multipart(
+                f"{base_partial}/v1/convert", {"outputs": "package"}, {"file": (fname, payload)}
+            )
+            st2, raw2 = _http_post_multipart(
+                f"{base_partial}/v1/convert", {"outputs": "package"}, {"file": (fname, payload)}
+            )
+            stj, rawj = _submit_and_fetch_job(base_partial, fname, payload)
+            assert (st1, st2, stj) == (200, 200, 200)
+            files = dict(read_package(raw1))
+            files2 = dict(read_package(raw2))
+            filesj = dict(read_package(rawj))
+            sig1 = json.loads(files["head.json"]).get("view_signature")
+            sig2 = json.loads(files2["head.json"]).get("view_signature")
+            sigj = json.loads(filesj["head.json"]).get("view_signature")
+            assert sig1 == sig2 == sigj == expect_sig, (
+                f"부분 실패 스트리밍·보관·작업 서명이 일치해야 한다: stream={sig1!r}, retained={sig2!r}, job={sigj!r}"
+            )
+            assert raw1 == raw2 == rawj
+
+            assert "pages/0001.svg" in files and "pages/0002.svg" not in files
+            assert ("flow.html" in files) is expect_flow
+
+            canonical = json.loads(files["canonical.json"])
+            warnings = {w["code"] for w in canonical.get("warnings", [])}
+            assert "RENDER_DEGRADED" in warnings
+            layout_engines = [
+                e for e in canonical.get("engine_log", {}).get("engines", []) if e.get("role") == "layout_backend"
+            ]
+            assert layout_engines == [{"role": "layout_backend", "name": "libreoffice", "version": "26.2.6.3"}], (
+                f"부분 실패 정본 engine_log에 layout_backend 항목이 있어야 한다: {canonical.get('engine_log')}"
+            )
+
+    partial_convert_logs = [
+        rec
+        for rec in _read_server_json_logs(partial_log)
+        if rec.get("method") == "POST" and rec.get("path") == "/v1/convert"
+    ]
+    assert len(partial_convert_logs) == 4
+    assert [bool(rec.get("shared")) for rec in partial_convert_logs] == [False, True, False, True]
+
+    # 2) 전체 조판 실패: LibreOffice가 설치돼 있어도 조판이 0쪽 실패하면 :lo 없이 pm1:vo1:fl2로 스트리밍·보관이 일치한다.
+    fail_dir = tmp_path / "fail_lo"
+    fail_dir.mkdir()
+    fail_cmd, _ = _make_fake_soffice(fail_dir, version_text="26.2.6.3", fail_convert=True)
+    fail_log = tmp_path / "fail_server.log"
+    with _live_uvicorn_server(
+        {"DOCENGINE_SOFFICE_COMMAND": fail_cmd, "DOCENGINE_OFFICE_RENDERER": "libreoffice"},
+        retention_seconds=60.0,
+        stderr_log=fail_log,
+    ) as base_fail:
+        st_h, health_fail = _http_get_json(f"{base_fail}/v1/health")
+        assert st_h == 200
+        assert health_fail.get("office_renderer") == "libreoffice"
+        assert health_fail.get("libreoffice_version") == "26.2.6.3"
+
+        for fname, payload in (("fail.docx", docx_bytes), ("fail.xlsx", xlsx_printed_bytes)):
+            st1, raw1 = _http_post_multipart(
+                f"{base_fail}/v1/convert", {"outputs": "package"}, {"file": (fname, payload)}
+            )
+            st2, raw2 = _http_post_multipart(
+                f"{base_fail}/v1/convert", {"outputs": "package"}, {"file": (fname, payload)}
+            )
+            assert (st1, st2) == (200, 200)
+            assert raw1 == raw2
+            files = dict(read_package(raw1))
+            assert "flow.html" in files and "flow.css" in files and "pages/0001.svg" not in files
+            assert json.loads(files["head.json"]).get("view_signature") == "pm1:vo1:fl2"
+            canonical = json.loads(files["canonical.json"])
+            assert "RENDER_DEGRADED" in {w["code"] for w in canonical.get("warnings", [])}
+            assert not any(
+                e.get("role") == "layout_backend" for e in canonical.get("engine_log", {}).get("engines", [])
+            )
+
+    fail_convert_logs = [
+        rec
+        for rec in _read_server_json_logs(fail_log)
+        if rec.get("method") == "POST" and rec.get("path") == "/v1/convert"
+    ]
+    assert len(fail_convert_logs) == 4
+    assert [bool(rec.get("shared")) for rec in fail_convert_logs] == [False, True, False, True]

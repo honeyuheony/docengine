@@ -82,12 +82,14 @@
 
 ## 문서별 화면 서명(`view_signature`, REQ-VER-010·REQ-SRV-043)
 
-변환 서버가 내보내는 `head.json`의 `view_signature`는 기본 `pm<page_model>:vo<VIEW_OUTPUT_VERSION>` 뒤에 패키지가 `flow.html`을 담으면 `:fl<FLOW_VIEW_VERSION>`을, 문서의 쪽을 LibreOffice 조판으로 실제로 만들었으면 `:lo<주판>.<부판>`을 차례로 붙인다. 흐름 보기 수록 여부는 `docengine.package.includes_flow_view` 한 함수로 판정하며, 조판기 판은 실제로 실행한 LibreOffice의 판에서 주·부 판만 취한다.
+변환 서버가 내보내는 `head.json`의 `view_signature`는 기본 `pm<page_model>:vo<VIEW_OUTPUT_VERSION>` 뒤에 패키지가 `flow.html`을 담으면 `:fl<FLOW_VIEW_VERSION>`을, 문서의 쪽을 LibreOffice 조판으로 실제로 만들었으면 `:lo<주판>.<부판>`을 차례로 붙인다. 흐름 보기 수록 여부는 `docengine.package.includes_flow_view` 한 함수로 판정하며, 조판기 판은 실제로 실행한 LibreOffice의 판에서 주·부 판만 취한다. LibreOffice로 조판했더라도 판 문자열에서 `<주판>.<부판>` 숫자를 읽지 못한 경우(`unknown` 등)에는 `:lo` 접미사를 붙이지 않으므로, 이후 LibreOffice 판을 올려도 서명 비교만으로는 재처리 대상으로 잡히지 않는다.
 
 | 문서·조판 상태 | `flow.html` | LibreOffice 조판 쪽 | `head.json` `view_signature` 예 |
 |---|---|---|---|
 | `hwp5`·`pdf`·이미지 | 없음 | 없음 | `pm1:vo1` (`/v1/health`와 같음) |
-| LibreOffice로 조판한 `docx`·`pptx`·`odt`·`odp` | 없음 | 있음 | `pm1:vo1:lo26.2` |
-| LibreOffice로 인쇄 쪽을 만든 `xlsx`·`ods` | 있음 | 있음 | `pm1:vo1:fl2:lo26.2` |
-| `hwpx`·`md`·`txt`·`html`·`csv`, 인쇄 영역 없는 `xlsx`·`ods` | 있음 | 없음 | `pm1:vo1:fl2` |
-| 조판기가 없거나 `DOCENGINE_OFFICE_RENDERER=none`으로 내려간 오피스 문서 | 있음 | 없음 | `pm1:vo1:fl2` |
+| LibreOffice로 조판한 `docx`·`pptx`·`odt`·`odp` 및 변환 뒤 조판한 `doc`·`ppt` | 없음 | 있음 | `pm1:vo1:lo26.2` |
+| LibreOffice로 인쇄 쪽을 만든 `xlsx`·`ods`·`xls` | 있음 | 있음 | `pm1:vo1:fl2:lo26.2` |
+| `hwpx`·`md`·`txt`·`html`·`csv`, 인쇄 영역 없는 `xlsx`·`ods`·`xls` | 있음 | 없음 | `pm1:vo1:fl2` |
+| 조판기가 없거나 `DOCENGINE_OFFICE_RENDERER=none`으로 내려간 오피스 문서, 또는 LibreOffice가 있는데 조판이 실패해 0쪽으로 내려간 오피스 문서(`doc`·`ppt`·`xls`는 오류로 종료) | 있음 | 없음 | `pm1:vo1:fl2` (`:lo` 없음) |
+| LibreOffice 조판 뒤 1쪽 이상 내보내고 중간에 실패한 오피스 문서 | `xlsx`·`ods`·`xls`만 있음 | 있음(일부 쪽) | `pm1:vo1:lo26.2` (`xlsx`·`ods`·`xls`는 `pm1:vo1:fl2:lo26.2`) |
+| LibreOffice로 조판했으나 판을 읽지 못한 경우(`unknown` 등) | 형식별 동일 | 있음 | `:lo` 접미사 없음(`pm1:vo1` 또는 `pm1:vo1:fl2`) |
