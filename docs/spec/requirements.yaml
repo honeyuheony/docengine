@@ -1020,6 +1020,12 @@ requirements:
   acceptance: [AT]
   th: []
   milestone: m1
+- id: REQ-SRV-041
+  section: '10.2'
+  summary: 정본 스키마 1.2의 Element.image_ref를 hwpx(BinData 래스터 추출)·docx·pptx·odt·odp 엔진이 원본 그림 바이트의 SHA-256으로 채우고 1.0·1.1 정본 JSON을 그대로 읽는다. 흐름 보기(flow.html)는 유효한 image_ref와 그림 바이트가 있으면 <figure data-eid="…"><img src="images/<ref>.<ext>" alt="…"></figure>(캡션 시 <figcaption>)로 내며, 패키지는 흐름 보기 그림을 중복 없이(WebP 규칙 포함) 담고 flow.html이 있는 패키지의 complete.json에만 flow_images를 싣는다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
 - id: REQ-UI-001
   section: '11'
   summary: 기본 뷰어 화면은 서버 코드가 없는 정적 파일 묶음(HTML·JS·CSS)이다. 서비스가 자기 웹 서버에서 제공하거나 변환 서버의 /viewer/ 경로로 제공한다.
