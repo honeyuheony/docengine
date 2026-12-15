@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import tarfile
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -191,17 +191,27 @@ def outputs_body(canonical: Canonical, outputs: set[str], filename: str) -> tupl
     return bytes(JSONResponse(found["chunks"] if outputs == {"chunks"} else found).body), "application/json"
 
 
+def encode_tar_chunks(
+    files: Iterable[tuple[str, bytes]],
+    *,
+    seal: Callable[[str, bytes], bytes] | None = None,
+) -> Iterator[bytes]:
+    """패키지 항목 목록을 받아 (선택 암호화한) USTAR 항목 바이트와 끝 블록을 차례로 낸다."""
+    for name, content in files:
+        yield tar_entry(name, seal(name, content) if seal else content)
+    yield TAR_END
+
+
 def tar_chunks(
-    files: Iterator[tuple[str, bytes]],
+    files: Iterable[tuple[str, bytes]],
     seal: Callable[[str, bytes], bytes] | None,
     on_failure: Callable[[ParseError], None],
 ) -> Iterator[bytes]:
     """첫 쪽 뒤에는 상태 코드를 바꿀 수 없으므로 실패를 끝 항목 error.json으로 알린다(REQ-SRV-023)."""
     try:
-        for name, content in files:
-            yield tar_entry(name, seal(name, content) if seal else content)
+        yield from encode_tar_chunks(files, seal=seal)
     except ParseError as error:
         on_failure(error)
         report = json.dumps({"error": error.code.value, "message": error.message}, ensure_ascii=False).encode("utf-8")
         yield tar_entry("error.json", seal("error.json", report) if seal else report)
-    yield TAR_END
+        yield TAR_END

@@ -26,12 +26,11 @@ from docengine.model import FormatCode, Page
 from docengine.model.versions import parse_signature, view_signature
 from docengine.package import file_sealer, stream_head
 from docengine.server.outputs import (
-    TAR_END,
+    encode_tar_chunks,
     output_of,
     outputs_body,
     package_tail_and_meta,
     stream_pooled_package_files,
-    tar_entry,
 )
 from docengine.server.pool import PRIORITY_JOB, PooledEngineRun, WorkerPool
 
@@ -666,18 +665,19 @@ class JobStore:
 
                 seal = file_sealer(job.package_key) if job.package_key is not None else None
                 buffer = bytearray()
-                for name, content in stream_pooled_package_files(head, all_pages, handle.images, finish_tail):
+                for chunk_bytes in encode_tar_chunks(
+                    stream_pooled_package_files(head, all_pages, handle.images, finish_tail),
+                    seal=seal,
+                ):
                     if job.stop_event.is_set():
                         raise ParseError(ErrorCode.BUSY, "작업이 중단됐다")
-                    entry = tar_entry(name, seal(name, content) if seal else content)
-                    if len(buffer) + len(entry) + len(TAR_END) > self._store_max_bytes:
+                    if len(buffer) + len(chunk_bytes) > self._store_max_bytes:
                         buffer.clear()
                         raise ParseError(
                             ErrorCode.LIMIT_EXCEEDED,
                             f"작업 결과 크기가 메모리 보관 총량 상한({self._store_max_bytes}바이트)을 넘었다",
                         )
-                    buffer += entry
-                buffer += TAR_END
+                    buffer += chunk_bytes
                 result_body = bytes(buffer)
                 result_media_type = "application/x-tar"
         except ParseError as error:
