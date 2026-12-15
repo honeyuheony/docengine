@@ -680,6 +680,10 @@ class JobStore:
                     tail_and_meta: tuple[list[tuple[str, bytes]], dict[str, Any]] = handle.finished()
                     return tail_and_meta
 
+                def check_job_stop() -> None:
+                    if job.stop_event.is_set():
+                        raise ParseError(ErrorCode.BUSY, "작업이 중단됐다")
+
                 seal = file_sealer(job.package_key) if job.package_key is not None else None
                 buffer = bytearray()
                 for chunk_bytes in package_tar_chunks(
@@ -691,9 +695,9 @@ class JobStore:
                     include_index=job.include_index,
                     image_options=job.image_options,
                     seal=seal,
+                    check_stop=check_job_stop,
                 ):
-                    if job.stop_event.is_set():
-                        raise ParseError(ErrorCode.BUSY, "작업이 중단됐다")
+                    check_job_stop()
                     if len(buffer) + len(chunk_bytes) > self._store_max_bytes:
                         buffer.clear()
                         raise ParseError(
