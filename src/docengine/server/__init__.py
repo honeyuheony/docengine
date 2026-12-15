@@ -58,7 +58,6 @@ from docengine.model.versions import parse_signature, view_signature
 from docengine.package import (
     file_sealer,
     read_package,
-    stream_files,
     stream_head,
 )
 from docengine.server.jobs import (
@@ -85,6 +84,9 @@ from docengine.server.outputs import (
     BadField as _BadField,
 )
 from docengine.server.outputs import (
+    complete_metadata_of as _complete_metadata_of,
+)
+from docengine.server.outputs import (
     no_output as _no_output,
 )
 from docengine.server.outputs import (
@@ -100,13 +102,13 @@ from docengine.server.outputs import (
     package_tail_files as _package_tail_files,
 )
 from docengine.server.outputs import (
+    package_tar_chunks as _package_tar_chunks,
+)
+from docengine.server.outputs import (
     parse_convert_form as _parse_convert_form,
 )
 from docengine.server.outputs import (
-    stream_pooled_package_files as _stream_pooled_package_files,
-)
-from docengine.server.outputs import (
-    tar_chunks as _tar_chunks,
+    tar_chunks_with_error as _tar_chunks_with_error,
 )
 from docengine.server.pool import (
     DEFAULT_MAX_JOBS_PER_WORKER,
@@ -1420,20 +1422,34 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                     picture_layout=parsed.picture_layout,
                 ),
                 view_signature=view_signature(),
+                package_encoding=parsed.package_encoding,
             )
             if use_conditional and work.is_pooled_engine:
 
-                def finish_pooled_package() -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
+                def finish_package_tail() -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
                     conclude_pooled_unretained()
                     produced: tuple[list[tuple[str, bytes]], dict[str, Any]] = work.produce(None)
                     return produced
-
-                files = work.guarded(_stream_pooled_package_files(head, pages, images, finish_pooled_package))
             else:
-                files = work.guarded(stream_files(head, pages, images, conclude_conversion, work.produce))
+
+                def finish_package_tail() -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
+                    canonical = conclude_conversion()
+                    tail: list[tuple[str, bytes]] = work.produce(canonical)
+                    return tail, _complete_metadata_of(canonical)
+
+            chunks = _package_tar_chunks(
+                head,
+                pages,
+                images,
+                finish_package_tail,
+                package_encoding=parsed.package_encoding,
+                include_index=parsed.include_index,
+                seal=seal,
+                guard=work.guarded,
+            )
             handed_off = True
             return _PackageResponse(
-                _tar_chunks(files, seal, count_stream_failure),
+                _tar_chunks_with_error(chunks, seal, count_stream_failure),
                 send_deadline,
                 end_request,
                 on_sent=lambda: drain.leave_convert(work),
@@ -1589,6 +1605,8 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 ocr_furniture_pictures=parsed.ocr_furniture_pictures,
                 picture_layout=parsed.picture_layout,
                 chunk_options=parsed.chunk_options,
+                package_encoding=parsed.package_encoding,
+                include_index=parsed.include_index,
                 request_id=log_ctx.request_id if log_ctx is not None else None,
             )
             if log_ctx is not None:

@@ -7,12 +7,14 @@
 from __future__ import annotations
 
 import dataclasses
+import gzip
 import hashlib
 import io
 import json
 import os
 import tarfile
 import unicodedata
+import zlib
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, BinaryIO
 
@@ -47,7 +49,17 @@ THUMB_WIDTHS = (160, 320)
 #: raster 방식 쪽 PNG 해상도(REQ-VIEW-001 기본 144dpi).
 RASTER_DPI = 144
 NONCE_BYTES = 12
+PACKAGE_ENCODINGS = frozenset({"identity", "gzip"})
+GZIP_COMPRESSLEVEL = 6
+_UNCOMPRESSED_ENTRIES = frozenset({"head.json", "complete.json", "error.json"})
 _EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/bmp": "bmp", "image/svg+xml": "svg"}
+
+
+def is_gzip_entry(name: str, package_encoding: str) -> bool:
+    """package_encoding이 gzip일 때 항목별 gzip 압축 대상인지 판정한다(C2-3)."""
+    if package_encoding != "gzip":
+        return False
+    return name not in _UNCOMPRESSED_ENTRIES and not name.startswith("images/")
 
 
 def _json(value: Any) -> bytes:
@@ -72,6 +84,7 @@ def _head(
     *,
     parse_signature: str | None = None,
     view_signature: str | None = None,
+    package_encoding: str | None = None,
 ) -> bytes:
     payload: dict[str, Any] = {
         "package_version": PACKAGE_VERSION,
@@ -87,6 +100,8 @@ def _head(
         payload["parse_signature"] = parse_signature
     if view_signature is not None:
         payload["view_signature"] = view_signature
+    if package_encoding is not None:
+        payload["package_encoding"] = package_encoding
     return _json(payload)
 
 
@@ -149,6 +164,7 @@ def stream_head(
     *,
     parse_signature: str | None = None,
     view_signature: str | None = None,
+    package_encoding: str | None = None,
 ) -> bytes:
     """첫 쪽 시점에 아는 값만 담는다. 전체 쪽 크기와 메타데이터는 complete.json에 있다."""
     payload: dict[str, Any] = {
@@ -165,6 +181,8 @@ def stream_head(
         payload["parse_signature"] = parse_signature
     if view_signature is not None:
         payload["view_signature"] = view_signature
+    if package_encoding is not None:
+        payload["package_encoding"] = package_encoding
     return _json(payload)
 
 
@@ -222,6 +240,7 @@ def build_package(
     raster: bool = False,
     parse_signature: str | None = None,
     view_signature: str | None = None,
+    package_encoding: str | None = None,
 ) -> PackageFiles:
     """raster이면 쪽 SVG·글 층·정본 대신 쪽 PNG만 담는다(REQ-SRV-009). 썸네일과 쪽 PNG는 rasterize가 있을 때만 만든다."""
     if raster and rasterize is None:
@@ -229,7 +248,13 @@ def build_package(
     files: PackageFiles = [
         (
             "head.json",
-            _head(canonical, raster, parse_signature=parse_signature, view_signature=view_signature),
+            _head(
+                canonical,
+                raster,
+                parse_signature=parse_signature,
+                view_signature=view_signature,
+                package_encoding=package_encoding,
+            ),
         )
     ]
     stored: set[str] = set()
@@ -281,19 +306,101 @@ def write_tar(files: Sequence[tuple[str, bytes]], stream: BinaryIO) -> None:
             archive.addfile(info, io.BytesIO(data))
 
 
-def read_package(data: bytes) -> PackageFiles:
-    """tar를 읽고 complete.json의 해시로 모든 파일을 검증한다. 어긋나면 PACKAGE_CORRUPT."""
+def _is_strict_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _verify_entries(
+    entries: Any,
+    contents: Mapping[str, bytes],
+    tar_layout: Mapping[str, tuple[int, int]],
+    *,
+    tar_len: int,
+    package_encoding: str,
+    encrypted: bool,
+) -> None:
+    if not isinstance(entries, dict):
+        raise ParseError(ErrorCode.PACKAGE_CORRUPT, "complete.json의 entries가 객체가 아니다")
+    expected_names = set(contents) - {"complete.json"}
+    if set(entries) != expected_names:
+        raise ParseError(ErrorCode.PACKAGE_CORRUPT, "complete.json의 entries 목록이 패키지 파일과 다르다")
+    for name, meta in entries.items():
+        if not isinstance(meta, dict):
+            raise ParseError(ErrorCode.PACKAGE_CORRUPT, f"entries[{name}]가 객체가 아니다")
+        actual_offset, actual_size = tar_layout[name]
+        offset = meta.get("offset")
+        size = meta.get("size")
+        raw_size = meta.get("raw_size")
+        if not (_is_strict_int(offset) and _is_strict_int(size) and _is_strict_int(raw_size)):
+            raise ParseError(ErrorCode.PACKAGE_CORRUPT, f"entries[{name}]의 오프셋·크기가 정수가 아니다")
+        if offset != actual_offset or size != actual_size or offset < 0 or offset + size > tar_len:
+            raise ParseError(ErrorCode.PACKAGE_CORRUPT, f"entries[{name}]의 tar 위치·크기가 실제 tar와 다르다")
+        if raw_size != len(contents[name]):
+            raise ParseError(ErrorCode.PACKAGE_CORRUPT, f"entries[{name}]의 raw_size가 원본 길이와 다르다")
+        expected_encoding = "gzip" if is_gzip_entry(name, package_encoding) else "identity"
+        if meta.get("encoding") != expected_encoding:
+            raise ParseError(ErrorCode.PACKAGE_CORRUPT, f"entries[{name}]의 encoding이 실제 인코딩과 다르다")
+        if meta.get("encrypted") is not encrypted:
+            raise ParseError(ErrorCode.PACKAGE_CORRUPT, f"entries[{name}]의 encrypted 표시가 실제 암호화와 다르다")
+
+
+def read_package(data: bytes, *, key: bytes | None = None) -> PackageFiles:
+    """tar를 읽고(키가 있으면 복호화) gzip 해제 뒤 complete.json 해시·색인을 검증한다. 어긋나면 PACKAGE_CORRUPT."""
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
-            files = []
+            raw_entries: list[tuple[str, bytes, int, int]] = []
+            seen: set[str] = set()
             for member in archive.getmembers():
+                if member.name in seen:
+                    raise ParseError(ErrorCode.PACKAGE_CORRUPT, f"패키지에 같은 이름의 항목 {member.name}이 겹친다")
+                seen.add(member.name)
                 extracted = archive.extractfile(member)
                 if extracted is None:
                     raise ParseError(ErrorCode.PACKAGE_CORRUPT, f"패키지에 파일이 아닌 항목 {member.name}이 있다")
-                files.append((member.name, extracted.read()))
+                raw_entries.append((member.name, extracted.read(), member.offset_data, member.size))
     except tarfile.TarError as error:
         raise ParseError(ErrorCode.PACKAGE_CORRUPT, f"패키지 tar를 읽지 못했다: {error}") from error
+
+    tar_layout = {name: (offset_data, size) for name, _, offset_data, size in raw_entries}
+    extracted_files: PackageFiles = [(name, payload) for name, payload, _, _ in raw_entries]
+    if key is not None:
+        extracted_files = decrypt_package(extracted_files, key)
+
+    extracted_map = dict(extracted_files)
+    package_encoding = "identity"
+    if "head.json" in extracted_map:
+        try:
+            head_obj = json.loads(extracted_map["head.json"])
+        except (ValueError, UnicodeDecodeError) as error:
+            raise ParseError(ErrorCode.PACKAGE_CORRUPT, f"head.json을 읽지 못했다: {error}") from error
+        if not isinstance(head_obj, dict):
+            raise ParseError(ErrorCode.PACKAGE_CORRUPT, "head.json이 JSON 객체가 아니다")
+        raw_encoding = head_obj.get("package_encoding", "identity")
+        if not isinstance(raw_encoding, str) or raw_encoding not in PACKAGE_ENCODINGS:
+            raise ParseError(ErrorCode.PACKAGE_CORRUPT, f"알 수 없는 package_encoding: {raw_encoding!r}")
+        package_encoding = raw_encoding
+
+    files: PackageFiles = []
+    for name, payload in extracted_files:
+        if is_gzip_entry(name, package_encoding):
+            try:
+                payload = gzip.decompress(payload)
+            except (OSError, EOFError, zlib.error) as error:
+                raise ParseError(ErrorCode.PACKAGE_CORRUPT, f"{name}의 gzip 압축을 풀지 못했다: {error}") from error
+        files.append((name, payload))
+
     verify_package(files)
+    contents = dict(files)
+    complete = json.loads(contents["complete.json"])
+    if "entries" in complete:
+        _verify_entries(
+            complete["entries"],
+            contents,
+            tar_layout,
+            tar_len=len(data),
+            package_encoding=package_encoding,
+            encrypted=key is not None,
+        )
     return files
 
 
@@ -301,7 +408,13 @@ def verify_package(files: Sequence[tuple[str, bytes]]) -> None:
     contents = dict(files)
     if "complete.json" not in contents:
         raise ParseError(ErrorCode.PACKAGE_CORRUPT, "complete.json이 없는 패키지다")
-    listed: dict[str, str] = json.loads(contents["complete.json"])["files"]
+    try:
+        complete = json.loads(contents["complete.json"])
+        listed = complete["files"]
+    except (ValueError, UnicodeDecodeError, KeyError, TypeError) as error:
+        raise ParseError(ErrorCode.PACKAGE_CORRUPT, f"complete.json을 읽지 못했다: {error}") from error
+    if not isinstance(listed, dict):
+        raise ParseError(ErrorCode.PACKAGE_CORRUPT, "complete.json의 files가 객체가 아니다")
     if set(listed) != set(contents) - {"complete.json"}:
         raise ParseError(ErrorCode.PACKAGE_CORRUPT, "complete.json의 파일 목록과 패키지 파일이 다르다")
     for name, digest in listed.items():
@@ -340,6 +453,8 @@ def decrypt_package(files: Sequence[tuple[str, bytes]], key: bytes) -> PackageFi
     cipher = _cipher(key)
     opened = []
     for name, data in files:
+        if len(data) < NONCE_BYTES:
+            raise ParseError(ErrorCode.PACKAGE_CORRUPT, f"{name}이 nonce 길이보다 짧다")
         try:
             opened.append((name, cipher.decrypt(data[:NONCE_BYTES], data[NONCE_BYTES:], name.encode("utf-8"))))
         except InvalidTag as error:

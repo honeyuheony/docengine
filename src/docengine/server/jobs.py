@@ -28,11 +28,11 @@ from docengine.package import file_sealer, stream_head
 from docengine.server.outputs import (
     DEFAULT_CHUNK_OPTIONS,
     ChunkOptions,
-    encode_tar_chunks,
+    PackageEncoding,
     output_of,
     outputs_body,
     package_tail_and_meta,
-    stream_pooled_package_files,
+    package_tar_chunks,
 )
 from docengine.server.pool import PRIORITY_JOB, PooledEngineRun, WorkerPool
 
@@ -91,6 +91,8 @@ class _JobRecord:
     ocr_furniture_pictures: bool = True
     picture_layout: bool = False
     chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS
+    package_encoding: PackageEncoding = "identity"
+    include_index: bool = False
     status: str = "queued"
     created_at: str = ""
     started_at: str | None = None
@@ -272,6 +274,8 @@ class JobStore:
         ocr_furniture_pictures: bool = True,
         picture_layout: bool = False,
         chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS,
+        package_encoding: PackageEncoding = "identity",
+        include_index: bool = False,
         request_id: str | None = None,
     ) -> dict[str, str]:
         self.ensure_started()
@@ -304,6 +308,8 @@ class JobStore:
                 ocr_furniture_pictures=ocr_furniture_pictures,
                 picture_layout=picture_layout,
                 chunk_options=chunk_options,
+                package_encoding=package_encoding,
+                include_index=include_index,
                 status="queued",
                 created_at=now_iso,
             )
@@ -660,6 +666,7 @@ class JobStore:
                         picture_layout=job.picture_layout,
                     ),
                     view_signature=view_signature(),
+                    package_encoding=job.package_encoding,
                 )
 
                 def finish_tail() -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
@@ -670,8 +677,13 @@ class JobStore:
 
                 seal = file_sealer(job.package_key) if job.package_key is not None else None
                 buffer = bytearray()
-                for chunk_bytes in encode_tar_chunks(
-                    stream_pooled_package_files(head, all_pages, handle.images, finish_tail),
+                for chunk_bytes in package_tar_chunks(
+                    head,
+                    all_pages,
+                    handle.images,
+                    finish_tail,
+                    package_encoding=job.package_encoding,
+                    include_index=job.include_index,
                     seal=seal,
                 ):
                     if job.stop_event.is_set():

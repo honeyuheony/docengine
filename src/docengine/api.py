@@ -142,17 +142,8 @@ def build_package(
 
 
 def open_package(data: bytes, key: bytes | None = None) -> list[tuple[str, bytes]]:
-    """패키지 tar를 읽고(키를 주면 풀고) 완결 목록 해시로 검증한다. 어긋나면 PACKAGE_CORRUPT."""
-    if key is None:
-        return package.read_package(data)
-    import io
-    import tarfile
-
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
-        sealed = [(m.name, archive.extractfile(m).read()) for m in archive.getmembers()]  # type: ignore[union-attr]
-    opened = package.decrypt_package(sealed, key)
-    package.verify_package(opened)
-    return opened
+    """패키지 tar를 읽고(키를 주면 풀고) 압축 해제·색인·완결 목록 해시를 검증한다. 어긋나면 PACKAGE_CORRUPT."""
+    return package.read_package(data, key=key)
 
 
 def locate(

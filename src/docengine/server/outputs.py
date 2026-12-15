@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import re
@@ -19,11 +20,14 @@ from docengine.engines import EngineOptions
 from docengine.errors import ErrorCode, ParseError
 from docengine.model import Canonical, Image, Page, iter_draw_items, to_json
 from docengine.package import (
+    GZIP_COMPRESSLEVEL,
+    PACKAGE_ENCODINGS,
     _image_name,
     _json,
     _known_metadata,
     _page_sizes,
     _relative_href,
+    is_gzip_entry,
     tail_files,
 )
 from docengine.understand.chunks import CHUNK_SCHEMA_VERSION, DEFAULT_CEILING, TableFormat, chunk
@@ -109,6 +113,9 @@ class ChunkOptions:
 DEFAULT_CHUNK_OPTIONS = ChunkOptions()
 
 
+PackageEncoding = Literal["identity", "gzip"]
+
+
 @dataclass(frozen=True)
 class ConvertForm:
     data: bytes
@@ -120,6 +127,8 @@ class ConvertForm:
     ocr_furniture_pictures: bool = True
     picture_layout: bool = False
     chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS
+    package_encoding: PackageEncoding = "identity"
+    include_index: bool = False
 
     def engine_options(self) -> EngineOptions:
         return EngineOptions(
@@ -142,6 +151,11 @@ async def parse_convert_form(form: Any) -> ConvertForm:
     ocr_images = parse_bool_field(form, "ocr_images", default=True)
     ocr_furniture_pictures = parse_bool_field(form, "ocr_furniture_pictures", default=True)
     picture_layout = parse_bool_field(form, "picture_layout", default=False)
+    package_encoding = cast(
+        PackageEncoding,
+        parse_enum_field(form, "package_encoding", default="identity", allowed=PACKAGE_ENCODINGS),
+    )
+    include_index = parse_bool_field(form, "include_index", default=False)
     if "chunks" in outputs:
         chunk_options = ChunkOptions(
             ceiling=parse_int_field(
@@ -165,14 +179,22 @@ async def parse_convert_form(form: Any) -> ConvertForm:
         ocr_furniture_pictures=ocr_furniture_pictures,
         picture_layout=picture_layout,
         chunk_options=chunk_options,
+        package_encoding=package_encoding,
+        include_index=include_index,
     )
 
 
-def tar_entry(name: str, content: bytes) -> bytes:
+def _tar_parts(name: str, content: bytes) -> tuple[bytes, bytes]:
     info = tarfile.TarInfo(name)
     info.size, info.mtime, info.mode = len(content), 0, 0o644
+    header = info.tobuf(format=tarfile.USTAR_FORMAT)
     padding = b"\0" * ((512 - len(content) % 512) % 512)
-    return info.tobuf(format=tarfile.USTAR_FORMAT) + content + padding
+    return header, header + content + padding
+
+
+def tar_entry(name: str, content: bytes) -> bytes:
+    _, entry = _tar_parts(name, content)
+    return entry
 
 
 def no_output(canonical: Canonical) -> None:
@@ -205,6 +227,15 @@ def package_tail_files(
     return files
 
 
+def complete_metadata_of(canonical: Canonical) -> dict[str, Any]:
+    return {
+        "page_count": len(canonical.pages or ()),
+        "toc": table_of_contents(canonical),
+        "page_sizes": _page_sizes(canonical),
+        "metadata": _known_metadata(canonical),
+    }
+
+
 def package_tail_and_meta(
     canonical: Canonical,
     outputs: set[str] | frozenset[str] = frozenset({"package"}),
@@ -212,13 +243,7 @@ def package_tail_and_meta(
     chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS,
 ) -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
     """패키지 끝 파일과 complete.json 조립용 메타를 작업자 안에서 함께 만든다."""
-    meta = {
-        "page_count": len(canonical.pages or ()),
-        "toc": table_of_contents(canonical),
-        "page_sizes": _page_sizes(canonical),
-        "metadata": _known_metadata(canonical),
-    }
-    return package_tail_files(canonical, outputs, filename, chunk_options), meta
+    return package_tail_files(canonical, outputs, filename, chunk_options), complete_metadata_of(canonical)
 
 
 def stream_pooled_package_files(
@@ -226,9 +251,13 @@ def stream_pooled_package_files(
     pages: Iterator[Page],
     images: Mapping[str, tuple[bytes, str]],
     finish_tail: Callable[[], tuple[list[tuple[str, bytes]], dict[str, Any]]],
+    *,
+    include_index: bool = False,
+    entries_index: Mapping[str, dict[str, Any]] | None = None,
 ) -> Iterator[tuple[str, bytes]]:
     """정본 객체를 서버 힙에 올리지 않고 docengine.package 규칙과 바이트까지 같은 패키지 흐름을 만든다."""
     digests: dict[str, str] = {}
+    page_images: dict[str, list[str]] = {}
 
     def recorded(name: str, content: bytes) -> tuple[str, bytes]:
         digests[name] = hashlib.sha256(content).hexdigest()
@@ -237,16 +266,31 @@ def stream_pooled_package_files(
     yield recorded("head.json", head)
     stored: set[str] = set()
     for page in pages:
-        yield recorded(f"pages/{page.page:04d}.svg", page_svg(page, images, _relative_href).encode("utf-8"))
+        refs_on_page: list[str] = []
+        seen_on_page: set[str] = set()
+        new_images: list[tuple[str, bytes]] = []
         for item in iter_draw_items(page.items):
-            if isinstance(item, Image) and item.ref in images and item.ref not in stored:
-                stored.add(item.ref)
+            if isinstance(item, Image) and item.ref in images:
                 data, media_type = images[item.ref]
-                yield recorded(_image_name(item.ref, media_type), data)
+                image_name = _image_name(item.ref, media_type)
+                if image_name not in seen_on_page:
+                    seen_on_page.add(image_name)
+                    refs_on_page.append(image_name)
+                if item.ref not in stored:
+                    stored.add(item.ref)
+                    new_images.append((image_name, data))
+        page_images[str(page.page)] = refs_on_page
+        yield recorded(f"pages/{page.page:04d}.svg", page_svg(page, images, _relative_href).encode("utf-8"))
+        for image_name, data in new_images:
+            yield recorded(image_name, data)
     tail, complete_meta = finish_tail()
     for name, content in tail:
         yield recorded(name, content)
-    yield "complete.json", _json({**complete_meta, "files": digests})
+    complete_payload: dict[str, Any] = {**complete_meta, "files": digests}
+    if include_index:
+        complete_payload["entries"] = dict(entries_index or {})
+        complete_payload["page_images"] = page_images
+    yield "complete.json", _json(complete_payload)
 
 
 def outputs_body(
@@ -279,22 +323,70 @@ def outputs_body(
 def encode_tar_chunks(
     files: Iterable[tuple[str, bytes]],
     *,
+    package_encoding: str = "identity",
     seal: Callable[[str, bytes], bytes] | None = None,
+    entries_out: dict[str, dict[str, Any]] | None = None,
 ) -> Iterator[bytes]:
-    """패키지 항목 목록을 받아 (선택 암호화한) USTAR 항목 바이트와 끝 블록을 차례로 낸다."""
-    for name, content in files:
-        yield tar_entry(name, seal(name, content) if seal else content)
+    """패키지 항목 목록을 C2-3 순서(원본 → gzip → 암호화 → USTAR)로 인코딩하고 실제 tar 오프셋을 기록한다."""
+    cursor = 0
+    for name, raw in files:
+        compressed = is_gzip_entry(name, package_encoding)
+        payload = gzip.compress(raw, compresslevel=GZIP_COMPRESSLEVEL, mtime=0) if compressed else raw
+        if seal is not None:
+            payload = seal(name, payload)
+        header, entry_bytes = _tar_parts(name, payload)
+        if entries_out is not None and name != "complete.json":
+            entries_out[name] = {
+                "offset": cursor + len(header),
+                "size": len(payload),
+                "raw_size": len(raw),
+                "encoding": "gzip" if compressed else "identity",
+                "encrypted": seal is not None,
+            }
+        cursor += len(entry_bytes)
+        yield entry_bytes
     yield TAR_END
 
 
-def tar_chunks(
-    files: Iterable[tuple[str, bytes]],
+def package_tar_chunks(
+    head: bytes,
+    pages: Iterator[Page],
+    images: Mapping[str, tuple[bytes, str]],
+    finish_tail: Callable[[], tuple[list[tuple[str, bytes]], dict[str, Any]]],
+    *,
+    package_encoding: str = "identity",
+    include_index: bool = False,
+    seal: Callable[[str, bytes], bytes] | None = None,
+    guard: Callable[[Iterator[tuple[str, bytes]]], Iterator[tuple[str, bytes]]] | None = None,
+) -> Iterator[bytes]:
+    """스트리밍 변환과 비동기 작업 API가 같은 tar 바이트를 내도록 패키지 흐름·압축·암호화·색인을 한 곳에서 조립한다."""
+    entries_index: dict[str, dict[str, Any]] | None = {} if include_index else None
+    files = stream_pooled_package_files(
+        head,
+        pages,
+        images,
+        finish_tail,
+        include_index=include_index,
+        entries_index=entries_index,
+    )
+    if guard is not None:
+        files = guard(files)
+    return encode_tar_chunks(
+        files,
+        package_encoding=package_encoding,
+        seal=seal,
+        entries_out=entries_index,
+    )
+
+
+def tar_chunks_with_error(
+    chunks: Iterator[bytes],
     seal: Callable[[str, bytes], bytes] | None,
     on_failure: Callable[[ParseError], None],
 ) -> Iterator[bytes]:
-    """첫 쪽 뒤에는 상태 코드를 바꿀 수 없으므로 실패를 끝 항목 error.json으로 알린다(REQ-SRV-023)."""
+    """첫 쪽 뒤에는 상태 코드를 바꿀 수 없으므로 실패를 압축하지 않은 끝 항목 error.json으로 알린다(REQ-SRV-023·C2-3)."""
     try:
-        yield from encode_tar_chunks(files, seal=seal)
+        yield from chunks
     except ParseError as error:
         on_failure(error)
         report = json.dumps({"error": error.code.value, "message": error.message}, ensure_ascii=False).encode("utf-8")
