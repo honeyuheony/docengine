@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import tarfile
 import unicodedata
 import zlib
@@ -52,6 +53,7 @@ NONCE_BYTES = 12
 PACKAGE_ENCODINGS = frozenset({"identity", "gzip"})
 GZIP_COMPRESSLEVEL = 6
 _UNCOMPRESSED_ENTRIES = frozenset({"head.json", "complete.json", "error.json"})
+_FLOW_IMG_REF = re.compile(rb'<img src="images/([0-9a-f]{64})\.[a-z0-9]+"')
 _EXTENSIONS = {
     "image/png": "png",
     "image/jpeg": "jpg",
@@ -246,7 +248,7 @@ def stream_files(
     pages: Iterable[Page],
     images: Mapping[str, tuple[bytes, str]],
     finish: Callable[[], Canonical],
-    tail: Callable[[Canonical], list[tuple[str, bytes]]] = tail_files,
+    tail: Callable[[Canonical], list[tuple[str, bytes]]] | None = None,
 ) -> Iterator[tuple[str, bytes]]:
     """쪽을 받는 대로 쪽 파일과 새 그림을 내고, finish가 돌려준 정본으로 tail이 만든 끝 파일과 완결 목록을 낸다."""
     digests: dict[str, str] = {}
@@ -265,12 +267,17 @@ def stream_files(
                 data, media_type = images[item.ref]
                 yield recorded(_image_name(item.ref, media_type), data)
     canonical = finish()
-    if tail is tail_files:
+    if tail is None:
         media_types = {ref: media_type for ref, (_, media_type) in images.items()} if images else None
         tail_entries, flow_refs = _tail_files_with_flow_refs(canonical, media_types)
     else:
         tail_entries = tail(canonical)
-        flow_refs = [] if any(name == FLOW_FILE for name, _ in tail_entries) else None
+        flow_content = next((content for name, content in tail_entries if name == FLOW_FILE), None)
+        flow_refs = (
+            list(dict.fromkeys(match.group(1).decode("ascii") for match in _FLOW_IMG_REF.finditer(flow_content)))
+            if flow_content is not None
+            else None
+        )
     flow_images: list[str] | None = None
     new_flow_images: list[tuple[str, bytes]] = []
     if flow_refs is not None:
