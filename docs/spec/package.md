@@ -38,7 +38,7 @@
 
 - `gzip`이면 `head.json`, `complete.json`, `error.json`, `images/` 아래 파일을 뺀 모든 항목(`pages/*.svg`, `text/*.json`, `flow.html`, `flow.css`, `search.json`, `canonical.json`, `chunks.json`, `markdown.md`)을 각각 `gzip.compress(raw, compresslevel=6, mtime=0)`으로 압축한다. 받는 쪽이 스트림을 읽는 도중 `head.json`만 보고 압축 여부를 알 수 있도록 `head.json`은 어떤 경우에도 압축하지 않는다.
 - 항목별 처리 순서는 고정이다. (1) 원본 바이트의 SHA-256을 `complete.json`의 `files`에 적는다. (2) 압축 대상이면 gzip으로 압축한다. (3) `key`가 있으면 AES-256-GCM(12바이트 nonce, AAD = 항목 이름)으로 암호화한다. (4) USTAR 항목으로 쓴다.
-- docengine 기본 뷰어(`viewer/`)는 `identity` 패키지만 연다.
+- docengine 기본 뷰어(`viewer/`)는 `identity`와 `gzip`·암호화 패키지를 모두 연다.
 
 ## 그림 WebP 축소(`image_format=webp`, REQ-SRV-040)
 
@@ -87,9 +87,9 @@
 | 문서·조판 상태 | `flow.html` | LibreOffice 조판 쪽 | `head.json` `view_signature` 예 |
 |---|---|---|---|
 | `hwp5`·`pdf`·이미지 | 없음 | 없음 | `pm1:vo1` (`/v1/health`와 같음) |
-| LibreOffice로 조판한 `docx`·`pptx`·`odt`·`odp` 및 변환 뒤 조판한 `doc`·`ppt` | 없음 | 있음 | `pm1:vo1:lo26.2` |
-| LibreOffice로 인쇄 쪽을 만든 `xlsx`·`ods`·`xls` | 있음 | 있음 | `pm1:vo1:fl2:lo26.2` |
+| LibreOffice로 조판한 `docx`·`pptx`·`odt`·`odp` 및 변환 뒤 조판한 `doc`·`ppt`·`xls` | 없음 | 있음 | `pm1:vo1:lo26.2` |
+| LibreOffice로 인쇄 쪽을 만든 `xlsx`·`ods` | 있음 | 있음 | `pm1:vo1:fl2:lo26.2` |
 | `hwpx`·`md`·`txt`·`html`·`csv`, 인쇄 영역 없는 `xlsx`·`ods`·`xls` | 있음 | 없음 | `pm1:vo1:fl2` |
-| 조판기가 없거나 `DOCENGINE_OFFICE_RENDERER=none`으로 내려간 오피스 문서, 또는 LibreOffice가 있는데 조판이 실패해 0쪽으로 내려간 오피스 문서(`doc`·`ppt`·`xls`는 오류로 종료) | 있음 | 없음 | `pm1:vo1:fl2` (`:lo` 없음) |
-| LibreOffice 조판 뒤 1쪽 이상 내보내고 중간에 실패한 오피스 문서 | `xlsx`·`ods`·`xls`만 있음 | 있음(일부 쪽) | `pm1:vo1:lo26.2` (`xlsx`·`ods`·`xls`는 `pm1:vo1:fl2:lo26.2`) |
+| 조판기가 없거나 `DOCENGINE_OFFICE_RENDERER=none`으로 내려간 오피스 문서(`doc`·`ppt`·`xls`는 변환 불가로 `MISSING_COMPONENT` 종료), 또는 LibreOffice 변환 뒤 쪽 조판이 실패해 0쪽으로 내려간 오피스 문서(`doc`·`ppt`·`xls` 포함, 변환 자체가 실패하면 오류로 종료) | 있음 | 없음 | `pm1:vo1:fl2` (`:lo` 없음) |
+| LibreOffice 조판 뒤 1쪽 이상 내보내고 중간에 실패한 오피스 문서 | `xlsx`·`ods`만 있음 | 있음(일부 쪽) | `pm1:vo1:lo26.2` (`xlsx`·`ods`는 `pm1:vo1:fl2:lo26.2`) |
 | LibreOffice로 조판했으나 판을 읽지 못한 경우(`unknown` 등) | 형식별 동일 | 있음 | `:lo` 접미사 없음(`pm1:vo1` 또는 `pm1:vo1:fl2`) |

@@ -7,7 +7,7 @@
 
 한글(hwp 5.0·hwpx), 오피스(docx·pptx·xlsx와 옛 doc·ppt·xls, ODF), PDF, 이미지, html·md·txt·csv를 읽는다. 파이썬 라이브러리, 명령줄 도구, 저장하지 않는 HTTP 변환 서버로 쓸 수 있고, 사내 라이브러리 docparse 0.4.0을 코드 수정 없이 갈아 끼우는 호환 계층(`docparse`)이 함께 들어 있다.
 
-지금 판은 0.0.4이고 개발 중이다. 이 문서의 측정값은 개발 기계에서 측정한 값이며 합격 판정이 아니다.
+지금 판은 0.0.5이고 개발 중이다. 이 문서의 측정값은 개발 기계에서 측정한 값이며 합격 판정이 아니다.
 
 ## 목차
 
@@ -47,24 +47,24 @@
 | `.hwp`(한글 5.0) | `hwp5` | 직접 읽음 | 있음([rea-hwp](https://github.com/honeyuheony/rea-hwp)로 조판) | 문서 안 그림 | `hwp` extras |
 | `.hwpx` | `hwpx` | 직접 읽음 | 없음(조판 엔진 없음). 흐름 보기만 | 없음 | `hwp` extras |
 | `.pdf` | `pdf` | PDFium으로 글자·선을 읽고 규칙으로 제목·표·읽는 차례 복원 | 있음(PDF 자체) | 스캔 쪽과 문서 안 그림 | `pdf` extras |
-| `.docx` `.pptx` `.xlsx` | `docx` `pptx` `xlsx` | 직접 읽음. xlsx는 셀 격자도 냄 | LibreOffice로 조판 | 없음 | 쪽 보기에 LibreOffice |
+| `.docx` `.pptx` `.xlsx` | `docx` `pptx` `xlsx` | 직접 읽음. xlsx는 셀 격자도 냄 | LibreOffice로 조판(xlsx는 시트 탭 흐름 보기도 함께 담음) | 없음 | 쪽 보기에 LibreOffice |
 | `.doc` `.ppt` `.xls` | `doc` `ppt` `xls` | LibreOffice로 docx·pptx·xlsx로 바꾼 뒤 같은 엔진으로 읽음 | LibreOffice로 조판 | 없음 | LibreOffice 필수 |
-| `.odt` `.odp` `.ods` | `odt` `odp` `ods` | 직접 읽음. ods는 셀 격자도 냄 | LibreOffice로 조판 | 없음 | 쪽 보기에 LibreOffice |
+| `.odt` `.odp` `.ods` | `odt` `odp` `ods` | 직접 읽음. ods는 셀 격자도 냄 | LibreOffice로 조판(ods는 시트 탭 흐름 보기도 함께 담음) | 없음 | 쪽 보기에 LibreOffice |
 | `.png` `.jpg` `.jpeg` `.tif` `.tiff` `.bmp` `.gif` `.webp` | `image` | OCR 결과 줄로 제목·문단·표 복원 | 있음(그림 자체) | 그림 전체 | `image` extras와 OCR 모델 |
 | `.html` `.htm` `.txt` | `html` `txt` | 직접 읽음 | 없음. 흐름 보기만 | 없음 | 없음 |
 | `.md` | `md` | 직접 읽음 | 없음. 흐름 보기만 | 없음 | `md` extras |
 | `.csv` | `csv` | 직접 읽음. 셀 격자(`Sheet1`), 값은 원문 그대로 | 없음. 흐름 보기만 | 없음 | 없음 |
 
 - **한글 3.0(`hwp3`)**: 서명으로 판별은 하지만 변환 엔진이 없어 `MISSING_COMPONENT`로 끝난다.
-- **흐름 보기**: 쪽 모델이 없는 문서는 쪽 SVG 대신 문서 전체를 정적 HTML(`flow.html`)로 보여 준다.
-- **LibreOffice가 없을 때**: docx·pptx·odt·odp는 변환이 성공하고 문서 구조·markdown·청크는 그대로 나오며, 쪽 보기만 경고 `RENDER_DEGRADED`와 함께 흐름 보기로 바뀐다. doc·ppt·xls는 `MISSING_COMPONENT`로 끝난다.
+- **흐름 보기**: 쪽 모델이 없는 문서는 쪽 SVG 대신 정적 HTML(`flow.html`)·스타일시트(`flow.css`)와 흐름 보기 그림(`images/*`)을 담는다. `xlsx`·`ods`는 LibreOffice로 쪽을 만들어도 시트 탭 흐름 보기를 함께 담는다(복사 방지 `raster` 제외).
+- **LibreOffice가 없거나 끈 경우**: `soffice`가 없거나 `DOCENGINE_OFFICE_RENDERER=none`이면 docx·pptx·odt·odp·xlsx·ods는 변환이 성공하고 문서 구조·markdown·청크는 그대로 나오며, 쪽 보기만 경고 `RENDER_DEGRADED`와 함께 흐름 보기로 바뀐다(인쇄 영역이 없는 xlsx·ods는 경고 없이 흐름 보기). doc·ppt·xls는 `MISSING_COMPONENT`로 끝난다.
 - **암호 문서**: 암호가 없거나 틀리면 `ENCRYPTED`로 끝난다. 한글 배포용 문서인지는 메타데이터에 표시한다.
 
 구성 요소가 빠졌을 때의 동작:
 
 | 없는 것 | 영향받는 형식·기능 | 동작 |
 |---|---|---|
-| LibreOffice(`soffice`가 PATH에 없고 `DOCENGINE_SOFFICE_COMMAND`도 없음) | docx, pptx, odt, odp의 쪽 보기 | 변환은 성공한다. 정본에 `RENDER_DEGRADED` 경고를 남기고 쪽 대신 흐름 보기만 낸다. 시험한 xlsx·ods 표본은 경고 없이 흐름 보기를 냈다 |
+| LibreOffice 없음(`soffice` 미설치) 또는 `DOCENGINE_OFFICE_RENDERER=none` | docx, pptx, odt, odp, xlsx, ods의 쪽 보기 | 변환은 성공한다. 정본에 `RENDER_DEGRADED` 경고를 남기고 쪽 대신 흐름 보기만 낸다(인쇄 영역이 없는 xlsx·ods는 경고 없이 흐름 보기) |
 | LibreOffice | doc, ppt, xls | `MISSING_COMPONENT` |
 | `pdf`·`md`·`image` extras | pdf, md, 이미지 | 그 형식만 `MISSING_COMPONENT` |
 | OCR 모델 폴더(`DOCENGINE_OCR_MODEL_DIR`) | 이미지 | `image` extras가 있어도 `MISSING_COMPONENT` |
@@ -84,12 +84,12 @@
 
 ### canonical: 정본
 
-문서 하나를 담은 JSON 하나다(스키마 1.1). 같은 문서는 같은 바이트로 저장된다(실행마다 다른 처리 시간 `engine_log.timings`만 예외).
+문서 하나를 담은 JSON 하나다(스키마 1.2). 같은 문서는 같은 바이트로 저장된다(실행마다 다른 처리 시간 `engine_log.timings`만 예외).
 
 | 키 | 내용 |
 |---|---|
 | `metadata` | 제목, 작성자, 만든 날·고친 날, 형식 코드, 형식 판, 쪽 수, 암호·배포용 여부, 원본 SHA-256 |
-| `document` | 문서 트리. 요소 종류는 29가지(구역, 제목, 문단, 목록, 표, 표 칸, 그림, 캡션, 글상자, 각주, 미주, 메모, 수식, 슬라이드, 시트, 머리말, 꼬리말 등). 요소마다 id, 글, 원본 주소(`s0/p3` 꼴), 쪽 위치 근거가 있다 |
+| `document` | 문서 트리. 요소 종류는 29가지(구역, 제목, 문단, 목록, 표, 표 칸, 그림, 캡션, 글상자, 각주, 미주, 메모, 수식, 슬라이드, 시트, 머리말, 꼬리말 등). 요소마다 id, 글, 원본 주소(`s0/p3` 꼴), 쪽 위치 근거가 있고, 그림 요소는 원본 그림 해시(`image_ref`)를 가질 수 있다 |
 | `pages` | 쪽 모델. 쪽마다 그릴 대상 목록이고, 글자 조각은 글자마다 x 좌표·글꼴·크기를 가진다. 그 밖에 선, 면, 그림, 벡터 경로, 잘라내기가 있다. 단위는 pt |
 | `grids` | 시트 형식(xlsx·ods·csv)의 셀 격자. 값, 표시 문자열, 서식, 병합, 열 너비, 고정 행·열 |
 | `figures` | 문서 안 그림 목록과 그림마다의 OCR 결과(지금은 hwp5만) |
@@ -118,19 +118,20 @@
 
 | 차례 | 파일 | 내용 |
 |---|---|---|
-| 1 | `head.json` | 패키지·스키마 판, 원본 해시, 첫 쪽 크기. 변환 서버 응답은 `parse_signature`·`view_signature`·`package_encoding`을 함께 싣는다 |
+| 1 | `head.json` | 패키지·스키마 판, 원본 해시, 첫 쪽 크기. 변환 서버 응답은 `parse_signature`·문서별 `view_signature`(`:fl2`·`:lo<판>` 접미사 포함)·`package_encoding`을 함께 싣는다 |
 | 2~4 | `pages/NNNN.svg`, `images/<sha256>.<확장자>`, `thumbs/` | 쪽 SVG와 그림(같은 그림은 한 번, `image_format=webp`로 축소 가능), 썸네일(래스터 함수, 곧 쪽을 PNG로 그리는 함수를 줄 때만) |
 | 5 | `text/NNNN.json` | 글 층. 글자 구간마다 요소 id와 위치 상자 |
-| 6 | `search.json` | 문서 안 검색 색인 |
-| 7 | `canonical.json` | 정본(`include_canonical=False`로 뺀다) |
-| 8 | `chunks.json` (선택) | 변환 서버 `outputs`에 `chunks`를 함께 줄 때 담는 청크 JSON |
-| 9 | `markdown.md` (선택) | 변환 서버 `outputs`에 `markdown`을 함께 줄 때 담는 공통 규격 markdown |
-| 10 | `complete.json` | 쪽 수, 목차, 이 파일을 뺀 모든 파일의 SHA-256. 이 파일이 있어야 끝까지 받은 패키지다. `include_index=true`이면 항목별 tar 바이트 위치(`entries`)와 쪽별 그림 목록(`page_images`)을 더한다 |
+| 6 | `flow.html`, `flow.css`, 흐름 보기 그림 (선택) | 쪽 모델이 없는 문서와 `xlsx`·`ods`(쪽이 있어도 동봉, `raster` 제외)의 흐름 보기 HTML·스타일시트·참조 그림. 시트가 둘 이상이면 JavaScript 없는 CSS 라디오 탭을 낸다 |
+| 7 | `search.json` | 문서 안 검색 색인 |
+| 8 | `canonical.json` | 정본(`include_canonical=False`로 뺀다) |
+| 9 | `chunks.json` (선택) | 변환 서버 `outputs`에 `chunks`를 함께 줄 때 담는 청크 JSON |
+| 10 | `markdown.md` (선택) | 변환 서버 `outputs`에 `markdown`을 함께 줄 때 담는 공통 규격 markdown |
+| 11 | `complete.json` | 쪽 수, 목차, 이 파일을 뺀 모든 파일의 SHA-256. `flow.html`이 있으면 `flow_images`를 싣고, `include_index=true`이면 항목별 tar 바이트 위치(`entries`)와 쪽별 그림 목록(`page_images`)을 더한다 |
 
 - 머리와 첫 쪽이 맨 앞에 와서, 서버는 변환이 끝나기 전에 쪽을 내보내고 뷰어는 첫 쪽부터 그린다.
 - 32바이트 키를 주면 파일마다 AES-256-GCM으로 암호화한다. 복사를 막을 문서는 쪽 PNG만 담는 래스터(raster) 방식으로 만든다.
-- 변환 서버에서는 `package_encoding=gzip`으로 항목별 gzip 압축(`head.json`·`complete.json`·`error.json`·`images/*` 제외)을 켜고 `open_package`로 복호화·해제·색인 검증을 함께 할 수 있다. 기본 뷰어(`viewer/`)는 `identity` 패키지만 연다.
-- 쪽 모델이 없는 문서는 쪽 파일 대신 `flow.html`을 담는다.
+- 변환 서버에서는 `package_encoding=gzip`으로 항목별 gzip 압축(`head.json`·`complete.json`·`error.json`·`images/*` 제외)을 켜고 `open_package`로 복호화·해제·색인 검증을 함께 할 수 있다. 기본 뷰어(`viewer/`)는 `identity`와 `gzip`·암호화 패키지를 모두 열고, 흐름 보기 그림과 `flow.css`를 적용하며, 쪽과 흐름 보기가 함께 있는 `xlsx`·`ods`에서 보기 전환을 지원한다.
+- 쪽 모델이 없는 문서와 `xlsx`·`ods`(비래스터)는 `flow.html`·`flow.css`와 흐름 보기 그림을 담는다.
 
 ## 설치
 
@@ -255,10 +256,10 @@ uv run docengine --help
 | `POST /v1/convert` | 문서 변환. `outputs`로 `canonical`·`markdown`·`chunks`·`package`와 `package`에 `chunks`·`markdown`을 함께 담는 조합을 고른다. 패키지는 쪽을 받는 대로 스트리밍한다 |
 | `POST /v1/jobs`, `GET /v1/jobs/{id}`, `GET /v1/jobs/{id}/result`, `DELETE /v1/jobs/{id}` | 큰 문서용 비동기 작업. 결과는 정해진 보관 시간·총량 안에서 메모리에만 둔다 |
 | `POST /v1/render`, `POST /v1/locate` | 쪽 그림(워터마크 선택), 연결 조회 |
-| `GET /v1/health`, `GET /v1/ready` | 살아 있음과 파싱·뷰 서명(`parse_signature`·`view_signature`), 형식별 실제 변환으로 확인한 준비 상태 |
+| `GET /v1/health`, `GET /v1/ready` | 살아 있음과 파싱·뷰 서명(`parse_signature`·`view_signature`), 오피스 조판기 상태(`office_renderer`·`libreoffice_version`·`flow_view_version`), 형식별 실제 변환으로 확인한 준비 상태 |
 | `GET /metrics` | 운영 지표(Prometheus 텍스트) |
 
-- **요청 옵션(`/v1/convert`·`/v1/jobs`)**: 선택 폼 필드로 그림 OCR(`ocr_images`·`ocr_furniture_pictures`·`picture_layout`), 청크(`chunk_ceiling`·`chunk_context_header`·`chunk_table_format`, `chunks` 요청 시 적용), 패키지(`package_encoding`·`include_index`·`image_format`·`image_max_side`·`image_quality`, `package` 요청 시 적용)를 지정할 수 있다. 허용 범위나 정수 자릿수 상한(4,300자리)을 넘는 값은 `400 BAD_REQUEST`로 거절하며, WebP 축소는 주 프로세스 동시 상한 안에서 대기하다 시간 초과·연결 끊김·작업 취소 시 바로 빠져나간다. 자세한 허용 값과 기본값은 [docs/spec/openapi.yaml](docs/spec/openapi.yaml)과 [docs/release/0.0.4.md](docs/release/0.0.4.md)에 있다.
+- **요청 옵션(`/v1/convert`·`/v1/jobs`)**: 선택 폼 필드로 그림 OCR(`ocr_images`·`ocr_furniture_pictures`·`picture_layout`), 청크(`chunk_ceiling`·`chunk_context_header`·`chunk_table_format`, `chunks` 요청 시 적용), 패키지(`package_encoding`·`include_index`·`image_format`·`image_max_side`·`image_quality`, `package` 요청 시 적용)를 지정할 수 있다. 허용 범위나 정수 자릿수 상한(4,300자리)을 넘는 값은 `400 BAD_REQUEST`로 거절하며, WebP 축소는 주 프로세스 동시 상한 안에서 대기하다 시간 초과·연결 끊김·작업 취소 시 바로 빠져나간다. 환경 변수 `DOCENGINE_OFFICE_RENDERER=none`으로 서버의 LibreOffice 조판기를 끌 수 있다. 자세한 규칙은 [docs/spec/openapi.yaml](docs/spec/openapi.yaml)과 [docs/release/0.0.4.md](docs/release/0.0.4.md)·[docs/release/0.0.5.md](docs/release/0.0.5.md)에 있다.
 
 - **작업자 풀**: `max_active`개의 엔진 작업자를 미리 띄워 두고(OCR 모델 사전 적재), 처리 건수·상한 초과·비정상 종료 뒤에는 새로 바꾼다. 대화형 요청이 비동기 작업보다 먼저 작업자를 받는다.
 - **넘침 처리**: 동시 수와 대기 수를 넘는 요청은 `503 BUSY`와 `Retry-After`로 거절한다. 처리 시간 상한을 넘으면 `504 TIMEOUT`이다.
@@ -282,7 +283,7 @@ uv run --python 3.12 python tools/build_offline_bundle.py --out docengine-server
 # (나) 빌드: 인터넷이 막힌 기계(python:3.12-slim 사전 반입)
 (cd docengine-server-bundle && sha256sum -c SHA256SUMS)
 docker build --network none --build-arg INCLUDE_LIBREOFFICE=1 --build-arg INCLUDE_OCR_MODELS=1 \
-  -t docengine-server:0.0.4 docengine-server-bundle
+  -t docengine-server:0.0.5 docengine-server-bundle
 ```
 
 - 묶음에는 wheel, `tini`, LibreOffice 26.2.6.3(SHA-256 고정), 글꼴 6종, 선택 OCR 모델, `deploy/` 빌드 파일이 들어간다.
