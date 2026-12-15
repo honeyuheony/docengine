@@ -40,7 +40,7 @@ from docengine.model.versions import Reprocess, needs_reprocess
 from docengine.package import NONCE_BYTES, build_package, read_package, stream_files, stream_head, tail_files
 from docengine.server import ServerConfig, create_app
 from docengine.server.outputs import ImageOptions, package_tar_chunks
-from docengine.view.flow import _STYLE, flow_html
+from docengine.view.flow import flow_html
 
 CORPUS = corpus_root()
 HWPX_FIXTURES = "_clones/hwpjs/legacy/rust/crates/hwp-core/tests/fixtures"
@@ -305,7 +305,8 @@ def test_req_srv_041_c2_3_flow_html_figure_caption_escaping_and_fallback() -> No
     # 패키지 빌드 경로와 flow_html 직접 호출이 같은 그림 마크업을 낸다.
     pkg = dict(build_package(canonical, images))
     html = pkg["flow.html"].decode("utf-8")
-    assert f"<style>{_STYLE}</style>" in html
+    assert '<link rel="stylesheet" href="flow.css">' in html
+    assert "<style" not in html and "flow.css" in pkg
     assert "[그림]" not in html
     assert (
         f'<figure data-eid="s0.p1.c0"><img src="images/{sha}.png" alt=""><figcaption><span data-eid="s0.p1.c0/p0" data-off="0">캡션 "따옴표" &lt;tag&gt;</span></figcaption></figure>'
@@ -585,7 +586,7 @@ def test_req_srv_041_shared_image_between_page_and_flow_is_stored_once() -> None
 
     page = Page(1, 200.0, 200.0, (Image("p0", (0.0, 0.0, 100.0, 100.0), ref_a, "image/png"),))
     flow_bytes = (
-        f'<!DOCTYPE html><html><head><meta charset="utf-8"><style>{_STYLE}</style></head><body>'
+        '<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="flow.css"></head><body>'
         f'<figure data-eid="f0"><img src="images/{ref_a}.png" alt=""></figure>'
         f'<figure data-eid="f1"><img src="images/{ref_b}.png" alt=""></figure>'
         "</body></html>"

@@ -34,14 +34,15 @@ from docengine.model import (
     to_json,
 )
 from docengine.model import types as _model_types
-from docengine.view.flow import _flow_html_with_refs, grid_html
+from docengine.view.flow import _flow_view_with_refs, _grid_view
 from docengine.view.svg import page_svg
 from docengine.view.text_layer import _reading_order, _segments
 from docengine.view.toc import table_of_contents
 
 PACKAGE_VERSION = "1.0"
-#: 쪽 모델이 없는 문서의 전체 보기(REQ-ENG-047·VIEW-006).
+#: 쪽 모델이 없는 문서·스프레드시트의 흐름 보기 HTML과 스타일시트(REQ-ENG-047·VIEW-006·SRV-042).
 FLOW_FILE = "flow.html"
+FLOW_CSS_FILE = "flow.css"
 #: (파일 경로, 바이트) 목록. 차례가 곧 패키지 차례다.
 PackageFiles = list[tuple[str, bytes]]
 #: SVG 문자열과 폭(화소)을 받아 PNG 바이트를 돌려주는 래스터 함수. 썸네일과 raster 방식 쪽 그림을 만든다.
@@ -118,19 +119,15 @@ def _include_flow_view(canonical: Canonical) -> bool:
     return not canonical.pages
 
 
-def _flow_file_and_refs(
+def _flow_files_and_refs(
     canonical: Canonical,
     image_media_types: Mapping[str, str] | None = None,
-) -> tuple[bytes, list[str]]:
+) -> tuple[bytes, bytes, list[str]]:
     if canonical.grids:
-        return grid_html(canonical).encode("utf-8"), []
-    html, refs = _flow_html_with_refs(canonical, image_media_types, _image_name)
-    return html.encode("utf-8"), refs
-
-
-def _flow_file(canonical: Canonical) -> bytes:
-    content, _ = _flow_file_and_refs(canonical)
-    return content
+        html, css = _grid_view(canonical)
+        return html.encode("utf-8"), css.encode("utf-8"), []
+    html, css, refs = _flow_view_with_refs(canonical, image_media_types, _image_name)
+    return html.encode("utf-8"), css.encode("utf-8"), refs
 
 
 def _canonical_file(canonical: Canonical) -> bytes:
@@ -230,8 +227,9 @@ def _tail_files_with_flow_refs(
         search_pages.append({"page": page.page, "spans": spans})
     flow_refs: list[str] | None = None
     if _include_flow_view(canonical):
-        flow_bytes, flow_refs = _flow_file_and_refs(canonical, image_media_types)
+        flow_bytes, flow_css_bytes, flow_refs = _flow_files_and_refs(canonical, image_media_types)
         files.append((FLOW_FILE, flow_bytes))
+        files.append((FLOW_CSS_FILE, flow_css_bytes))
     files.append(("search.json", _json({"pages": search_pages})))
     files.append(("canonical.json", _canonical_file(canonical)))
     return files, flow_refs
@@ -365,8 +363,9 @@ def build_package(
     flow_images: list[str] | None = None
     if _include_flow_view(canonical):
         media_types = {ref: media_type for ref, (_, media_type) in images.items()} if images else None
-        flow_bytes, flow_refs = _flow_file_and_refs(canonical, media_types)
+        flow_bytes, flow_css_bytes, flow_refs = _flow_files_and_refs(canonical, media_types)
         files.append((FLOW_FILE, flow_bytes))
+        files.append((FLOW_CSS_FILE, flow_css_bytes))
         flow_images = []
         for ref in flow_refs:
             if ref in images:

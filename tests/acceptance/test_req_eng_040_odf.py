@@ -16,7 +16,7 @@ from docengine.errors import ErrorCode, ParseError
 from docengine.model import Canonical, Element, FormatCode, IdStability, Kind, MarkerType
 from docengine.model.serialize import to_dict
 from docengine.model.traverse import invariant_problems, iter_all_elements, iter_reading_order
-from docengine.view.flow import sheet_html
+from docengine.view.flow import flow_css, sheet_html
 
 REPO = Path(__file__).resolve().parents[2]
 SCHEMA = json.loads((REPO / "docs" / "spec" / "canonical.schema.json").read_text("utf-8"))
@@ -490,4 +490,5 @@ def test_req_eng_044_ods_widths_and_heights_count_from_one_like_xlsx() -> None:
     assert [(w.col, w.width) for w in sheet.col_widths] == [(2, 13.714)]
     assert [(h.row, h.height) for h in sheet.row_heights] == [(2, 72.0)]
     html = sheet_html(canonical, "S")
-    assert re.findall(r"<col[^>]*>", html) == ["<col>", '<col style="width:13.714ch">']
+    assert re.findall(r"<col[^>]*>", html) == ["<col>", '<col class="de-w0">']
+    assert ".de-w0{width:13.714ch}" in flow_css(canonical)

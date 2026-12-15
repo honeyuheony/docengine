@@ -370,7 +370,7 @@ def _package_tail_with_flow_refs(
     chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS,
     image_media_types: Mapping[str, str] | None = None,
 ) -> tuple[list[tuple[str, bytes]], list[str] | None]:
-    """패키지 끝 파일(글 층 → [flow.html] → search.json → canonical.json → [chunks.json] → [markdown.md])과 흐름 보기 그림 ref 목록."""
+    """패키지 끝 파일(글 층 → [flow.html → flow.css] → search.json → canonical.json → [chunks.json] → [markdown.md])과 흐름 보기 그림 ref 목록."""
     files, flow_refs = _tail_files_with_flow_refs(canonical, image_media_types)
     if "chunks" in outputs:
         items = chunk(

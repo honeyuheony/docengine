@@ -199,6 +199,8 @@ class ResultVersion:
 RESULT_VERSION = ResultVersion(document_model=1, page_model=1)
 #: 뷰 출력 판(REQ-VER-001). 쪽 SVG·글 층·흐름 보기의 모양이 바뀌면 올린다. 정본이 같아도 다시 만들지 판단하는 값이다.
 VIEW_OUTPUT_VERSION = 1
+#: 흐름 보기 판(18차 C3-3). 0.0.4 흐름 보기를 1로 보고 flow.css·시트 탭 도입을 2로 둔다.
+FLOW_VIEW_VERSION = 2
 
 
 @dataclass(frozen=True)

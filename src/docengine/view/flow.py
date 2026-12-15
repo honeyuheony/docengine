@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from itertools import accumulate
@@ -26,13 +27,33 @@ from docengine.model import (
 from docengine.model.grid import GridBudget, grid_slots
 from docengine.view.svg import ImageHref
 
-_STYLE = (
-    "body{margin:16px;font:14px/1.6 sans-serif;color:#000;background:#fff}"
-    "pre{font-family:monospace;white-space:pre-wrap;margin:0}"
-    "table{border-collapse:collapse}td,th{border:1px solid #bbb;padding:2px 6px;vertical-align:top}"
-    "blockquote{margin:0 0 0 16px;padding-left:8px;border-left:3px solid #bbb}"
-    "th.frozen,td.frozen{position:sticky;background:#fff;z-index:1}"
+_FONT_SANS = (
+    '"Pretendard","Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic","NanumGothic",system-ui,-apple-system,sans-serif'
 )
+_FONT_MONO = 'ui-monospace,"SFMono-Regular","D2Coding","Consolas","Liberation Mono",monospace'
+_BASE_CSS = (
+    "*,*::before,*::after{box-sizing:border-box}"
+    f"body{{margin:0 auto;max-width:820px;padding:24px 20px;font:14px/1.65 {_FONT_SANS};"
+    "color:#1f2328;background:#fff;overflow-wrap:anywhere}"
+    "h1,h2,h3,h4,h5,h6{margin:1.4em 0 .6em;line-height:1.3;font-weight:700}"
+    "h1{font-size:1.65em}h2{font-size:1.35em}h3{font-size:1.15em}h4,h5,h6{font-size:1em}"
+    "h1:first-child,h2:first-child,h3:first-child{margin-top:0}"
+    "p{margin:0 0 .85em}"
+    "ul,ol{margin:0 0 .9em;padding-left:1.6em}li{margin:.25em 0}"
+    f"pre{{font-family:{_FONT_MONO};white-space:pre-wrap;overflow-x:auto;"
+    "margin:.85em 0;padding:12px 14px;background:#f6f8fa;border:1px solid #e1e4e8;border-radius:6px;line-height:1.5}"
+    "body.de-txt pre{margin:0;padding:0;background:transparent;border:0;border-radius:0}"
+    "blockquote{margin:.85em 0;padding:4px 14px;border-left:3px solid #c9d1d9;color:#4b5563}"
+    "table{border-collapse:collapse;margin:1em 0;max-width:100%}"
+    "th,td{border:1px solid #d0d7de;padding:6px 10px;vertical-align:top}"
+    "th{background:#f3f5f8;font-weight:600;text-align:left}"
+    "figure{margin:1.25em auto;text-align:center}"
+    "figure img{display:block;margin:0 auto;max-width:100%;height:auto}"
+    "figcaption{margin-top:.5em;font-size:.9em;color:#57606a}"
+    "th.frozen,td.frozen{position:sticky;z-index:2}"
+    "th.frozen.de-corner,td.frozen.de-corner{z-index:3}"
+)
+_SAFE_CSS_COLOR = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 _MAX_HTML_HEADING = 6
 #: grid_model이 받는 병합 범위처럼 $ 붙은 절대 주소와 소문자 열 글자도 읽는다.
 _REF = re.compile(r"\$?([A-Za-z]+)\$?(\d+)")
@@ -55,12 +76,57 @@ _IMAGE_EXTENSIONS = {
 _ImageResolver = Callable[[str], str | None]
 
 
+def _css_number(value: float) -> str | None:
+    if not math.isfinite(value):
+        return None
+    formatted = f"{value:.6f}".rstrip("0").rstrip(".")
+    return "0" if formatted in ("", "-0") else formatted
+
+
+def _safe_color(value: str | None) -> str | None:
+    if value is None or _SAFE_CSS_COLOR.fullmatch(value) is None:
+        return None
+    return value.lower()
+
+
+class _StyleSheet:
+    """문서 안에서 나온 차례로 동적 CSS class를 결정적으로 매긴다."""
+
+    def __init__(self) -> None:
+        self._buckets: dict[str, dict[str, str]] = {}
+        self._extra_rules: list[str] = []
+
+    def class_for(self, prefix: str, declaration: str) -> str:
+        bucket = self._buckets.setdefault(prefix, {})
+        name = bucket.get(declaration)
+        if name is None:
+            name = f"{prefix}{len(bucket)}"
+            bucket[declaration] = name
+        return name
+
+    def add_rule(self, rule: str) -> None:
+        self._extra_rules.append(rule)
+
+    def render(self, base_css: str) -> str:
+        rules = [base_css, *self._extra_rules]
+        for prefix in ("de-w", "de-h", "de-ft", "de-fl", "de-c"):
+            bucket = self._buckets.get(prefix)
+            if bucket:
+                rules.extend(f".{name}{{{decl}}}" for decl, name in bucket.items())
+        return "".join(rules)
+
+
 def _default_image_href(ref: str, media_type: str) -> str:
     return f"images/{ref}.{_IMAGE_EXTENSIONS.get(media_type, 'bin')}"
 
 
-def _document(body: str) -> str:
-    return f'<!DOCTYPE html><html><head><meta charset="utf-8"><style>{_STYLE}</style></head><body>{body}</body></html>'
+def _document(body: str, body_class: str = "") -> str:
+    cls = f' class="{body_class}"' if body_class else ""
+    return (
+        '<!DOCTYPE html><html><head><meta charset="utf-8">'
+        '<link rel="stylesheet" href="flow.css">'
+        f"</head><body{cls}>{body}</body></html>"
+    )
 
 
 def _styled(text: str, run: TextRun | None) -> str:
@@ -204,14 +270,14 @@ def _plain_text(canonical: Canonical) -> str:
     return "<pre>" + "".join(parts) + "</pre>"
 
 
-def _flow_html_with_refs(
+def _flow_view_with_refs(
     canonical: Canonical,
     media_types: Mapping[str, str] | None = None,
     image_href: ImageHref | None = None,
-) -> tuple[str, list[str]]:
-    """흐름 보기 HTML과 그 안에서 처음 참조한 차례의 그림 ref(SHA-256) 목록을 함께 돌려준다."""
+) -> tuple[str, str, list[str]]:
+    """흐름 보기 HTML, 대응 CSS, 처음 참조한 차례의 그림 ref(SHA-256) 목록을 돌려준다."""
     if canonical.metadata.format is FormatCode.TXT:
-        return _document(_plain_text(canonical)), []
+        return _document(_plain_text(canonical), body_class="de-txt"), _BASE_CSS, []
     refs: list[str] = []
     seen: set[str] = set()
     resolve: _ImageResolver | None = None
@@ -231,7 +297,16 @@ def _flow_html_with_refs(
             return href
 
         resolve = _resolve
-    return _document(_elements(canonical.document.body, resolve)), refs
+    return _document(_elements(canonical.document.body, resolve)), _BASE_CSS, refs
+
+
+def _flow_html_with_refs(
+    canonical: Canonical,
+    media_types: Mapping[str, str] | None = None,
+    image_href: ImageHref | None = None,
+) -> tuple[str, list[str]]:
+    html, _, refs = _flow_view_with_refs(canonical, media_types, image_href)
+    return html, refs
 
 
 def flow_html(
@@ -241,7 +316,7 @@ def flow_html(
 ) -> str:
     """html·md는 구조를 살린 정적 HTML로, txt는 고정폭 글로 보인다. images를 주면 그림을 <img>로 낸다."""
     media_types = {ref: media_type for ref, (_, media_type) in images.items()} if images else None
-    html, _ = _flow_html_with_refs(canonical, media_types, image_href)
+    html, _, _ = _flow_view_with_refs(canonical, media_types, image_href)
     return html
 
 
@@ -259,21 +334,21 @@ def _position(ref: str) -> tuple[int, int]:
     return position
 
 
-def _cell_style(cell: GridCell) -> str:
+def _cell_style_decl(cell: GridCell) -> str:
     fmt = cell.format
     if fmt is None:
         return ""
-    parts = []
+    parts: list[str] = []
     if fmt.bold:
         parts.append("font-weight:bold")
     if fmt.italic:
         parts.append("font-style:italic")
-    if fmt.color:
-        parts.append(f"color:{fmt.color}")
-    if fmt.background:
-        parts.append(f"background:{fmt.background}")
-    if fmt.size:
-        parts.append(f"font-size:{fmt.size}pt")
+    if (color := _safe_color(fmt.color)) is not None:
+        parts.append(f"color:{color}")
+    if (background := _safe_color(fmt.background)) is not None:
+        parts.append(f"background:{background}")
+    if fmt.size is not None and fmt.size > 0 and (size := _css_number(fmt.size)) is not None:
+        parts.append(f"font-size:{size}pt")
     return ";".join(parts)
 
 
@@ -335,7 +410,7 @@ def _visible_sheets(canonical: Canonical) -> list[Sheet]:
     return [sheet for sheet in canonical.grids or () if sheet.name not in hidden]
 
 
-def _sheet_table(canonical: Canonical, sheet: Sheet, budget: GridBudget) -> str:
+def _sheet_table(canonical: Canonical, sheet: Sheet, budget: GridBudget, styles: _StyleSheet) -> str:
     element_of = _sheet_element_map(canonical, sheet)
     cells = {_position(cell.ref): cell for cell in sheet.cells}
     heights = {height.row: height.height for height in sheet.row_heights}
@@ -348,18 +423,33 @@ def _sheet_table(canonical: Canonical, sheet: Sheet, budget: GridBudget) -> str:
     origins, covered = _merged(bounds, rows, cols)
     # ColumnWidth는 1부터 센 열 번호와 글자 폭 단위다. 쓰는 열까지만 내보낸다(「전체 열 너비」 저장이 16384개를 만든다).
     width_of = {width.col - 1: width.width for width in sheet.col_widths}
-    widths = "".join(f'<col style="width:{width_of[col]}ch">' if col in width_of else "<col>" for col in range(cols))
+    col_tags: list[str] = []
+    for col in range(cols):
+        if col in width_of and width_of[col] >= 0 and (width := _css_number(width_of[col])) is not None:
+            col_tags.append(f'<col class="{styles.class_for("de-w", f"width:{width}ch")}">')
+        else:
+            col_tags.append("<col>")
+    widths = "".join(col_tags)
     tops, lefts = _frozen_offsets(sheet, rows, cols, heights, width_of)
-    # 고정 행·열의 칸마다 class와 top·left style이 붙는다. 그 글자를 칸을 쓰기 전에 센다.
+    # 고정 행·열의 칸마다 sticky class가 붙는다. 악성 전체 고정 시트는 칸을 만들기 전에 막는다.
     frozen_rows, frozen_cols = len(tops) - 1, len(lefts) - 1
     frozen_cells = frozen_rows * cols + (rows - frozen_rows) * frozen_cols
     offset_chars = cols * sum(len(f"top:{top}pt;") for top in tops[:-1]) + rows * sum(
         len(f"left:{left}ch;") for left in lefts[:-1]
     )
     budget.add_text(frozen_cells * len(' class="frozen" style=""') + offset_chars, f"시트 {sheet.name[:40]}의 고정 칸")
-    html = []
+    top_classes = [
+        styles.class_for("de-ft", f"top:{top}pt") if (top := _css_number(tops[r])) is not None else ""
+        for r in range(frozen_rows)
+    ]
+    left_classes = [
+        styles.class_for("de-fl", f"left:{left}ch") if (left := _css_number(lefts[c])) is not None else ""
+        for c in range(frozen_cols)
+    ]
+    html: list[str] = []
     for row in range(rows):
-        tds = []
+        tds: list[str] = []
+        is_frozen_row = row < frozen_rows
         for col in range(cols):
             if (row, col) in covered:
                 continue
@@ -370,16 +460,20 @@ def _sheet_table(canonical: Canonical, sheet: Sheet, budget: GridBudget) -> str:
                 attrs += (f' rowspan="{row_span}"' if row_span > 1 else "") + (
                     f' colspan="{col_span}"' if col_span > 1 else ""
                 )
-            offsets = []
-            if row < sheet.frozen_rows:
-                offsets.append(f"top:{tops[row]}pt")
-            if col < sheet.frozen_cols:
-                offsets.append(f"left:{lefts[col]}ch")
-            if offsets:
-                attrs += ' class="frozen"'
-            own_style = _cell_style(cell) if cell is not None else ""
-            if style := ";".join(part for part in (*offsets, own_style) if part):
-                attrs += f" style={quoteattr(style)}"
+            classes: list[str] = []
+            is_frozen_col = col < frozen_cols
+            if is_frozen_row or is_frozen_col:
+                classes.append("frozen")
+                if is_frozen_row and is_frozen_col:
+                    classes.append("de-corner")
+                if is_frozen_row and top_classes[row]:
+                    classes.append(top_classes[row])
+                if is_frozen_col and left_classes[col]:
+                    classes.append(left_classes[col])
+            if cell is not None and (decl := _cell_style_decl(cell)):
+                classes.append(styles.class_for("de-c", decl))
+            if classes:
+                attrs += f' class="{" ".join(classes)}"'
             if cell is None:
                 tds.append(f"<td{attrs}></td>")
                 continue
@@ -387,19 +481,44 @@ def _sheet_table(canonical: Canonical, sheet: Sheet, budget: GridBudget) -> str:
             text = escape(cell.display)
             body = f'<span data-eid={quoteattr(eid)} data-off="0">{text}</span>' if eid else text
             tds.append(f"<td{attrs}>{body}</td>")
-        height = f' style="height:{heights[row + 1]}pt"' if row + 1 in heights else ""
-        html.append(f"<tr{height}>{''.join(tds)}</tr>")
+        row_classes: list[str] = []
+        if row + 1 in heights and heights[row + 1] > 0 and (height := _css_number(heights[row + 1])) is not None:
+            row_classes.append(styles.class_for("de-h", f"height:{height}pt"))
+        row_attr = f' class="{" ".join(row_classes)}"' if row_classes else ""
+        html.append(f"<tr{row_attr}>{''.join(tds)}</tr>")
     return f"<section data-sheet={quoteattr(sheet.name)}><table>{widths}{''.join(html)}</table></section>"
 
 
-def sheet_html(canonical: Canonical, name: str) -> str:
+def _sheet_view(canonical: Canonical, name: str) -> tuple[str, str]:
     sheet = next((s for s in canonical.grids or () if s.name == name), None)
     if sheet is None:
         raise ParseError(ErrorCode.CORRUPT, f"시트 {name}가 없다")
-    return _document(_sheet_table(canonical, sheet, GridBudget()))
+    styles = _StyleSheet()
+    body = _sheet_table(canonical, sheet, GridBudget(), styles)
+    return _document(body, body_class="de-grid"), styles.render(_BASE_CSS)
+
+
+def _grid_view(canonical: Canonical) -> tuple[str, str]:
+    budget = GridBudget()
+    styles = _StyleSheet()
+    body = "".join(_sheet_table(canonical, sheet, budget, styles) for sheet in _visible_sheets(canonical))
+    return _document(body, body_class="de-grid"), styles.render(_BASE_CSS)
+
+
+def sheet_html(canonical: Canonical, name: str) -> str:
+    html, _ = _sheet_view(canonical, name)
+    return html
 
 
 def grid_html(canonical: Canonical) -> str:
     """시트마다 구획을 나눈 격자 보기."""
-    budget = GridBudget()
-    return _document("".join(_sheet_table(canonical, s, budget) for s in _visible_sheets(canonical)))
+    html, _ = _grid_view(canonical)
+    return html
+
+
+def flow_css(canonical: Canonical) -> str:
+    """정본의 흐름 보기에 대응하는 flow.css 문자열을 돌려준다."""
+    if canonical.grids:
+        _, css = _grid_view(canonical)
+        return css
+    return _BASE_CSS
