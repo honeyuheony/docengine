@@ -673,15 +673,69 @@ def test_req_srv_040_image_options_and_pillow_check_ignored_without_package(
 
 
 @pytest.mark.parametrize("endpoint", ["/v1/convert", "/v1/jobs"])
-def test_req_srv_040_image_int_options_accept_ascii_leading_zero(endpoint: str) -> None:
+@pytest.mark.parametrize(
+    ("field", "huge_value"),
+    [
+        ("image_max_side", "0" * 5000 + "300"),
+        ("image_max_side", "1" * 5000),
+        ("image_quality", "0" * 5000 + "85"),
+        ("image_quality", "9" * 5000),
+    ],
+)
+def test_req_srv_040_image_int_options_reject_huge_digit_strings_with_400(
+    endpoint: str, field: str, huge_value: str
+) -> None:
     app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
+    client = TestClient(app, raise_server_exceptions=False)
+    resp = client.post(
+        endpoint,
+        files={"file": ("note.txt", b"hello\n")},
+        data={"outputs": "package", field: huge_value},
+    )
+    assert resp.status_code == 400, (endpoint, field, len(huge_value), resp.status_code, resp.text)
+    body = resp.json()
+    assert body["error"] == "BAD_REQUEST"
+    assert field in body["message"]
+
+
+@pytest.mark.parametrize("endpoint", ["/v1/convert", "/v1/jobs"])
+def test_req_srv_040_image_int_options_accept_ascii_leading_zero(endpoint: str) -> None:
+    pdf_bytes = _pdf_with_rgb_image(600, 400)
+    app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
+
+    def fetch_tar(client: TestClient, fields: dict[str, str]) -> bytes:
+        resp = client.post(endpoint, files={"file": ("leadzero.pdf", pdf_bytes)}, data=fields)
+        if endpoint == "/v1/convert":
+            assert resp.status_code == 200, resp.text
+            return resp.content
+        assert resp.status_code == 202, resp.text
+        urls = resp.json()
+        assert _wait_job_done(client, urls["status_url"])["status"] == "succeeded"
+        result_resp = client.get(urls["result_url"])
+        assert result_resp.status_code == 200
+        return result_resp.content
+
     with TestClient(app) as client:
-        resp = client.post(
-            endpoint,
-            files={"file": ("note.txt", b"hello\n")},
-            data={"outputs": "package", "image_max_side": "0300", "image_quality": "085"},
+        padded_tar = fetch_tar(
+            client,
+            {"outputs": "package", "image_format": "webp", "image_max_side": "0300", "image_quality": "075"},
         )
-        assert resp.status_code == (200 if endpoint == "/v1/convert" else 202), resp.text
+        plain_tar = fetch_tar(
+            client,
+            {"outputs": "package", "image_format": "webp", "image_max_side": "300", "image_quality": "75"},
+        )
+
+    padded_files = dict(api.open_package(padded_tar))
+    plain_files = dict(api.open_package(plain_tar))
+    padded_imgs = [name for name in padded_files if name.startswith("images/") and name.endswith(".webp")]
+    plain_imgs = [name for name in plain_files if name.startswith("images/") and name.endswith(".webp")]
+    assert padded_imgs == plain_imgs and len(padded_imgs) == 1
+    webp_name = padded_imgs[0]
+    with PilImage.open(io.BytesIO(padded_files[webp_name])) as im:
+        assert im.format == "WEBP"
+        assert im.size == (300, 200)
+    assert padded_files[webp_name] == plain_files[webp_name]
+    assert padded_files["pages/0001.svg"] == plain_files["pages/0001.svg"]
 
 
 def _active_metric(base: str) -> float:

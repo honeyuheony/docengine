@@ -106,9 +106,13 @@ def parse_int_field(form: Any, name: str, *, default: int, minimum: int, maximum
     if raw is None:
         return default
     if isinstance(raw, str) and _INT_PATTERN.fullmatch(raw):
-        value = int(raw)
-        if minimum <= value <= maximum:
-            return value
+        try:
+            value = int(raw)
+        except ValueError:
+            pass
+        else:
+            if minimum <= value <= maximum:
+                return value
     raise BadField(f"{name}는 {minimum}~{maximum} 사이 정수여야 한다")
 
 
