@@ -90,6 +90,6 @@
 | LibreOffice로 조판한 `docx`·`pptx`·`odt`·`odp` 및 변환 뒤 조판한 `doc`·`ppt`·`xls` | 없음 | 있음 | `pm1:vo1:lo26.2` |
 | LibreOffice로 인쇄 쪽을 만든 `xlsx`·`ods` | 있음 | 있음 | `pm1:vo1:fl2:lo26.2` |
 | `hwpx`·`md`·`txt`·`html`·`csv`, 인쇄 영역 없는 `xlsx`·`ods`·`xls` | 있음 | 없음 | `pm1:vo1:fl2` |
-| 조판기가 없거나 `DOCENGINE_OFFICE_RENDERER=none`으로 내려간 오피스 문서, 또는 LibreOffice가 있는데 조판이 실패해 0쪽으로 내려간 오피스 문서(`doc`·`ppt`·`xls`는 오류로 종료) | 있음 | 없음 | `pm1:vo1:fl2` (`:lo` 없음) |
+| 조판기가 없거나 `DOCENGINE_OFFICE_RENDERER=none`으로 내려간 오피스 문서(`doc`·`ppt`·`xls`는 변환 불가로 `MISSING_COMPONENT` 종료), 또는 LibreOffice 변환 뒤 쪽 조판이 실패해 0쪽으로 내려간 오피스 문서(`doc`·`ppt`·`xls` 포함, 변환 자체가 실패하면 오류로 종료) | 있음 | 없음 | `pm1:vo1:fl2` (`:lo` 없음) |
 | LibreOffice 조판 뒤 1쪽 이상 내보내고 중간에 실패한 오피스 문서 | `xlsx`·`ods`만 있음 | 있음(일부 쪽) | `pm1:vo1:lo26.2` (`xlsx`·`ods`는 `pm1:vo1:fl2:lo26.2`) |
 | LibreOffice로 조판했으나 판을 읽지 못한 경우(`unknown` 등) | 형식별 동일 | 있음 | `:lo` 접미사 없음(`pm1:vo1` 또는 `pm1:vo1:fl2`) |

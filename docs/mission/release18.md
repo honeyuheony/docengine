@@ -62,18 +62,24 @@
 | `public_check.py`: 절대 경로(`home`) | 2건 | 0건(이전 노드 커밋 메시지의 「절대 경로 미포함 확인」 검증 설명 문구 2줄이며 실제 절대 경로 없음) | `data/mission18/release18/public_check_report.json`(`home`) |
 | `public_check.py`: 내부 백엔드 경로(`backend`)·깊은 상대 경로·호환 소스 줄 참조 | 각 0건 | 0건 | `public_check_report.json`(`backend`, `deep_relative`, `docparse_source`) |
 | `public_check.py`: 32자 연속 문자열 겹침(`overlaps`) | 91건 | 0건(전부 공개 환경 변수·HTML/CSS·파이썬 타입 서명·저장소 파일 경로·실행 명령 등 공개 기술 문자열) | `public_check_report.json`(`overlaps` 전수 확인) |
-| `public_check.py`: 16진 해시 겹침(`company_hex`) | 71건 | 0건(전부 공개 0.0.4 커밋 SHA `120df55`와 0.0.3 공개 OCR 모델 SHA-256 앞 8자리 `92f0b778`) | `public_check_report.json`(`company_hex` 전수 확인) |
+| `public_check.py`: 16진 해시 겹침(`company_hex`) | 72건 | 0건(전부 공개 0.0.4 커밋 SHA `120df55` 66건과 0.0.3 공개 OCR 모델 SHA-256 앞 8자리 `92f0b778` 6건) | `public_check_report.json`(`company_hex` 전수 확인) |
 | `internal_names.py`: 새로 들어온 회사 자료 식별자 | 7건 | 0건(전부 0.0.5 공개 API·파일명 7개: `DOCENGINE_OFFICE_RENDERER`, `Element.image_ref`, `element.image_ref`, `flow_images`, `image_ref`, `office_renderer`, `serialize.py`) | `data/mission18/release18/internal_names_report.txt` |
 | `internal_names.py`: 새로 들어온 비공개(`_` 시작) 이름 | 0건 | 0건 | `internal_names_report.txt`(회사 자료 밑줄 시작 이름 61개 대비) |
 | `git diff 120df55..HEAD`·커밋 메시지 내 사내 서비스 이름·요청서 파일명 | 0건 | 0건 | 정규식 스캔 |
 | 릴리스 문서(`README.md`, `docs/release/0.0.5.md`, `CHANGELOG.md` 0.0.5 항목) 내 계약 번호·노드 이름 | 0건 | 0건 | 정규식 스캔(`CHANGELOG.md` 기존 스키마 1.2 절의 `docs/mission/image18.md` 링크 제외) |
 
-- 참고로 저장소 전체 `git grep`에서는 `120df55` 이전부터 있던 과거 문서·호환 계층 파일에서 사내 서비스 이름(55개 파일 294줄)과 절대 경로(21개 파일 72줄)가 검색되지만, 18차 변경 범위(`120df55..HEAD`)에서 새로 들어온 항목은 0건입니다.
+- 참고로 저장소 전체 `git grep`에서는 `120df55` 이전부터 있던 과거 문서·호환 계층 파일에서 사내 서비스 이름(`git grep -i`, 54개 파일 286줄)과 절대 경로(21개 파일 72줄)가 검색되지만, 18차 변경 범위(`120df55..HEAD`)에서 새로 들어온 항목은 0건입니다.
 
 ### 3.6 공통 확인 명령(`check`)
 
 - `uv sync --all-extras --python 3.12`로 환경을 맞춘 뒤 `TMPDIR=<worktree>/data/tmp`와 공통 환경 변수를 주고 7개 적합성 시험 파일을 실행했습니다.
 - 실행 결과(`data/mission18/release18/check.out`): `93 passed, 1 warning in 46.64s`(경고 1건은 Starlette `TestClient`의 `httpx` 지원 중단 안내).
+
+### 3.7 검토 라운드 1 지적 반영
+
+- **`doc`·`ppt`·`xls` 쪽 조판 실패 서술 정정(serious)**: `docs/release/0.0.5.md`, `docs/spec/package.md`, `docs/ops/README.md`에서 `doc`·`ppt`·`xls`는 LibreOffice가 없거나 꺼졌거나 OOXML 변환 자체가 실패할 때만 `MISSING_COMPONENT` 오류로 끝나고, 변환 뒤 쪽 조판만 실패해 0쪽이 되면 다른 오피스 문서와 같이 `RENDER_DEGRADED` 흐름 보기(`flow.html`·`flow.css`, `pm1:vo1:fl2`)가 된다는 사실로 고쳤습니다.
+- **기본 뷰어 복호화·`gzip` 구분(ordinary)**: `CHANGELOG.md`와 `docs/release/0.0.5.md`에서 AES-256-GCM 복호화는 기존 기능이고 0.0.5에서 새로 추가된 것이 `package_encoding=gzip` 해제와 `gzip`·암호화 병용 패키지 지원임을 분명히 적었습니다.
+- **기타 정정(minor)**: `docs/release/0.0.5.md`에서 `naturalWidth=0`을 `blob:` 그림 괄호로 한정하고, 본 문서의 `company_hex` 건수(`72건`)와 `git grep -i` 사내 서비스 이름 건수(`54개 파일 286줄`)를 실제 출력과 일치시켰습니다.
 
 ## 4. 확인하지 못한 것
 
