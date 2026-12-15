@@ -996,6 +996,12 @@ requirements:
   acceptance: [AT]
   th: []
   milestone: m1
+- id: REQ-SRV-037
+  section: '10.2'
+  summary: POST /v1/convert와 POST /v1/jobs는 같은 폼 해석 함수로 선택 불리언 필드 ocr_images(기본 true)·ocr_furniture_pictures(기본 true)·picture_layout(기본 false)을 받아 EngineOptions로 넘긴다. 불리언 값은 "true"·"false"·"1"·"0"만 허용하고 벗어나면 400 BAD_REQUEST로 답하며, 결과 공유·보관 키에 세 옵션을 포함해 옵션이 다른 요청이 결과를 나눠 쓰지 않는다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
 - id: REQ-UI-001
   section: '11'
   summary: 기본 뷰어 화면은 서버 코드가 없는 정적 파일 묶음(HTML·JS·CSS)이다. 서비스가 자기 웹 서버에서 제공하거나 변환 서버의 /viewer/ 경로로 제공한다.
@@ -1215,6 +1221,12 @@ requirements:
 - id: REQ-VER-009
   section: '14'
   summary: 저장된 정본·패키지의 판 정보를 받아 스키마·문서 모델·쪽 모델·뷰 출력 각각 다시 만들어야 하는지 돌려주는 needs_reprocess를 제공한다. 스키마 주 판이 두 판 이상 뒤처진 경우만 필수로, 결과 판 차이는 권고로 표시한다.
+  acceptance: [AT]
+  th: []
+  milestone: m4
+- id: REQ-VER-010
+  section: '14'
+  summary: docengine.model.versions는 파싱 서명 parse_signature(s<schema>:dm<doc>:ocr<tag|off>[:nofurn][:playout])와 뷰 서명 view_signature(pm<page>:vo<view>)를 제공한다. 변환 서버는 시작 시 DOCENGINE_OCR_MODEL_DIR과 image 추가 묶음·OCR 모델 파일 SHA-256을 검증해 서버 표지를 정하고, GET /v1/health와 서버가 내보내는 모든 패키지 head.json에 두 서명을 싣는다. 라이브러리 build_package는 선택 인자로 넘길 때만 서명을 싣는다.
   acceptance: [AT]
   th: []
   milestone: m4

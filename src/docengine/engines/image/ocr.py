@@ -18,6 +18,7 @@ import yaml  # type: ignore[import-untyped]  # bench/report.py와 같이 타입 
 from numpy.typing import NDArray
 from PIL import Image
 
+from docengine.engines.image import models as _models
 from docengine.engines.image.models import (
     DETECTION_MODEL,
     MODEL_DIR_ENV,
@@ -52,7 +53,7 @@ _TALL_RATIO = 1.5
 _SPACE = " "
 
 
-def _model_path(folder: Path, model: OcrModelFile) -> Path:
+def verify_model_file(folder: Path, model: OcrModelFile) -> Path:
     path = folder / model.name
     if not path.is_file():
         raise ParseError(
@@ -64,6 +65,16 @@ def _model_path(folder: Path, model: OcrModelFile) -> Path:
             f"OCR 모델 {path}의 SHA-256이 고정한 값과 다르다. docengine fetch-ocr-models {folder}로 다시 받는다",
         )
     return path
+
+
+def ocr_model_tag(folder: Path) -> str:
+    """폴더의 OCR 모델 세 파일을 검증하고 검출·인식 SHA-256 앞 8자리 표지를 돌려준다."""
+    for model in _models.OCR_MODELS:
+        verify_model_file(folder, model)
+    return f"{_models.DETECTION_MODEL.sha256[:8]}+{_models.RECOGNITION_MODEL.sha256[:8]}"
+
+
+_model_path = verify_model_file
 
 
 def _recognition_characters(path: Path) -> list[str]:

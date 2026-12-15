@@ -8,7 +8,7 @@
 
 | 차례 | 파일 | 내용 | 요구사항 |
 |---|---|---|---|
-| 1 | `head.json` | 패키지 판(`package_version` 1.0), 정본 스키마 판, 결과 판, 뷰 출력 판(`view_output`, REQ-VER-001), 원본 SHA-256, 메타데이터, 방식(`vector`·`raster`), 쪽 크기 목록(pt). 스트림에서는 첫 쪽 시점의 값만 담으므로 메타데이터는 형식과 원본 SHA-256뿐이고 쪽 크기는 첫 쪽 하나뿐이다. 전체 값은 `complete.json`에 있다 | REQ-SRV-001·007 |
+| 1 | `head.json` | 패키지 판(`package_version` 1.0), 정본 스키마 판, 결과 판, 뷰 출력 판(`view_output`, REQ-VER-001), 원본 SHA-256, 메타데이터, 방식(`vector`·`raster`), 쪽 크기 목록(pt). 변환 서버가 내보내는 `head.json`에는 요청에 실제로 적용한 옵션 기준의 `parse_signature`·`view_signature`를 함께 싣고(REQ-VER-010), 라이브러리 `build_package`는 선택 키워드 인자로 넘길 때만 싣는다. 스트림에서는 첫 쪽 시점의 값만 담으므로 메타데이터는 형식과 원본 SHA-256뿐이고 쪽 크기는 첫 쪽 하나뿐이다. 전체 값은 `complete.json`에 있다 | REQ-SRV-001·007, REQ-VER-010 |
 | 2 | 쪽마다 `pages/NNNN.svg` | 쪽 SVG. 그림은 `../images/…` 상대 URL로 가리킨다. 그 뒤에 3·4번이 이어지고 다음 쪽으로 넘어간다 | REQ-SRV-001, REQ-VIEW-003 |
 | 3 | 그 쪽에서 처음 쓰인 `images/<sha256>.<확장자>` | 그림 바이트. 같은 그림은 한 번만 담는다 | REQ-SRV-008 |
 | 4 | 쪽마다 `thumbs/NNNN-160.png`, `thumbs/NNNN-320.png` | 썸네일. 래스터 함수를 줄 때만 만든다. 변환 서버의 응답에는 없다 | REQ-VIEW-004 |

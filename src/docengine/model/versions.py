@@ -65,3 +65,26 @@ def _minor(version: str) -> int:
     """부 판이 없는 판("1")은 부 판 0("1.0")과 같다."""
     _, _, minor = version.partition(".")
     return int(minor) if minor else 0
+
+
+def parse_signature(
+    *,
+    ocr_tag: str | None,
+    ocr_images: bool = True,
+    ocr_furniture_pictures: bool = True,
+    picture_layout: bool = False,
+) -> str:
+    """스키마·문서 모델 판과 OCR 모델·옵션 조합을 한 문자열로 묶은 파싱 서명(REQ-VER-010)."""
+    tag = "off" if ocr_tag is None or not ocr_images else ocr_tag
+    signature = f"s{SCHEMA_VERSION}:dm{RESULT_VERSION.document_model}:ocr{tag}"
+    if tag != "off":
+        if not ocr_furniture_pictures:
+            signature += ":nofurn"
+        if picture_layout:
+            signature += ":playout"
+    return signature
+
+
+def view_signature() -> str:
+    """쪽 모델 판과 뷰 출력 판을 한 문자열로 묶은 뷰 서명(REQ-VER-010)."""
+    return f"pm{RESULT_VERSION.page_model}:vo{VIEW_OUTPUT_VERSION}"

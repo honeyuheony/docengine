@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from functools import partial
 from importlib.metadata import version
 from itertools import chain
+from pathlib import Path
 from typing import Any, Protocol, TypeVar
 
 from starlette.applications import Starlette
@@ -40,6 +41,7 @@ from starlette.types import Receive, Scope, Send
 
 from docengine.engines import REGISTRY, CappedCall, EngineOptions, Finish, detect
 from docengine.engines import run as _DEFAULT_RUN
+from docengine.engines.image.models import MODEL_DIR_ENV
 from docengine.engines.worker import configure_server_allocator, release_unused_heap
 from docengine.errors import ERROR_CODES, ErrorCode, ParseError
 from docengine.link import find_text, hit_test, locate, locate_cell
@@ -51,6 +53,7 @@ from docengine.model import (
     from_json,
     page_from_json,
 )
+from docengine.model.versions import parse_signature, view_signature
 from docengine.package import (
     file_sealer,
     read_package,
@@ -94,10 +97,7 @@ from docengine.server.outputs import (
     package_tail_and_meta as _package_tail_and_meta,
 )
 from docengine.server.outputs import (
-    parse_outputs as _parse_outputs,
-)
-from docengine.server.outputs import (
-    parse_package_key as _package_key,
+    parse_convert_form as _parse_convert_form,
 )
 from docengine.server.outputs import (
     stream_pooled_package_files as _stream_pooled_package_files,
@@ -527,10 +527,28 @@ def _error(error: ParseError, retry_after: int | None = None) -> JSONResponse:
     return JSONResponse({"error": error.code.value, "message": error.message}, status, headers=headers)
 
 
-def _result_key(process_secret: bytes, data: bytes, filename: str, password: str | None) -> str:
-    """보관·진행 중 공유의 키. 원본·파일 이름·비밀번호가 모두 같은 요청만 결과를 나눠 쓴다(REQ-SRV-025·026)."""
+def _result_key(
+    process_secret: bytes,
+    data: bytes,
+    filename: str,
+    password: str | None,
+    *,
+    ocr_images: bool = True,
+    ocr_furniture_pictures: bool = True,
+    picture_layout: bool = False,
+) -> str:
+    """보관·진행 중 공유의 키. 원본·파일 이름·비밀번호·OCR 옵션이 모두 같은 요청만 결과를 나눠 쓴다(REQ-SRV-025·026·037)."""
     # 비밀번호는 프로세스마다 새로 뽑은 비밀값을 씌운 HMAC 안에만 들어가 키에서 거꾸로 맞춰 볼 수 없다.
-    material = json.dumps([hashlib.sha256(data).hexdigest(), filename, password]).encode("utf-8")
+    material = json.dumps(
+        [
+            hashlib.sha256(data).hexdigest(),
+            filename,
+            password,
+            ocr_images,
+            ocr_furniture_pictures,
+            picture_layout,
+        ]
+    ).encode("utf-8")
     return hmac.new(process_secret, material, hashlib.sha256).hexdigest()
 
 
@@ -711,7 +729,7 @@ class _RequestWork:
         self,
         data: bytes,
         filename: str,
-        password: str | None,
+        options: EngineOptions,
         *,
         stream_pages: bool = True,
         conditional_canonical: bool = False,
@@ -725,7 +743,7 @@ class _RequestWork:
             self._engine = self._runner.start_engine(
                 data,
                 filename,
-                EngineOptions(password=password),
+                options,
                 finish,
                 self._stopping,
                 stream_pages=stream_pages,
@@ -977,9 +995,27 @@ class _DrainState:
             work.stop(reason)
 
 
+def _detect_server_ocr_tag() -> str | None:
+    """서버 시작 시 한 번 OCR 모델 폴더와 image extras를 검증해 서명 표지를 정한다."""
+    folder = os.environ.get(MODEL_DIR_ENV)
+    if not folder:
+        return None
+    try:
+        from docengine.engines.image.ocr import ocr_model_tag
+    except ImportError:
+        # image extras가 없는 서버는 OCR이 꺼진 상태(ocroff)로 서명을 낸다.
+        return None
+    try:
+        return ocr_model_tag(Path(folder))
+    except (ParseError, OSError):
+        # 모델 파일이 없거나 손상되면 서버 기동을 막지 않고 ocroff 표지로 동작한다.
+        return None
+
+
 def create_app(config: ServerConfig | None = None) -> Starlette:
     config = config or ServerConfig()
     configure_server_allocator()
+    server_ocr_tag = _detect_server_ocr_tag()
     gate = Gate(config.max_active, config.max_waiting)
     shared = InFlight()
     retained = Retained(config.retention_seconds)
@@ -1051,6 +1087,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         on_running_change=drain.set_running_jobs,
         on_heap_release=trim_server_heap,
         on_job_finished=on_job_finished,
+        ocr_tag=server_ocr_tag,
     )
 
     def close_runtime() -> None:
@@ -1291,16 +1328,22 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
 
         try:
             form = await read_form(request, await read_checked(request))
-            outputs = _parse_outputs(str(form.get("outputs") or "package"))
-            upload = form.get("file")
-            if upload is None or isinstance(upload, str):
-                raise ParseError(ErrorCode.CORRUPT, "file 필드에 문서가 없다")
-            data = await upload.read()
-            filename = upload.filename or ""
-            password = str(form["password"]) if form.get("password") else None
-            package_key = _package_key(form)
+            parsed = await _parse_convert_form(form)
+            outputs = parsed.outputs
+            data = parsed.data
+            filename = parsed.filename
+            password = parsed.password
+            package_key = parsed.package_key
             seal = file_sealer(package_key) if package_key is not None else None
-            cache_key = _result_key(result_key_secret, data, filename, password)
+            cache_key = _result_key(
+                result_key_secret,
+                data,
+                filename,
+                password,
+                ocr_images=parsed.ocr_images,
+                ocr_furniture_pictures=parsed.ocr_furniture_pictures,
+                picture_layout=parsed.picture_layout,
+            )
             timeout_error = ParseError(ErrorCode.TIMEOUT, f"처리 시간 상한 {config.timeout_seconds}초를 넘었다")
             timer = asyncio.get_running_loop().call_later(config.timeout_seconds, work.stop, timeout_error)
             watcher = asyncio.create_task(_stop_on_disconnect(request.receive, work))
@@ -1325,7 +1368,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                     work.start,
                     data,
                     filename,
-                    password,
+                    parsed.engine_options(),
                     stream_pages="package" in outputs or not use_conditional,
                     conditional_canonical=use_conditional,
                     on_need_canonical=want_cb,
@@ -1349,7 +1392,18 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 images = ready[1]
             detected_fmt = detect(data, filename).format
             detected_format = detected_fmt.value
-            head = stream_head(detected_fmt, hashlib.sha256(data).hexdigest(), first_page)
+            head = stream_head(
+                detected_fmt,
+                hashlib.sha256(data).hexdigest(),
+                first_page,
+                parse_signature=parse_signature(
+                    ocr_tag=server_ocr_tag,
+                    ocr_images=parsed.ocr_images,
+                    ocr_furniture_pictures=parsed.ocr_furniture_pictures,
+                    picture_layout=parsed.picture_layout,
+                ),
+                view_signature=view_signature(),
+            )
             if use_conditional and work.is_pooled_engine:
 
                 def finish_pooled_package() -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
@@ -1507,20 +1561,16 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         try:
             body = await read_checked(request)
             form = await read_form(request, body)
-            outputs = _parse_outputs(str(form.get("outputs") or "package"))
-            upload = form.get("file")
-            if upload is None or isinstance(upload, str):
-                raise ParseError(ErrorCode.CORRUPT, "file 필드에 문서가 없다")
-            data = await upload.read()
-            filename = upload.filename or ""
-            password = str(form["password"]) if form.get("password") else None
-            package_key = _package_key(form)
+            parsed = await _parse_convert_form(form)
             created = jobs.submit(
-                data=data,
-                filename=filename,
-                outputs=outputs,
-                password=password,
-                package_key=package_key,
+                data=parsed.data,
+                filename=parsed.filename,
+                outputs=parsed.outputs,
+                password=parsed.password,
+                package_key=parsed.package_key,
+                ocr_images=parsed.ocr_images,
+                ocr_furniture_pictures=parsed.ocr_furniture_pictures,
+                picture_layout=parsed.picture_layout,
                 request_id=log_ctx.request_id if log_ctx is not None else None,
             )
             if log_ctx is not None:
@@ -1608,6 +1658,8 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             {
                 "engine_version": version("docengine"),
                 "schema_version": SCHEMA_VERSION,
+                "parse_signature": parse_signature(ocr_tag=server_ocr_tag),
+                "view_signature": view_signature(),
                 "formats": sorted(f.value for f in REGISTRY.registered_formats()),
                 "engines": engines,
                 "layout_backend": "unavailable",

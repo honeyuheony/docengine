@@ -23,6 +23,7 @@ from typing import Any
 from docengine.engines import EngineOptions
 from docengine.errors import ERROR_CODES, ErrorCode, ParseError
 from docengine.model import FormatCode, Page
+from docengine.model.versions import parse_signature, view_signature
 from docengine.package import file_sealer, stream_head
 from docengine.server.outputs import (
     TAR_END,
@@ -85,6 +86,9 @@ class _JobRecord:
     bytes_in: int
     input_bytes: bytes | None
     stored_bytes: int
+    ocr_images: bool = True
+    ocr_furniture_pictures: bool = True
+    picture_layout: bool = False
     status: str = "queued"
     created_at: str = ""
     started_at: str | None = None
@@ -139,6 +143,7 @@ class JobStore:
         on_running_change: Callable[[int], None] | None = None,
         on_heap_release: Callable[[], None] | None = None,
         on_job_finished: Callable[[JobCompletionEvent], None] | None = None,
+        ocr_tag: str | None = None,
     ) -> None:
         if max_active_jobs < 1:
             raise ValueError(f"max_active_jobs는 1 이상 정수여야 한다: {max_active_jobs!r}")
@@ -152,6 +157,7 @@ class JobStore:
         self._on_running_change = on_running_change
         self._on_heap_release = on_heap_release
         self._on_job_finished = on_job_finished
+        self._ocr_tag = ocr_tag
 
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
@@ -260,6 +266,9 @@ class JobStore:
         outputs: set[str],
         password: str | None,
         package_key: bytes | None,
+        ocr_images: bool = True,
+        ocr_furniture_pictures: bool = True,
+        picture_layout: bool = False,
         request_id: str | None = None,
     ) -> dict[str, str]:
         self.ensure_started()
@@ -288,6 +297,9 @@ class JobStore:
                 bytes_in=len(data),
                 input_bytes=data,
                 stored_bytes=len(data),
+                ocr_images=ocr_images,
+                ocr_furniture_pictures=ocr_furniture_pictures,
+                picture_layout=picture_layout,
                 status="queued",
                 created_at=now_iso,
             )
@@ -603,7 +615,12 @@ class JobStore:
             handle = self._pool.run(
                 data,
                 job.filename,
-                EngineOptions(password=job.password),
+                EngineOptions(
+                    password=job.password,
+                    ocr_images=job.ocr_images,
+                    ocr_furniture_pictures=job.ocr_furniture_pictures,
+                    picture_layout=job.picture_layout,
+                ),
                 finish=finish,
                 deliver_canonical=False,
                 stream_pages=wants_package,
@@ -632,6 +649,13 @@ class JobStore:
                     FormatCode(handle.format_label),
                     hashlib.sha256(data).hexdigest(),
                     first_page,
+                    parse_signature=parse_signature(
+                        ocr_tag=self._ocr_tag,
+                        ocr_images=job.ocr_images,
+                        ocr_furniture_pictures=job.ocr_furniture_pictures,
+                        picture_layout=job.picture_layout,
+                    ),
+                    view_signature=view_signature(),
                 )
 
                 def finish_tail() -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
