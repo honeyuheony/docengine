@@ -358,10 +358,11 @@ async function showFlow(area: HTMLElement): Promise<void> {
   frame.className = "flow";
   frame.setAttribute("sandbox", "");
   frame.title = "문서 보기";
-  // srcdoc 틀과 DOMParser 문서는 이 화면의 CSP(REQ-UI-008)를 물려받아 인라인 스타일(요소·속성)마다 콘솔 오류를 내므로
-  // 문자열 단계에서 걷어 낸다. 흐름 HTML은 글과 속성 값의 <, >를 이스케이프하므로 태그 안에서만 style 속성을 찾는다.
+  // srcdoc 틀과 DOMParser 문서는 이 화면의 CSP(REQ-UI-008)를 물려받아 인라인 스타일(요소·속성)마다 콘솔 오류를 내고,
+  // 상대 경로 flow.css 링크는 /app/flow.css 404를 내므로 문자열 단계에서 걷어 낸다(flow.css 적용은 viewer18 범위).
   frame.srcdoc = new TextDecoder()
     .decode(await fetchFile("flow.html"))
+    .replace(/<link\s+rel="stylesheet"\s+href="flow\.css"\s*\/?>/g, "")
     .replace(/<style>.*?<\/style>/s, "")
     .replace(/<[^>]*>/g, (tag) => tag.replace(/\sstyle=("[^"]*"|'[^']*')/g, ""));
   area.appendChild(frame);
