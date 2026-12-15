@@ -16,10 +16,19 @@ import yaml  # type: ignore[import-untyped]  # dev 의존에 types-PyYAML이 없
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_REQUIREMENTS = REPO_ROOT / "docs" / "spec" / "requirements.yaml"
 DEFAULT_ACCEPTANCE_DIR = REPO_ROOT / "tests" / "acceptance"
-# 요구사항 정의서 rev135(239건) + 이후 추가된 서버 안정성 요구사항(REQ-SRV-031~036, 6건)
-EXPECTED_REQUIREMENT_COUNT = 245
+# 요구사항 정의서 rev135(239건) + 이후 추가된 요구사항(REQ-SRV-031~037, REQ-VER-010, 8건)
+EXPECTED_REQUIREMENT_COUNT = 247
 POST_REV135_REQUIREMENTS = frozenset(
-    {"REQ-SRV-031", "REQ-SRV-032", "REQ-SRV-033", "REQ-SRV-034", "REQ-SRV-035", "REQ-SRV-036"}
+    {
+        "REQ-SRV-031",
+        "REQ-SRV-032",
+        "REQ-SRV-033",
+        "REQ-SRV-034",
+        "REQ-SRV-035",
+        "REQ-SRV-036",
+        "REQ-SRV-037",
+        "REQ-VER-010",
+    }
 )
 MILESTONES = ("m0", "m1", "m2", "m3", "m4")
 REQ_ID = re.compile(r"REQ-([A-Z]+)-(\d{3})")
