@@ -13,7 +13,7 @@
 | 3 | 그 쪽에서 처음 쓰인 `images/<sha256>.<확장자>` | 그림 바이트. 같은 그림은 한 번만 담는다. 확장자는 `png`·`jpg`·`gif`·`bmp`·`svg`·`webp`(모르면 `bin`)이며, 서버에서 `image_format=webp`로 바꾼 그림은 `images/<원래 ref>.webp`로 담는다 | REQ-SRV-008·040 |
 | 4 | 쪽마다 `thumbs/NNNN-160.png`, `thumbs/NNNN-320.png` | 썸네일. 래스터 함수를 줄 때만 만든다. 변환 서버의 응답에는 없다 | REQ-VIEW-004 |
 | 5 | 모든 쪽의 `text/NNNN.json` | 글 층: `{page, spans}`, 구간마다 `eid`(요소 id), `off`(요소 글 안 시작 글자 번호), `text`, `box`([x0, y0, x1, y1] pt) | REQ-SRV-001, REQ-VIEW-010 |
-| 6 | `flow.html` 및 흐름 보기 전용 `images/<sha256>.<확장자>` (선택) | 쪽 모델이 없는 문서의 전체 정적 HTML(`flow.html`)과 그 안에서 처음 참조한 그림 바이트. 쪽에서 이미 담은 그림은 다시 담지 않는다. `image_format=webp`로 바꾼 그림은 `images/<원래 ref>.webp`로 담고 `flow.html`의 `img src`도 그 이름을 가리킨다 | REQ-ENG-047, REQ-VIEW-006, REQ-SRV-040·041 |
+| 6 | `flow.html`, `flow.css` 및 흐름 보기 전용 `images/<sha256>.<확장자>` (선택) | 쪽 모델이 없는 문서와 `xlsx`·`ods`(쪽 모델이 있어도 함께 담으며, 복사 방지 `raster=True` 패키지는 제외)의 정적 HTML(`flow.html`), 바로 뒤따르는 스타일시트(`flow.css`), 그리고 흐름 보기 안에서 처음 참조한 그림 바이트. `flow.html`에는 `<style>` 요소·`style` 속성 없이 `<link rel="stylesheet" href="flow.css">`만 둔다. 쪽에서 이미 담은 그림은 다시 담지 않으며, `image_format=webp`로 바꾼 그림은 `images/<원래 ref>.webp`로 담고 `flow.html`의 `img src`도 그 이름을 가리킨다 | REQ-ENG-047, REQ-VIEW-006, REQ-SRV-040·041·042 |
 | 7 | `search.json` | 문서 안 검색 색인: 쪽마다 글 층 구간 목록. 검색할 때 공백을 빼고 NFKC로 전각·반각을 맞춘다 | REQ-SRV-004 |
 | 8 | `canonical.json` | 정본 JSON. 변환마다 달라지는 `engine_log.timings`는 비워 담으므로 같은 문서는 같은 바이트가 된다. `include_canonical=False`로 뺄 수 있다 | REQ-SRV-001 |
 | 9 | `chunks.json` (선택) | 변환 서버 요청 `outputs`에 `chunks`를 함께 준 경우에만 담는다. 패키지 JSON과 같은 직렬화(`sort_keys`, 공백 없음)로 `{"schema_version": "1.0", "chunks": [...]}`를 쓴다 | REQ-SRV-038 |
@@ -36,7 +36,7 @@
 
 변환 서버 요청의 `package_encoding`은 `identity`(기본값) 또는 `gzip`이다. 서버가 내보내는 `head.json`에는 늘 `"package_encoding": "<값>"`을 싣는다.
 
-- `gzip`이면 `head.json`, `complete.json`, `error.json`, `images/` 아래 파일을 뺀 모든 항목(`pages/*.svg`, `text/*.json`, `flow.html`, `search.json`, `canonical.json`, `chunks.json`, `markdown.md`)을 각각 `gzip.compress(raw, compresslevel=6, mtime=0)`으로 압축한다. 받는 쪽이 스트림을 읽는 도중 `head.json`만 보고 압축 여부를 알 수 있도록 `head.json`은 어떤 경우에도 압축하지 않는다.
+- `gzip`이면 `head.json`, `complete.json`, `error.json`, `images/` 아래 파일을 뺀 모든 항목(`pages/*.svg`, `text/*.json`, `flow.html`, `flow.css`, `search.json`, `canonical.json`, `chunks.json`, `markdown.md`)을 각각 `gzip.compress(raw, compresslevel=6, mtime=0)`으로 압축한다. 받는 쪽이 스트림을 읽는 도중 `head.json`만 보고 압축 여부를 알 수 있도록 `head.json`은 어떤 경우에도 압축하지 않는다.
 - 항목별 처리 순서는 고정이다. (1) 원본 바이트의 SHA-256을 `complete.json`의 `files`에 적는다. (2) 압축 대상이면 gzip으로 압축한다. (3) `key`가 있으면 AES-256-GCM(12바이트 nonce, AAD = 항목 이름)으로 암호화한다. (4) USTAR 항목으로 쓴다.
 - docengine 기본 뷰어(`viewer/`)는 `identity` 패키지만 연다.
 
@@ -70,9 +70,12 @@
 
 패키지에는 워터마크를 넣지 않는다. 열람자별 워터마크는 기본 뷰어 화면이 겹쳐 그린다(REQ-SRV-010).
 
-## 흐름 보기와 그림(`flow.html`, `flow_images`, REQ-SRV-041)
+## 흐름 보기, 스타일시트와 시트 탭(`flow.html`, `flow.css`, `flow_images`, REQ-SRV-041·042)
 
-쪽 모델이 없는 문서(hwpx, 조판 백엔드가 모두 실패하거나 없는 오피스 문서, html·md·txt·csv)의 패키지는 `search.json` 앞에 `flow.html`과 그 안에서 참조하는 그림(`images/<sha256>.<확장자>`)을 담는다. 쪽 파일 없이 문서 전체를 정적 HTML로 보이며(REQ-ENG-047, REQ-VIEW-006), 원문의 스크립트·이벤트 속성·외부 주소는 넣지 않는다.
+쪽 모델이 없는 문서(hwpx, 조판 백엔드가 모두 실패하거나 없는 오피스 문서, html·md·txt·csv)와 `xlsx`·`ods`(LibreOffice 조판으로 쪽이 생겨도 함께 담으며, 복사 방지 `raster=True` 패키지는 제외)의 패키지는 `search.json` 앞에 `flow.html`, 바로 뒤에 `flow.css`, 그리고 흐름 보기에서 참조하는 그림(`images/<sha256>.<확장자>`)을 담는다. 원문의 스크립트·이벤트 속성·외부 주소·`<style>` 요소·인라인 `style` 속성은 넣지 않으며(REQ-ENG-047, REQ-VIEW-006, REQ-SRV-042), `flow.html`의 `<head>`에는 `<link rel="stylesheet" href="flow.css">`를 둔다.
 
+- `flow.css`는 외부 글꼴·외부 주소 없이 고정 기본 규칙(본문 최대 폭 820px 가운데 정렬, 한글 글꼴 목록, 제목·표·`figure`/`img`·코드 블록·목록 규칙, 긴 단어 줄바꿈 `overflow-wrap:anywhere`)과 문서 안에서 나온 차례대로 결정적으로 매긴 동적 class 규칙(열 너비·행 높이·틀 고정 위치·셀 서식·시트 탭 규칙)으로 이루어진다. 같은 문서는 같은 `flow.html`·`flow.css` 바이트를 낸다. `flow.css`는 `complete.json`의 `files`·`entries`(`include_index=true`일 때)에 들어가며 gzip·암호화 규칙은 다른 글 항목과 같다.
+- 시트 격자(`xlsx`·`ods`·`csv`)에서 숨김 시트를 뺀 보이는 시트가 둘 이상이면 JavaScript 없이 동작하는 CSS 라디오 탭(`<input type="radio">`와 `<label>`)으로 시트를 고르게 하며 첫 시트를 기본 선택한다. 보이는 시트가 하나면 탭을 내지 않는다. 열 너비·행 높이·틀 고정과 함께 숫자 칸 오른쪽 정렬, 병합 칸, 머리 행 음영, 가로·세로 스크롤 컨테이너를 제공한다.
 - 정본 `Kind.PICTURE` 요소에 유효한 `image_ref`(소문자 64자리 SHA-256)가 있고 해당 그림이 패키지에 있으면 `<figure data-eid="…"><img src="images/<ref>.<ext>" alt="…"></figure>`로 낸다(캡션이 있으면 `<figcaption>` 포함). 없으면 `<p>[그림] …</p>`로 물러난다.
-- 흐름 보기가 참조하는 그림은 쪽에서 이미 담은 그림과 겹치지 않게 한 번만 담으며, `complete.json`의 `files`·`entries`(`include_index=true`일 때)와 `flow_images`에 기록한다. `flow_images`는 `flow.html`이 있는 패키지에만 넣고(그림이 없으면 `[]`), 쪽만 있는 패키지에는 키를 두지 않는다.
+- 흐름 보기가 참조하는 그림은 쪽에서 이미 담은 그림과 겹치지 않게 한 번만 담으며, `complete.json`의 `files`·`entries`(`include_index=true`일 때)와 `flow_images`에 기록한다. `flow_images`는 `flow.html`이 있는 패키지에만 넣고(그림이 없거나 `xlsx`·`ods` 시트 표이면 `[]`), 쪽만 있는 패키지에는 키를 두지 않는다.
+- 흐름 보기 출력 판 상수는 `FLOW_VIEW_VERSION = 2`(`docengine.model.types`)이며 `VIEW_OUTPUT_VERSION`은 `1`을 유지한다.

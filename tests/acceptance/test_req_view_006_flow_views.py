@@ -76,7 +76,8 @@ def test_req_view_006_html_view_has_no_script_event_or_external_resource() -> No
     html = api.render_page(api.parse(HOSTILE_HTML, filename="a.html"), 0, "html")
     parsed = Parsed(html)
     assert not {"script", "iframe", "img", "link", "object", "embed", "a"} & set(parsed.tags)
-    assert [name for name, _ in parsed.attrs if name.startswith("on")] == []
+    assert parsed.tags.count("style") == 1
+    assert [name for name, _ in parsed.attrs if name.startswith("on") or name == "style"] == []
     assert not re.search(r"evil\.example|javascript:|url\(", html)
     assert "alert(" not in html
 
@@ -101,7 +102,7 @@ def test_req_view_006_txt_is_fixed_width_text_with_line_breaks_kept() -> None:
     html = api.render_page(api.parse("첫째 줄\n\n<b>둘째</b>\n".encode(), filename="a.txt"), 0, "html")
     parsed = Parsed(html)
     assert "pre" in parsed.tags and "b" not in parsed.tags
-    assert "font-family:monospace" in html
+    assert "monospace" in html
     assert "<b>둘째</b>" in "".join(parsed.text)
     assert "\n\n" in html.split("<pre>")[1]
 
@@ -141,14 +142,16 @@ def test_req_view_005_column_width_lands_on_its_column_and_stays_within_used_col
     widths = (ColumnWidth(3, 40.0), ColumnWidth(16384, 9.0))
     html = api.render_sheet(sheet_canonical(Sheet("S", cells, col_widths=widths)), "S")
     assert html.count("<col") == 3
-    assert re.search(r'<col><col><col style="width:40.0ch">', html)
+    assert re.search(r'<col><col><col class="de-w0">', html)
+    assert ".de-w0{width:40ch}" in html
 
 
 def test_req_view_005_frozen_cells_have_sticky_offsets() -> None:
     cells = tuple(GridCell(ref, ref, ref) for ref in ("A1", "A2", "A3"))
     html = api.render_sheet(sheet_canonical(Sheet("S", cells, frozen_rows=2)), "S")
-    assert re.search(r'class="frozen" style="top:0(\.0)?pt"', html)
-    assert re.search(r'class="frozen" style="top:15.0pt"', html)
+    assert re.search(r'class="frozen de-ft0"', html)
+    assert re.search(r'class="frozen de-ft1"', html)
+    assert "position:sticky" in html and ".de-ft0{top:0pt}" in html and ".de-ft1{top:15pt}" in html
 
 
 def test_req_view_006_csv_sheet_can_be_rendered_by_name() -> None:

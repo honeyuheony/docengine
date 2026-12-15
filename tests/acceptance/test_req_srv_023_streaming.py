@@ -252,7 +252,14 @@ def test_req_srv_023_document_without_pages_keeps_package_order(monkeypatch: pyt
     scripted(monkeypatch, engine)
     with LiveServer(ServerConfig()) as server, server.open() as response:
         entries = members(response.read())
-    assert [name for name, _ in entries] == ["head.json", "flow.html", "search.json", "canonical.json", "complete.json"]
+    assert [name for name, _ in entries] == [
+        "head.json",
+        "flow.html",
+        "flow.css",
+        "search.json",
+        "canonical.json",
+        "complete.json",
+    ]
     verify_package(entries)
 
 

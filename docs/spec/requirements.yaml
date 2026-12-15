@@ -1026,6 +1026,12 @@ requirements:
   acceptance: [AT]
   th: []
   milestone: m1
+- id: REQ-SRV-042
+  section: '10.2'
+  summary: 흐름 보기(flow.html)는 <style> 요소와 인라인 style 속성 없이 <link rel="stylesheet" href="flow.css">를 두고, 패키지에서 flow.html 바로 뒤에 외부 주소·외부 글꼴 없는 결정적 flow.css(기본 규칙과 등장 순 동적 class)를 담아 complete.json의 files·entries와 gzip·암호화 규칙에 포함한다. 시트 격자에서 보이는 시트가 둘 이상이면 JavaScript 없는 CSS 라디오 탭과 표 가독성(숫자 오른쪽 정렬·머리 행 음영·병합 칸·스크롤 컨테이너·틀 고정)을 내고, xlsx·ods는 쪽 모델이 있어도 flow.html·flow.css와 빈 flow_images를 함께 담으며 FLOW_VIEW_VERSION=2를 둔다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
 - id: REQ-UI-001
   section: '11'
   summary: 기본 뷰어 화면은 서버 코드가 없는 정적 파일 묶음(HTML·JS·CSS)이다. 서비스가 자기 웹 서버에서 제공하거나 변환 서버의 /viewer/ 경로로 제공한다.

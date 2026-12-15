@@ -490,4 +490,5 @@ def test_req_eng_044_ods_widths_and_heights_count_from_one_like_xlsx() -> None:
     assert [(w.col, w.width) for w in sheet.col_widths] == [(2, 13.714)]
     assert [(h.row, h.height) for h in sheet.row_heights] == [(2, 72.0)]
     html = sheet_html(canonical, "S")
-    assert re.findall(r"<col[^>]*>", html) == ["<col>", '<col style="width:13.714ch">']
+    assert re.findall(r"<col[^>]*>", html) == ["<col>", '<col class="de-w0">']
+    assert ".de-w0{width:13.714ch}" in html

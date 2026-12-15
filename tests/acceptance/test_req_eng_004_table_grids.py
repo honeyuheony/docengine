@@ -4,6 +4,7 @@
 """
 
 import json
+import re
 import shutil
 import struct
 import subprocess
@@ -604,7 +605,7 @@ def test_sheet_view_with_a_frozen_header_row_is_written() -> None:
 
     html = api.render_sheet(canonical_of(grids=(sheet,)), "S")
 
-    assert html.count('class="frozen"') == 2
+    assert len(re.findall(r'class="[^"]*\bfrozen\b[^"]*"', html)) == 2
 
 
 def _column(index: int) -> str:

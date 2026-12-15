@@ -16,8 +16,8 @@ import yaml  # type: ignore[import-untyped]  # dev 의존에 types-PyYAML이 없
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_REQUIREMENTS = REPO_ROOT / "docs" / "spec" / "requirements.yaml"
 DEFAULT_ACCEPTANCE_DIR = REPO_ROOT / "tests" / "acceptance"
-# 요구사항 정의서 rev135(239건) + 이후 추가된 요구사항(REQ-SRV-031~041, REQ-VER-010, 12건)
-EXPECTED_REQUIREMENT_COUNT = 251
+# 요구사항 정의서 rev135(239건) + 이후 추가된 요구사항(REQ-SRV-031~042, REQ-VER-010, 13건)
+EXPECTED_REQUIREMENT_COUNT = 252
 POST_REV135_REQUIREMENTS = frozenset(
     {
         "REQ-SRV-031",
@@ -31,6 +31,7 @@ POST_REV135_REQUIREMENTS = frozenset(
         "REQ-SRV-039",
         "REQ-SRV-040",
         "REQ-SRV-041",
+        "REQ-SRV-042",
         "REQ-VER-010",
     }
 )
