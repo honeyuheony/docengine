@@ -361,3 +361,19 @@ def test_req_srv_038_chunk_ceiling_accepts_ascii_leading_zero_like_existing_int_
             )
             assert plain.status_code == 200
             assert padded.json() == plain.json()
+
+
+@pytest.mark.parametrize("endpoint", ["/v1/convert", "/v1/jobs"])
+@pytest.mark.parametrize("huge_value", ["0" * 5000 + "300", "1" * 5000])
+def test_req_srv_038_chunk_ceiling_rejects_huge_digit_strings_with_400(endpoint: str, huge_value: str) -> None:
+    app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
+    client = TestClient(app, raise_server_exceptions=False)
+    resp = client.post(
+        endpoint,
+        files={"file": ("note.txt", b"hello\n")},
+        data={"outputs": "chunks", "chunk_ceiling": huge_value},
+    )
+    assert resp.status_code == 400, (endpoint, len(huge_value), resp.status_code, resp.text)
+    body = resp.json()
+    assert body["error"] == "BAD_REQUEST"
+    assert "chunk_ceiling" in body["message"]

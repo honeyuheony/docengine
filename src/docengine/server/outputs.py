@@ -55,7 +55,9 @@ IMAGE_QUALITY_MAX = 100
 IMAGE_MAX_PIXELS = 60_000_000
 #: 한 장 최대 약 830MB(검토 측정) × 상한이 주 프로세스 추가 메모리 상한이다.
 WEBP_MAX_CONCURRENT = 2
+# 프로세스 전역 잠금이라 앱 인스턴스·요청 우선순위를 나누지 못한다; 앱별 격리나 우선 배정이 필요해지면 인스턴스별 큐로 바꾼다.
 _WEBP_SEMAPHORE = threading.BoundedSemaphore(WEBP_MAX_CONCURRENT)
+_WEBP_WAIT_POLL_SECONDS = 0.05
 WEBP_TARGET_MEDIA_TYPES: frozenset[str] = frozenset({"image/png", "image/jpeg", "image/bmp", "image/tiff"})
 #: 부호 없는 ASCII 10진수만 허용한다(앞자리 0은 /v1/render의 page와 같은 규칙으로 허용).
 _INT_PATTERN = re.compile(r"[0-9]+")
@@ -104,9 +106,13 @@ def parse_int_field(form: Any, name: str, *, default: int, minimum: int, maximum
     if raw is None:
         return default
     if isinstance(raw, str) and _INT_PATTERN.fullmatch(raw):
-        value = int(raw)
-        if minimum <= value <= maximum:
-            return value
+        try:
+            value = int(raw)
+        except ValueError:
+            pass
+        else:
+            if minimum <= value <= maximum:
+                return value
     raise BadField(f"{name}는 {minimum}~{maximum} 사이 정수여야 한다")
 
 
@@ -165,14 +171,22 @@ def transcode_image_to_webp(
     *,
     max_side: int = DEFAULT_IMAGE_MAX_SIDE,
     quality: int = DEFAULT_IMAGE_QUALITY,
+    check_stop: Callable[[], None] | None = None,
 ) -> tuple[bytes, str]:
     """대상 래스터 그림을 C2-4 6단계 순서로 WebP 축소한다. 실패하거나 커지면 원본을 그대로 돌려준다."""
+    if check_stop is not None:
+        check_stop()
     if media_type not in WEBP_TARGET_MEDIA_TYPES:
         return data, media_type
     from PIL import Image as PilImage
     from PIL import ImageOps
 
-    with _WEBP_SEMAPHORE:
+    while not _WEBP_SEMAPHORE.acquire(timeout=_WEBP_WAIT_POLL_SECONDS):
+        if check_stop is not None:
+            check_stop()
+    try:
+        if check_stop is not None:
+            check_stop()
         try:
             # (1) Pillow로 연다(픽셀은 아직 풀지 않는다).
             with PilImage.open(io.BytesIO(data)) as opened:
@@ -209,6 +223,8 @@ def transcode_image_to_webp(
                         img.close()
         except Exception:  # noqa: BLE001 - 계약 C2-4: 열기·풀기·인코딩 실패 시 원본을 유지한다
             return data, media_type
+    finally:
+        _WEBP_SEMAPHORE.release()
     # (6) 결과가 원본 이상의 바이트면 원본을 둔다.
     if len(encoded) >= len(data):
         return data, media_type
@@ -383,6 +399,7 @@ def stream_pooled_package_files(
     include_index: bool = False,
     entries_index: Mapping[str, dict[str, Any]] | None = None,
     image_options: ImageOptions = DEFAULT_IMAGE_OPTIONS,
+    check_stop: Callable[[], None] | None = None,
 ) -> Iterator[tuple[str, bytes]]:
     """정본 객체를 서버 힙에 올리지 않고 docengine.package 규칙과 바이트까지 같은 패키지 흐름을 만든다."""
     digests: dict[str, str] = {}
@@ -397,6 +414,8 @@ def stream_pooled_package_files(
     yield recorded("head.json", head)
     stored: set[str] = set()
     for page in pages:
+        if check_stop is not None:
+            check_stop()
         refs_on_page: list[str] = []
         seen_on_page: set[str] = set()
         new_images: list[tuple[str, bytes]] = []
@@ -405,12 +424,15 @@ def stream_pooled_package_files(
             if isinstance(item, Image) and item.ref in images:
                 if use_webp:
                     if item.ref not in prepared:
+                        if check_stop is not None:
+                            check_stop()
                         raw_img, raw_mt = images[item.ref]
                         prepared[item.ref] = transcode_image_to_webp(
                             raw_img,
                             raw_mt,
                             max_side=image_options.max_side,
                             quality=image_options.quality,
+                            check_stop=check_stop,
                         )
                     data, media_type = prepared[item.ref]
                 else:
@@ -423,6 +445,8 @@ def stream_pooled_package_files(
                     stored.add(item.ref)
                     new_images.append((image_name, data))
         page_images[str(page.page)] = refs_on_page
+        if check_stop is not None:
+            check_stop()
         yield recorded(f"pages/{page.page:04d}.svg", page_svg(page, page_image_view, _relative_href).encode("utf-8"))
         for image_name, data in new_images:
             yield recorded(image_name, data)
@@ -502,6 +526,7 @@ def package_tar_chunks(
     image_options: ImageOptions = DEFAULT_IMAGE_OPTIONS,
     seal: Callable[[str, bytes], bytes] | None = None,
     guard: Callable[[Iterator[tuple[str, bytes]]], Iterator[tuple[str, bytes]]] | None = None,
+    check_stop: Callable[[], None] | None = None,
 ) -> Iterator[bytes]:
     """스트리밍 변환과 비동기 작업 API가 같은 tar 바이트를 내도록 패키지 흐름·압축·암호화·색인을 한 곳에서 조립한다."""
     entries_index: dict[str, dict[str, Any]] | None = {} if include_index else None
@@ -513,6 +538,7 @@ def package_tar_chunks(
         include_index=include_index,
         entries_index=entries_index,
         image_options=image_options,
+        check_stop=check_stop,
     )
     if guard is not None:
         files = guard(files)

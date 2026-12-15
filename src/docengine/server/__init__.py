@@ -1454,6 +1454,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 image_options=parsed.image_options,
                 seal=seal,
                 guard=work.guarded,
+                check_stop=work.raise_if_stopped,
             )
             handed_off = True
             return _PackageResponse(

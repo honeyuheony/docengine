@@ -8,9 +8,11 @@ import concurrent.futures
 import dataclasses
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import re
+import socket
 import tarfile
 import threading
 import time
@@ -671,12 +673,413 @@ def test_req_srv_040_image_options_and_pillow_check_ignored_without_package(
 
 
 @pytest.mark.parametrize("endpoint", ["/v1/convert", "/v1/jobs"])
-def test_req_srv_040_image_int_options_accept_ascii_leading_zero(endpoint: str) -> None:
+@pytest.mark.parametrize(
+    ("field", "huge_value"),
+    [
+        ("image_max_side", "0" * 5000 + "300"),
+        ("image_max_side", "1" * 5000),
+        ("image_quality", "0" * 5000 + "85"),
+        ("image_quality", "9" * 5000),
+    ],
+)
+def test_req_srv_040_image_int_options_reject_huge_digit_strings_with_400(
+    endpoint: str, field: str, huge_value: str
+) -> None:
     app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
+    client = TestClient(app, raise_server_exceptions=False)
+    resp = client.post(
+        endpoint,
+        files={"file": ("note.txt", b"hello\n")},
+        data={"outputs": "package", field: huge_value},
+    )
+    assert resp.status_code == 400, (endpoint, field, len(huge_value), resp.status_code, resp.text)
+    body = resp.json()
+    assert body["error"] == "BAD_REQUEST"
+    assert field in body["message"]
+
+
+@pytest.mark.parametrize("endpoint", ["/v1/convert", "/v1/jobs"])
+def test_req_srv_040_image_int_options_accept_ascii_leading_zero(endpoint: str) -> None:
+    pdf_bytes = _pdf_with_rgb_image(600, 400)
+    app = create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))
+
+    def fetch_tar(client: TestClient, fields: dict[str, str]) -> bytes:
+        resp = client.post(endpoint, files={"file": ("leadzero.pdf", pdf_bytes)}, data=fields)
+        if endpoint == "/v1/convert":
+            assert resp.status_code == 200, resp.text
+            return resp.content
+        assert resp.status_code == 202, resp.text
+        urls = resp.json()
+        assert _wait_job_done(client, urls["status_url"])["status"] == "succeeded"
+        result_resp = client.get(urls["result_url"])
+        assert result_resp.status_code == 200
+        return result_resp.content
+
+    with TestClient(app) as client:
+        padded_tar = fetch_tar(
+            client,
+            {"outputs": "package", "image_format": "webp", "image_max_side": "0300", "image_quality": "075"},
+        )
+        plain_tar = fetch_tar(
+            client,
+            {"outputs": "package", "image_format": "webp", "image_max_side": "300", "image_quality": "75"},
+        )
+
+    padded_files = dict(api.open_package(padded_tar))
+    plain_files = dict(api.open_package(plain_tar))
+    padded_imgs = [name for name in padded_files if name.startswith("images/") and name.endswith(".webp")]
+    plain_imgs = [name for name in plain_files if name.startswith("images/") and name.endswith(".webp")]
+    assert padded_imgs == plain_imgs and len(padded_imgs) == 1
+    webp_name = padded_imgs[0]
+    with PilImage.open(io.BytesIO(padded_files[webp_name])) as im:
+        assert im.format == "WEBP"
+        assert im.size == (300, 200)
+    assert padded_files[webp_name] == plain_files[webp_name]
+    assert padded_files["pages/0001.svg"] == plain_files["pages/0001.svg"]
+
+
+def _active_metric(base: str) -> float:
+    with urllib.request.urlopen(f"{base}/metrics", timeout=WAIT_SECONDS) as resp:
+        text = resp.read().decode("utf-8")
+    for line in text.splitlines():
+        if line.startswith("docengine_active "):
+            return float(line.split()[1])
+    raise AssertionError("docengine_active 지표를 찾지 못했다")
+
+
+def test_req_srv_040_webp_wait_aborts_on_timeout_disconnect_and_job_cancel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from PIL import ImageOps
+
+    from docengine.server import outputs as server_outputs
+
+    monkeypatch.delenv("DOCENGINE_OCR_MODEL_DIR", raising=False)
+    small_pdf = _pdf_with_rgb_image(400, 300)
+    webp_fields = {"outputs": "package", "image_format": "webp", "image_max_side": "256"}
+
+    calls: list[float] = []
+    calls_lock = threading.Lock()
+    t0 = time.monotonic()
+    real_transpose = ImageOps.exif_transpose
+
+    def spy_transpose(im: PilImage.Image) -> PilImage.Image:
+        with calls_lock:
+            calls.append(round(time.monotonic() - t0, 3))
+        return real_transpose(im)
+
+    monkeypatch.setattr(ImageOps, "exif_transpose", spy_transpose)
+
+    timeout_s = 3.0
+    hold_s = 6.5
+    config = ServerConfig(
+        max_active=4,
+        max_active_jobs=2,
+        timeout_seconds=timeout_s,
+        ready_interval_seconds=3600.0,
+    )
+    results: dict[str, dict[str, Any]] = {}
+    held = 0
+    try:
+        for _ in range(server_outputs.WEBP_MAX_CONCURRENT):
+            assert server_outputs._WEBP_SEMAPHORE.acquire(timeout=2.0)
+            held += 1
+
+        with LiveServer(config) as server:
+            port = int(server.base.rsplit(":", 1)[1])
+
+            def convert_timeout() -> None:
+                body, ct = _multipart(webp_fields, {"file": ("to.pdf", small_pdf + b"\n%to")})
+                started = time.monotonic()
+                req = urllib.request.Request(f"{server.base}/v1/convert", data=body, headers={"Content-Type": ct})
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    raw = resp.read()
+                elapsed = time.monotonic() - started
+                entries = _tar_entries(raw)
+                err_payload = next((json.loads(b) for n, b in entries if n == "error.json"), None)
+                results["convert_timeout"] = {
+                    "elapsed": elapsed,
+                    "names": [n for n, _ in entries],
+                    "error": err_payload,
+                }
+
+            def convert_disconnect() -> None:
+                body, ct = _multipart(webp_fields, {"file": ("disc.pdf", small_pdf + b"\n%disc")})
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+                conn.request("POST", "/v1/convert", body=body, headers={"Content-Type": ct})
+                resp = conn.getresponse()
+                first = resp.read1(512)
+                time.sleep(0.15)
+                assert conn.sock is not None
+                conn.sock.shutdown(socket.SHUT_RDWR)
+                conn.close()
+                results["convert_disconnect"] = {"status": resp.status, "first_bytes": len(first)}
+
+            def job_cancel() -> None:
+                body, ct = _multipart(webp_fields, {"file": ("cancel.pdf", small_pdf + b"\n%cancel")})
+                req = urllib.request.Request(f"{server.base}/v1/jobs", data=body, headers={"Content-Type": ct})
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    urls = json.loads(resp.read())
+                deadline = time.monotonic() + hold_s
+                while time.monotonic() < deadline:
+                    with urllib.request.urlopen(f"{server.base}{urls['status_url']}", timeout=10) as sresp:
+                        snap = json.loads(sresp.read())
+                    if snap["status"] == "running":
+                        break
+                    time.sleep(0.05)
+                time.sleep(0.2)
+                del_req = urllib.request.Request(f"{server.base}{urls['status_url']}", method="DELETE")
+                with urllib.request.urlopen(del_req, timeout=10) as dresp:
+                    results["job_cancel"] = {
+                        "delete_status": dresp.status,
+                        "snapshot": json.loads(dresp.read()),
+                    }
+
+            def job_timeout() -> None:
+                body, ct = _multipart(webp_fields, {"file": ("jto.pdf", small_pdf + b"\n%jto")})
+                started = time.monotonic()
+                req = urllib.request.Request(f"{server.base}/v1/jobs", data=body, headers={"Content-Type": ct})
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    urls = json.loads(resp.read())
+                deadline = time.monotonic() + hold_s + 10.0
+                final_snap: dict[str, Any] = {}
+                while time.monotonic() < deadline:
+                    with urllib.request.urlopen(f"{server.base}{urls['status_url']}", timeout=10) as sresp:
+                        final_snap = json.loads(sresp.read())
+                    if final_snap["status"] in ("succeeded", "failed", "cancelled"):
+                        break
+                    time.sleep(0.1)
+                results["job_timeout"] = {
+                    "elapsed": time.monotonic() - started,
+                    "snapshot": final_snap,
+                }
+
+            threads = [
+                threading.Thread(target=fn) for fn in (convert_timeout, convert_disconnect, job_cancel, job_timeout)
+            ]
+            for thread in threads:
+                thread.start()
+
+            hold_deadline = time.monotonic() + hold_s
+            finished_before_release = False
+            while time.monotonic() < hold_deadline:
+                if all(not thread.is_alive() for thread in threads) and _active_metric(server.base) == 0.0:
+                    finished_before_release = True
+                    break
+                time.sleep(0.1)
+
+            while held > 0:
+                server_outputs._WEBP_SEMAPHORE.release()
+                held -= 1
+
+            for thread in threads:
+                thread.join(timeout=30)
+            time.sleep(0.4)
+    finally:
+        while held > 0:
+            server_outputs._WEBP_SEMAPHORE.release()
+            held -= 1
+
+    got_back = [server_outputs._WEBP_SEMAPHORE.acquire(timeout=2.0) for _ in range(server_outputs.WEBP_MAX_CONCURRENT)]
+    for acquired in got_back:
+        if acquired:
+            server_outputs._WEBP_SEMAPHORE.release()
+
+    assert got_back == [True, True]
+    assert finished_before_release, f"멈춘 요청이 세마포어 해제 전에 빠져나오지 않았다: results={results}"
+    assert results["convert_timeout"]["names"] == ["head.json", "error.json"]
+    assert results["convert_timeout"]["error"]["error"] == "TIMEOUT"
+    assert results["convert_timeout"]["elapsed"] < timeout_s + 2.0
+    assert results["job_timeout"]["snapshot"]["status"] == "failed"
+    assert results["job_timeout"]["snapshot"]["error"]["error"] == "TIMEOUT"
+    assert results["job_timeout"]["elapsed"] < timeout_s + 2.5
+    assert results["job_cancel"]["delete_status"] == 200
+    assert results["job_cancel"]["snapshot"]["status"] == "cancelled"
+    assert calls == [], f"이미 멈춘 요청이 세마포어 해제 뒤 그림을 변환했다: calls={calls}"
+
+
+def test_req_srv_040_webp_wait_alive_request_succeeds_within_timeout_while_stopped_requests_drop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from PIL import ImageOps
+
+    from docengine.server import outputs as server_outputs
+
+    monkeypatch.delenv("DOCENGINE_OCR_MODEL_DIR", raising=False)
+    small_pdf = _pdf_with_rgb_image(400, 300)
+    webp_fields = {"outputs": "package", "image_format": "webp", "image_max_side": "256"}
+
+    calls: list[float] = []
+    calls_lock = threading.Lock()
+    t0 = time.monotonic()
+    real_transpose = ImageOps.exif_transpose
+
+    def spy_transpose(im: PilImage.Image) -> PilImage.Image:
+        with calls_lock:
+            calls.append(round(time.monotonic() - t0, 3))
+        return real_transpose(im)
+
+    monkeypatch.setattr(ImageOps, "exif_transpose", spy_transpose)
+
+    timeout_s = 3.0
+    config = ServerConfig(
+        max_active=3,
+        max_active_jobs=1,
+        timeout_seconds=timeout_s,
+        ready_interval_seconds=3600.0,
+    )
+    alive_result: dict[str, Any] = {}
+    held = 0
+    try:
+        for _ in range(server_outputs.WEBP_MAX_CONCURRENT):
+            assert server_outputs._WEBP_SEMAPHORE.acquire(timeout=2.0)
+            held += 1
+
+        with LiveServer(config) as server:
+            port = int(server.base.rsplit(":", 1)[1])
+
+            def convert_disconnect() -> None:
+                body, ct = _multipart(webp_fields, {"file": ("disc2.pdf", small_pdf + b"\n%disc2")})
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+                conn.request("POST", "/v1/convert", body=body, headers={"Content-Type": ct})
+                resp = conn.getresponse()
+                resp.read1(512)
+                time.sleep(0.15)
+                assert conn.sock is not None
+                conn.sock.shutdown(socket.SHUT_RDWR)
+                conn.close()
+
+            def job_cancel() -> None:
+                body, ct = _multipart(webp_fields, {"file": ("cancel2.pdf", small_pdf + b"\n%cancel2")})
+                req = urllib.request.Request(f"{server.base}/v1/jobs", data=body, headers={"Content-Type": ct})
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    urls = json.loads(resp.read())
+                deadline = time.monotonic() + timeout_s
+                while time.monotonic() < deadline:
+                    with urllib.request.urlopen(f"{server.base}{urls['status_url']}", timeout=10) as sresp:
+                        snap = json.loads(sresp.read())
+                    if snap["status"] == "running":
+                        break
+                    time.sleep(0.05)
+                time.sleep(0.15)
+                del_req = urllib.request.Request(f"{server.base}{urls['status_url']}", method="DELETE")
+                with urllib.request.urlopen(del_req, timeout=10) as dresp:
+                    assert dresp.status == 200
+
+            def alive_convert() -> None:
+                body, ct = _multipart(webp_fields, {"file": ("alive.pdf", small_pdf + b"\n%alive")})
+                started = time.monotonic()
+                req = urllib.request.Request(f"{server.base}/v1/convert", data=body, headers={"Content-Type": ct})
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    raw = resp.read()
+                    alive_result["status"] = resp.status
+                alive_result["elapsed"] = time.monotonic() - started
+                alive_result["raw"] = raw
+
+            t_disc = threading.Thread(target=convert_disconnect)
+            t_cancel = threading.Thread(target=job_cancel)
+            t_alive = threading.Thread(target=alive_convert)
+            for thread in (t_disc, t_cancel, t_alive):
+                thread.start()
+            t_disc.join(timeout=10)
+            t_cancel.join(timeout=10)
+            # 멈춘 두 요청이 세마포어 대기를 빠져나갈 짧은 시간을 둔 뒤 자리를 푼다.
+            time.sleep(0.25)
+
+            while held > 0:
+                server_outputs._WEBP_SEMAPHORE.release()
+                held -= 1
+
+            t_alive.join(timeout=15)
+            time.sleep(0.3)
+    finally:
+        while held > 0:
+            server_outputs._WEBP_SEMAPHORE.release()
+            held -= 1
+
+    got_back = [server_outputs._WEBP_SEMAPHORE.acquire(timeout=2.0) for _ in range(server_outputs.WEBP_MAX_CONCURRENT)]
+    for acquired in got_back:
+        if acquired:
+            server_outputs._WEBP_SEMAPHORE.release()
+
+    assert got_back == [True, True]
+    assert alive_result["status"] == 200
+    assert alive_result["elapsed"] < timeout_s
+    opened = dict(api.open_package(alive_result["raw"]))
+    webp_imgs = [name for name in opened if name.startswith("images/") and name.endswith(".webp")]
+    assert len(webp_imgs) == 1
+    with PilImage.open(io.BytesIO(opened[webp_imgs[0]])) as im:
+        assert max(im.size) <= 256
+    assert len(calls) == 1, f"살아 있는 요청 하나만 변환해야 한다: calls={calls}"
+
+
+def test_req_srv_040_webp_checks_stop_before_each_image_on_same_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from PIL import ImageOps
+
+    from docengine.server import outputs as server_outputs
+
+    img1 = _make_image_bytes(400, 300, "PNG", mode="RGB", noisy=True)
+    img2 = _make_image_bytes(420, 300, "PNG", mode="RGB", noisy=True)
+    ref1 = hashlib.sha256(img1).hexdigest()
+    ref2 = hashlib.sha256(img2).hexdigest()
+    page = dataclasses.replace(
+        blank_page(1),
+        items=(
+            Image("s0/p0", (0.0, 0.0, 100.0, 100.0), ref1, "image/png"),
+            Image("s0/p1", (0.0, 110.0, 100.0, 210.0), ref2, "image/png"),
+        ),
+    )
+
+    class _TwoImgRun:
+        def __init__(self) -> None:
+            self.pages = (page,)
+            self.images = {ref1: (img1, "image/png"), ref2: (img2, "image/png")}
+
+        def __iter__(self) -> Any:
+            return iter(self.pages)
+
+        def result(self) -> Any:
+            return canonical_of("twoimg", FormatCode.PDF, self.pages)
+
+        def kill(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(docengine.server, "run", lambda *_a, **_kw: _TwoImgRun())
+
+    calls: list[int] = []
+    real_transpose = ImageOps.exif_transpose
+
+    def slow_first_transpose(im: PilImage.Image) -> PilImage.Image:
+        calls.append(len(calls) + 1)
+        if len(calls) == 1:
+            time.sleep(0.55)
+        return real_transpose(im)
+
+    monkeypatch.setattr(ImageOps, "exif_transpose", slow_first_transpose)
+
+    app = create_app(ServerConfig(max_active=1, timeout_seconds=0.4, ready_interval_seconds=3600.0))
     with TestClient(app) as client:
         resp = client.post(
-            endpoint,
-            files={"file": ("note.txt", b"hello\n")},
-            data={"outputs": "package", "image_max_side": "0300", "image_quality": "085"},
+            "/v1/convert",
+            files={"file": ("two.pdf", PDF_BYTES)},
+            data={"outputs": "package", "image_format": "webp", "image_max_side": "256"},
         )
-        assert resp.status_code == (200 if endpoint == "/v1/convert" else 202), resp.text
+        assert resp.status_code == 200
+        entries = _tar_entries(resp.content)
+        names = [name for name, _ in entries]
+        err = next((json.loads(body) for name, body in entries if name == "error.json"), None)
+
+    got_back = [server_outputs._WEBP_SEMAPHORE.acquire(timeout=2.0) for _ in range(server_outputs.WEBP_MAX_CONCURRENT)]
+    for acquired in got_back:
+        if acquired:
+            server_outputs._WEBP_SEMAPHORE.release()
+
+    assert got_back == [True, True]
+    assert names == ["head.json", "error.json"]
+    assert err is not None and err["error"] == "TIMEOUT"
+    assert len(calls) == 1, f"첫 그림 처리 중 시간 초과가 났는데 둘째 그림까지 변환했다: calls={calls}"
