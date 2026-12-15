@@ -154,12 +154,21 @@ class _ListCounters:
 
 
 class BlockReader:
-    def __init__(self, archive: zipfile.ZipFile, ctx: EngineContext, styles: Styles, names: frozenset[str]) -> None:
+    def __init__(
+        self,
+        archive: zipfile.ZipFile,
+        ctx: EngineContext,
+        styles: Styles,
+        names: frozenset[str],
+        *,
+        attach_image_ref: bool = True,
+    ) -> None:
         self._archive = archive
         self._ctx = ctx
         self.styles = styles
         self._names = names
-        self._emitted_images: set[str] = set()
+        self._attach_image_ref = attach_image_ref
+        self._emitted_images: dict[str, str] = {}
         self._continued_lists: dict[str, _ListCounters] = {}
         self.notes: list[Element] = []
         self._note_counts = {"fn": 0, "en": 0}
@@ -314,22 +323,31 @@ class BlockReader:
             return element
         image = frame.child("image")
         if image is not None:
-            self._emit_image(image.get("href"))
-            return flow_element(frame_address, Kind.PICTURE, _alternative_text(frame))
+            image_ref = self._emit_image(image.get("href"))
+            return flow_element(
+                frame_address,
+                Kind.PICTURE,
+                _alternative_text(frame),
+                image_ref=image_ref if self._attach_image_ref else None,
+            )
         return None
 
-    def _emit_image(self, href: str | None) -> None:
+    def _emit_image(self, href: str | None) -> str | None:
         part = _package_part(href)
         # 패키지 밖 링크(http 등)는 어떤 경우에도 열지 않는다.
-        if part is None or part not in self._names or part in self._emitted_images:
-            return
-        self._emitted_images.add(part)
+        if part is None or part not in self._names:
+            return None
+        if part in self._emitted_images:
+            return self._emitted_images[part]
         try:
             image = self._ctx.guard.read_zip_member(self._archive, part)
         except ZIP_READ_ERRORS as error:
             raise corrupt(f"그림 부품 {part}을 풀 수 없다: {error}", FORMAT_NAME) from error
+        digest = hashlib.sha256(image).hexdigest()
+        self._emitted_images[part] = digest
         media_type = _MEDIA_TYPES.get(posixpath.splitext(part)[1].lower(), "application/octet-stream")
-        self._ctx.emit_image(hashlib.sha256(image).hexdigest(), image, media_type)
+        self._ctx.emit_image(digest, image, media_type)
+        return digest
 
     def _embedded_object(self, node: Node, object_address: str) -> Element:
         part = _package_part(node.get("href"))

@@ -82,7 +82,14 @@ def _read_package(data: bytes, archive: zipfile.ZipFile, ctx: EngineContext) -> 
     metadata = _read_metadata(archive, names, ctx, fmt, data)
     if fmt is FormatCode.ODS:
         return _read_spreadsheet(
-            data, archive, names, body, styles, metadata, ctx, BlockReader(archive, ctx, styles, names)
+            data,
+            archive,
+            names,
+            body,
+            styles,
+            metadata,
+            ctx,
+            BlockReader(archive, ctx, styles, names, attach_image_ref=False),
         )
     reader = BlockReader(archive, ctx, styles, names)
     if fmt is FormatCode.ODT:
