@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import tarfile
 import unicodedata
 import zlib
@@ -33,7 +34,7 @@ from docengine.model import (
     to_json,
 )
 from docengine.model import types as _model_types
-from docengine.view.flow import flow_html, grid_html
+from docengine.view.flow import _flow_html_with_refs, grid_html
 from docengine.view.svg import page_svg
 from docengine.view.text_layer import _reading_order, _segments
 from docengine.view.toc import table_of_contents
@@ -52,6 +53,7 @@ NONCE_BYTES = 12
 PACKAGE_ENCODINGS = frozenset({"identity", "gzip"})
 GZIP_COMPRESSLEVEL = 6
 _UNCOMPRESSED_ENTRIES = frozenset({"head.json", "complete.json", "error.json"})
+_FLOW_IMG_REF = re.compile(rb'<img src="images/([0-9a-f]{64})\.[a-z0-9]+"')
 _EXTENSIONS = {
     "image/png": "png",
     "image/jpeg": "jpg",
@@ -112,8 +114,19 @@ def _head(
     return _json(payload)
 
 
+def _flow_file_and_refs(
+    canonical: Canonical,
+    image_media_types: Mapping[str, str] | None = None,
+) -> tuple[bytes, list[str]]:
+    if canonical.grids:
+        return grid_html(canonical).encode("utf-8"), []
+    html, refs = _flow_html_with_refs(canonical, image_media_types, _image_name)
+    return html.encode("utf-8"), refs
+
+
 def _flow_file(canonical: Canonical) -> bytes:
-    return (grid_html(canonical) if canonical.grids else flow_html(canonical)).encode("utf-8")
+    content, _ = _flow_file_and_refs(canonical)
+    return content
 
 
 def _canonical_file(canonical: Canonical) -> bytes:
@@ -122,16 +135,22 @@ def _canonical_file(canonical: Canonical) -> bytes:
     return to_json(untimed).encode("utf-8")
 
 
-def _complete_file(canonical: Canonical, digests: dict[str, str]) -> bytes:
-    return _json(
-        {
-            "page_count": len(canonical.pages or ()),
-            "toc": table_of_contents(canonical),
-            "files": digests,
-            "page_sizes": _page_sizes(canonical),
-            "metadata": _known_metadata(canonical),
-        }
-    )
+def _complete_file(
+    canonical: Canonical,
+    digests: dict[str, str],
+    *,
+    flow_images: Sequence[str] | None = None,
+) -> bytes:
+    payload: dict[str, Any] = {
+        "page_count": len(canonical.pages or ()),
+        "toc": table_of_contents(canonical),
+        "files": digests,
+        "page_sizes": _page_sizes(canonical),
+        "metadata": _known_metadata(canonical),
+    }
+    if flow_images is not None:
+        payload["flow_images"] = list(flow_images)
+    return _json(payload)
 
 
 def _spans_by_page(canonical: Canonical) -> dict[int, list[dict[str, Any]]]:
@@ -193,8 +212,11 @@ def stream_head(
     return _json(payload)
 
 
-def tail_files(canonical: Canonical) -> list[tuple[str, bytes]]:
-    """정본이 필요한 글 층·흐름 보기·색인·정본 파일."""
+def _tail_files_with_flow_refs(
+    canonical: Canonical,
+    image_media_types: Mapping[str, str] | None = None,
+) -> tuple[list[tuple[str, bytes]], list[str] | None]:
+    """정본이 필요한 글 층·흐름 보기·색인·정본 파일과 흐름 보기가 참조한 그림 ref 목록(흐름 보기가 없으면 None)."""
     files: list[tuple[str, bytes]] = []
     search_pages = []
     spans_by_page = _spans_by_page(canonical)
@@ -202,10 +224,22 @@ def tail_files(canonical: Canonical) -> list[tuple[str, bytes]]:
         spans = spans_by_page.get(page.page, [])
         files.append(_text_file(page, spans))
         search_pages.append({"page": page.page, "spans": spans})
+    flow_refs: list[str] | None = None
     if not canonical.pages:
-        files.append((FLOW_FILE, _flow_file(canonical)))
+        flow_bytes, flow_refs = _flow_file_and_refs(canonical, image_media_types)
+        files.append((FLOW_FILE, flow_bytes))
     files.append(("search.json", _json({"pages": search_pages})))
     files.append(("canonical.json", _canonical_file(canonical)))
+    return files, flow_refs
+
+
+def tail_files(
+    canonical: Canonical,
+    images: Mapping[str, tuple[bytes, str]] | None = None,
+) -> list[tuple[str, bytes]]:
+    """정본이 필요한 글 층·흐름 보기·색인·정본 파일."""
+    media_types = {ref: media_type for ref, (_, media_type) in images.items()} if images else None
+    files, _ = _tail_files_with_flow_refs(canonical, media_types)
     return files
 
 
@@ -233,9 +267,41 @@ def stream_files(
                 data, media_type = images[item.ref]
                 yield recorded(_image_name(item.ref, media_type), data)
     canonical = finish()
-    for name, content in tail(canonical):
+    if tail is tail_files:
+        # 기본 tail_files일 때만 그림 media_type을 함께 넘겨 흐름 보기 <img>와 flow_images를 연결한다.
+        media_types = {ref: media_type for ref, (_, media_type) in images.items()} if images else None
+        tail_entries, flow_refs = _tail_files_with_flow_refs(canonical, media_types)
+    else:
+        tail_entries = tail(canonical)
+        flow_content = next((content for name, content in tail_entries if name == FLOW_FILE), None)
+        flow_refs = (
+            list(dict.fromkeys(match.group(1).decode("ascii") for match in _FLOW_IMG_REF.finditer(flow_content)))
+            if flow_content is not None
+            else None
+        )
+    flow_images: list[str] | None = None
+    new_flow_images: list[tuple[str, bytes]] = []
+    if flow_refs is not None:
+        flow_images = []
+        for ref in flow_refs:
+            if ref in images:
+                data, media_type = images[ref]
+                image_name = _image_name(ref, media_type)
+                flow_images.append(image_name)
+                if ref not in stored:
+                    stored.add(ref)
+                    new_flow_images.append((image_name, data))
+    flow_images_emitted = False
+    for name, content in tail_entries:
+        if name == "search.json" and new_flow_images and not flow_images_emitted:
+            flow_images_emitted = True
+            for image_name, data in new_flow_images:
+                yield recorded(image_name, data)
         yield recorded(name, content)
-    yield "complete.json", _complete_file(canonical, digests)
+    if new_flow_images and not flow_images_emitted:
+        for image_name, data in new_flow_images:
+            yield recorded(image_name, data)
+    yield "complete.json", _complete_file(canonical, digests, flow_images=flow_images)
 
 
 def build_package(
@@ -292,13 +358,25 @@ def build_package(
             preview = page_svg(page, images)
             files.extend((f"thumbs/{number}-{width}.png", rasterize(preview, width)) for width in THUMB_WIDTHS)
     files.extend(text_files)
+    flow_images: list[str] | None = None
     if not canonical.pages:
-        files.append((FLOW_FILE, _flow_file(canonical)))
+        media_types = {ref: media_type for ref, (_, media_type) in images.items()} if images else None
+        flow_bytes, flow_refs = _flow_file_and_refs(canonical, media_types)
+        files.append((FLOW_FILE, flow_bytes))
+        flow_images = []
+        for ref in flow_refs:
+            if ref in images:
+                data, media_type = images[ref]
+                image_name = _image_name(ref, media_type)
+                flow_images.append(image_name)
+                if ref not in stored:
+                    stored.add(ref)
+                    files.append((image_name, data))
     files.append(("search.json", _json({"pages": search_pages})))
     if include_canonical and not raster:
         files.append(("canonical.json", _canonical_file(canonical)))
     digests = {name: hashlib.sha256(data).hexdigest() for name, data in files}
-    files.append(("complete.json", _complete_file(canonical, digests)))
+    files.append(("complete.json", _complete_file(canonical, digests, flow_images=flow_images)))
     return files
 
 

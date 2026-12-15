@@ -34,8 +34,8 @@ from docengine.package import build_package
 from docengine.server import ServerConfig, create_app
 
 MODEL_FOLDER = Path(os.environ.get(MODEL_DIR_ENV) or REPO / "data" / "models" / "ocr")
-DEFAULT_PARSE_SIG = "s1.1:dm1:ocra4319856+92f0b778"
-OFF_PARSE_SIG = "s1.1:dm1:ocroff"
+DEFAULT_PARSE_SIG = "s1.2:dm1:ocra4319856+92f0b778"
+OFF_PARSE_SIG = "s1.2:dm1:ocroff"
 DEFAULT_VIEW_SIG = "pm1:vo1"
 
 
@@ -209,7 +209,7 @@ def test_req_ver_010_a6_3_ocr_model_presence_and_change_updates_only_parse_signa
 
     changed = TestClient(create_app(ServerConfig(max_active=1, ready_interval_seconds=3600.0))).get("/v1/health").json()
     expected_tag = f"{alt_det.sha256[:8]}+{alt_rec.sha256[:8]}"
-    assert changed.get("parse_signature") == f"s1.1:dm1:ocr{expected_tag}"
+    assert changed.get("parse_signature") == f"s1.2:dm1:ocr{expected_tag}"
     assert changed.get("parse_signature") != with_models["parse_signature"]
     assert changed.get("view_signature") == DEFAULT_VIEW_SIG
 

@@ -54,7 +54,7 @@ class SlideContext:
     chain_for: Callable[[Node | None, LevelStyles], tuple[LevelStyles, ...]]
     inherited_offset: Callable[[Node], tuple[int, int] | None]
     used_ids: set[str] = field(default_factory=set)
-    emitted_images: set[str] = field(default_factory=set)
+    emitted_images: dict[str, str] = field(default_factory=dict)
 
     def related_part(self, relationship_id: str | None) -> str | None:
         """외부 관계(TargetMode="External")와 패키지에 없는 부품은 어떤 경우에도 열지 않는다."""
@@ -206,21 +206,27 @@ def _picture(shape: Node, owner: str, position: int, context: SlideContext) -> E
     alt = identity.get("descr") if identity is not None else None
     fill = shape.child("blipFill")
     blip = fill.child("blip") if fill is not None else None
-    _emit_image(blip.get("embed") if blip is not None else None, context)
-    return _element(context, picture_address, Kind.PICTURE, alt.strip() if alt and alt.strip() else None)
+    image_ref = _emit_image(blip.get("embed") if blip is not None else None, context)
+    return _element(
+        context, picture_address, Kind.PICTURE, alt.strip() if alt and alt.strip() else None, image_ref=image_ref
+    )
 
 
-def _emit_image(relationship_id: str | None, context: SlideContext) -> None:
+def _emit_image(relationship_id: str | None, context: SlideContext) -> str | None:
     part = context.related_part(relationship_id)
-    if part is None or part in context.emitted_images:
-        return
-    context.emitted_images.add(part)
+    if part is None:
+        return None
+    if part in context.emitted_images:
+        return context.emitted_images[part]
     try:
         image = context.ctx.guard.read_zip_member(context.archive, part)
     except ZIP_READ_ERRORS as error:
         raise corrupt(f"그림 부품 {part}을 풀 수 없다: {error}") from error
+    digest = hashlib.sha256(image).hexdigest()
+    context.emitted_images[part] = digest
     media_type = _MEDIA_TYPES.get(posixpath.splitext(part)[1].lower(), "application/octet-stream")
-    context.ctx.emit_image(hashlib.sha256(image).hexdigest(), image, media_type)
+    context.ctx.emit_image(digest, image, media_type)
+    return digest
 
 
 def _graphic_frame(shape: Node, owner: str, position: int, context: SlideContext) -> Element | None:

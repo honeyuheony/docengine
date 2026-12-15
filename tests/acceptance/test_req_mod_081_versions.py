@@ -18,8 +18,8 @@ VALIDATOR = Draft202012Validator(SCHEMA)
 pytestmark = pytest.mark.schema
 
 
-def test_schema_version_is_1_1() -> None:
-    assert SCHEMA_VERSION == "1.1"
+def test_schema_version_is_1_2() -> None:
+    assert SCHEMA_VERSION == "1.2"
     assert from_json(SAMPLE_TEXT).schema_version == "1.0"
 
 

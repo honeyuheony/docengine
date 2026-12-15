@@ -135,7 +135,7 @@ class BlockReader:
         self._counters = NumberCounters(numbering)
         self._part = ""
         self._relationships: dict[str, Relationship] = {}
-        self._emitted_images: set[str] = set()
+        self._emitted_images: dict[str, str] = {}
         #: 아직 어느 문단도 참조하지 않은 메모. 참조를 만나면 그 문단의 자식이 된다.
         self.pending_comments: dict[str, Element] = {}
         self.warnings: list[WarningRecord] = []
@@ -249,9 +249,11 @@ class BlockReader:
             box_address = address.docx_child(owner, "txbx", index)
             children.append(flow_element(box_address, Kind.TEXT_BOX, children=self.blocks(box, box_address)))
         for index, picture in enumerate(content.pictures):
-            self._emit_picture(picture)
+            image_ref = self._emit_picture(picture)
             alt = _GENERATED_ALT_NOTICE.sub("", picture.alt) or None
-            children.append(flow_element(address.docx_child(owner, "pic", index), Kind.PICTURE, alt))
+            children.append(
+                flow_element(address.docx_child(owner, "pic", index), Kind.PICTURE, alt, image_ref=image_ref)
+            )
         for index, formula in enumerate(content.formulas):
             children.append(self._formula(formula, address.docx_child(owner, "m", index)))
         for comment_id in content.comment_ids:
@@ -259,21 +261,25 @@ class BlockReader:
                 children.append(comment)
         return tuple(children)
 
-    def _emit_picture(self, picture: _Picture) -> None:
+    def _emit_picture(self, picture: _Picture) -> str | None:
         # 외부 관계(TargetMode="External")는 어떤 경우에도 열지 않는다.
         relationship = self._relationships.get(picture.relationship_id or "")
         if relationship is None or relationship.external:
-            return
+            return None
         part = resolve_target(self._part, relationship.target)
-        if part not in self._names or part in self._emitted_images:
-            return
-        self._emitted_images.add(part)
+        if part not in self._names:
+            return None
+        if part in self._emitted_images:
+            return self._emitted_images[part]
         try:
             image = self._ctx.guard.read_zip_member(self._archive, part)
         except ZIP_READ_ERRORS as error:
             raise corrupt(f"그림 부품 {part}을 풀 수 없다: {error}") from error
+        digest = hashlib.sha256(image).hexdigest()
+        self._emitted_images[part] = digest
         media_type = _MEDIA_TYPES.get(posixpath.splitext(part)[1].lower(), "application/octet-stream")
-        self._ctx.emit_image(hashlib.sha256(image).hexdigest(), image, media_type)
+        self._ctx.emit_image(digest, image, media_type)
+        return digest
 
     def _next_marker(self, properties: XmlNode | None, style_id: str | None) -> Marker | None:
         reference = properties.child("numPr") if properties is not None else None

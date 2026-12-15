@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import posixpath
 import re
 import zipfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from xml.etree import ElementTree
 
@@ -16,11 +18,19 @@ from docengine.engines.hwp import plain_paragraph_text
 from docengine.engines.hwp.headings import ParagraphLook, look_headings
 from docengine.engines.hwp.markers import is_layout_table
 from docengine.engines.limits import DEFAULT_LIMITS, LimitGuard, open_zip_archive
-from docengine.engines.ooxml import parse_part
+from docengine.engines.ooxml import ZIP_READ_ERRORS, parse_part
 from docengine.errors import ErrorCode, ParseError
 from docengine.model import Border, Borders, CellInfo, FormatCode, HeadingSource, Kind, TableInfo, address
 
 _SECTION_FILE = re.compile(r"Contents/section(\d+)\.xml")
+_MANIFEST_FILE = "Contents/content.hpf"
+_FALSE_VALUES = frozenset({"0", "false"})
+_ZIP_CHUNK = 1 << 16
+#: 측정함(2026-12-15, BMP 10장 247.94MiB hwpx·outputs=package,chunks·image_format=webp 실서버 측정):
+#: 작업자 VmPeak 835.49MiB·VmHWM 603.48MiB, 서버 본체 VmPeak 570.92MiB·VmHWM 413.82MiB로
+#: hwpx 작업자 RLIMIT_AS(2,048MiB)의 절반 이하를 유지하면서 서버 요청 상한(100MiB)의 2.5배 이상을 수용한다.
+_MAX_PICTURE_BYTES = 256 << 20
+ImageEmitter = Callable[[str, bytes, str], None]
 #: hp:t 안의 빈 요소 → hwp5 문단 글의 같은 글자(탭 9, 줄바꿈 10, 하이픈 24, 묶음 빈칸 30, 고정폭 빈칸 31).
 _INLINE_CHARS = {"tab": "\t", "lineBreak": "\n", "hyphen": "\x18", "nbSpace": "\x1e", "fwSpace": "\x1f"}
 #: hp:ctrl 안에 있어도 hwp5에서 CTRL_HEADER가 아닌 인라인 컨트롤(필드 끝 4).
@@ -52,6 +62,7 @@ class HwpxNode:
     cell: CellInfo | None = None
     #: 제목 판정에 쓰는 문단 겉모양. 글자 모양을 읽지 못한 문단과 문단이 아닌 요소는 None.
     look: ParagraphLook | None = None
+    image_ref: str | None = None
 
 
 @dataclass
@@ -147,12 +158,175 @@ class _HeaderStyles:
     style_names: dict[str, str]
 
 
+@dataclass(frozen=True)
+class _ManifestItem:
+    href: str
+    external: bool
+
+
+def _bindata_part(href: str | None) -> str | None:
+    """패키지 안 BinData/ 경로만 돌려준다. 외부 주소나 상위 경로는 열지 않는다."""
+    if not href or "://" in href or "\\" in href or href.startswith(("/", "data:")):
+        return None
+    part = posixpath.normpath(href)
+    return part if part.startswith("BinData/") else None
+
+
+def _raster_media_type(data: bytes) -> str | None:
+    """래스터 그림 앞머리로 media type을 정한다. 비래스터·손상 바이트는 None."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) >= 24 and data[12:16] == b"IHDR":
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff") and len(data) >= 4:
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")) and len(data) >= 14:
+        return "image/gif"
+    if data.startswith(b"BM") and len(data) >= 26:
+        return "image/bmp"
+    if data.startswith((b"II*\x00", b"MM\x00*")) and len(data) >= 8:
+        return "image/tiff"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _manifest_items(archive: zipfile.ZipFile, names: frozenset[str], guard: LimitGuard) -> dict[str, _ManifestItem]:
+    if _MANIFEST_FILE not in names:
+        return {}
+    root = _parsed_part(archive, _MANIFEST_FILE, guard)
+    items: dict[str, _ManifestItem] = {}
+    for element in root.iter():
+        if _local(element) != "item":
+            continue
+        item_id = element.get("id")
+        href = element.get("href")
+        if not item_id or not href:
+            continue
+        embedded = element.get("isEmbeded") or element.get("isEmbedded")
+        external = embedded is not None and embedded.strip().lower() in _FALSE_VALUES
+        items[item_id] = _ManifestItem(href, external)
+    return items
+
+
+def _picture_item_id(pic: ElementTree.Element) -> str | None:
+    stack = list(reversed(list(pic)))
+    while stack:
+        node = stack.pop()
+        tag = _local(node)
+        if tag in ("caption", "drawText"):
+            continue
+        if tag == "img":
+            ref = node.get("binaryItemIDRef")
+            if ref:
+                return ref
+        stack.extend(reversed(list(node)))
+    return None
+
+
+def _picture_budget_bytes(guard: LimitGuard) -> int:
+    """BinData 그림 누적 해제 바이트 상한. XML 48MiB 상한과 분리해 ZIP 전체 상한과 그림 상한 중 작은 값을 쓴다."""
+    zip_budget = (
+        guard.limits.max_zip_expanded_bytes
+        if guard.limits.max_zip_expanded_bytes is not None
+        else guard.limits.max_expanded_bytes
+    )
+    return min(zip_budget, _MAX_PICTURE_BYTES)
+
+
+class _PictureStore:
+    """hwpx BinData 래스터 그림을 XML 상한과 분리된 그림 예산 안에서 읽고 SHA-256으로 내보낸다."""
+
+    def __init__(
+        self,
+        archive: zipfile.ZipFile,
+        names: frozenset[str],
+        guard: LimitGuard,
+        manifest: dict[str, _ManifestItem],
+        emit_image: ImageEmitter | None,
+    ) -> None:
+        self._archive = archive
+        self._names = names
+        self._guard = guard
+        self._manifest = manifest
+        self._emit_image = emit_image
+        self._image_budget = _picture_budget_bytes(guard)
+        self._image_bytes = 0
+        self._by_part: dict[str, str | None] = {}
+        self._emitted_refs: set[str] = set()
+
+    def _read_member(self, part: str) -> bytes | None:
+        """선언 크기 선검사와 64KiB 스트리밍 누적으로 그림 예산 초과 시 해당 그림만 생략한다."""
+        remaining = self._image_budget - self._image_bytes
+        if remaining <= 0:
+            return None
+        info = self._archive.getinfo(part)
+        if info.file_size > remaining:
+            return None
+        declared = info.file_size
+        buf = bytearray(declared)
+        read_bytes = 0
+        with self._archive.open(info) as member:
+            while chunk := member.read(_ZIP_CHUNK):
+                self._guard.check_time()
+                next_bytes = read_bytes + len(chunk)
+                if next_bytes > remaining:
+                    # 선언 크기를 속인 멤버가 반복해서 CPU·메모리를 쓰지 않도록 실제 읽은 바이트를 예산에 반영한다.
+                    self._image_bytes += next_bytes
+                    buf.clear()
+                    return None
+                if next_bytes <= declared:
+                    buf[read_bytes:next_bytes] = chunk
+                else:
+                    if read_bytes < declared:
+                        del buf[read_bytes:]
+                    buf += chunk
+                read_bytes = next_bytes
+        self._image_bytes += read_bytes
+        if read_bytes < declared:
+            del buf[read_bytes:]
+        raw = bytes(buf)
+        buf.clear()
+        return raw
+
+    def resolve(self, item_id: str | None) -> str | None:
+        if not item_id:
+            return None
+        entry = self._manifest.get(item_id)
+        if entry is None or entry.external:
+            return None
+        part = _bindata_part(entry.href)
+        if part is None or part not in self._names:
+            return None
+        if part in self._by_part:
+            return self._by_part[part]
+        try:
+            raw = self._read_member(part)
+        except ZIP_READ_ERRORS:
+            # 손상된 BinData 그림 항목 때문에 문서 전체 변환을 실패시키지 않고 그림만 생략한다.
+            self._by_part[part] = None
+            return None
+        if raw is None:
+            self._by_part[part] = None
+            return None
+        media_type = _raster_media_type(raw)
+        if media_type is None:
+            self._by_part[part] = None
+            return None
+        digest = hashlib.sha256(raw).hexdigest()
+        self._by_part[part] = digest
+        if digest not in self._emitted_refs:
+            self._emitted_refs.add(digest)
+            if self._emit_image is not None:
+                self._emit_image(digest, raw, media_type)
+        return digest
+
+
 class _TreeBuilder:
-    def __init__(self, styles: _HeaderStyles) -> None:
+    def __init__(self, styles: _HeaderStyles, pictures: _PictureStore) -> None:
         self.furniture: list[HwpxNode] = []
         self.notes: list[HwpxNode] = []
         self.outline_levels = styles.outline_levels
         self.styles = styles
+        self._pictures = pictures
 
     def look_of(self, paragraph: ElementTree.Element, text: str, shapes: list[str]) -> ParagraphLook | None:
         if not shapes or any(shape not in self.styles.char_shapes for shape in shapes):
@@ -246,14 +420,19 @@ class _TreeBuilder:
         captions = self.captions(shape, section, control_address)
         text_paragraphs: list[ElementTree.Element] = []
         has_picture = False
+        picture_item_id: str | None = None
         for component in _shape_components(shape):
-            has_picture |= _local(component) == "pic"
+            if _local(component) == "pic":
+                has_picture = True
+                if picture_item_id is None:
+                    picture_item_id = _picture_item_id(component)
             for draw_text in _children(component, "drawText"):
                 text_paragraphs += _sub_list_paragraphs(draw_text)
         caption_count = sum(len(_sub_list_paragraphs(caption)) for caption in _children(shape, "caption"))
         text = self.paragraphs(text_paragraphs, section, control_address, Kind.PARAGRAPH, start=caption_count)
         kind = Kind.PICTURE if has_picture and not text else Kind.TEXT_BOX if text else Kind.SHAPE
-        return [HwpxNode(control_address, kind, children=text), *captions]
+        image_ref = self._pictures.resolve(picture_item_id) if kind is Kind.PICTURE else None
+        return [HwpxNode(control_address, kind, children=text, image_ref=image_ref), *captions]
 
 
 def _shape_components(shape: ElementTree.Element) -> Iterator[ElementTree.Element]:
@@ -294,11 +473,11 @@ def _header_styles(archive: zipfile.ZipFile, guard: LimitGuard) -> _HeaderStyles
 
 
 def _check_xml_declared_size(archive: zipfile.ZipFile, guard: LimitGuard) -> None:
-    """엔진이 읽는 XML 부품(Contents/header.xml·Contents/section*.xml)의 선언 크기 합을 풀기 전에 검사한다."""
+    """엔진이 읽는 XML 부품(content.hpf·header.xml·section*.xml)의 선언 크기 합을 풀기 전에 검사한다."""
     declared = sum(
         info.file_size
         for info in archive.infolist()
-        if info.filename == "Contents/header.xml" or _SECTION_FILE.fullmatch(info.filename)
+        if info.filename in ("Contents/header.xml", _MANIFEST_FILE) or _SECTION_FILE.fullmatch(info.filename)
     )
     if declared > guard.limits.max_expanded_bytes:
         raise ParseError(
@@ -307,7 +486,7 @@ def _check_xml_declared_size(archive: zipfile.ZipFile, guard: LimitGuard) -> Non
         )
 
 
-def read_tree(data: bytes, guard: LimitGuard | None = None) -> HwpxTree:
+def read_tree(data: bytes, guard: LimitGuard | None = None, emit_image: ImageEmitter | None = None) -> HwpxTree:
     """guard가 없으면 hwpx 기본 상한으로 센다. 부품을 상한 없이 통째로 풀지 않기 위해서다."""
     guard = guard or LimitGuard(DEFAULT_LIMITS[FormatCode.HWPX])
     try:
@@ -316,7 +495,9 @@ def read_tree(data: bytes, guard: LimitGuard | None = None) -> HwpxTree:
         raise ParseError(ErrorCode.CORRUPT, f"hwpx ZIP을 읽지 못했다: {error}") from error
     with archive:
         _check_xml_declared_size(archive, guard)
-        builder = _TreeBuilder(_header_styles(archive, guard))
+        names = frozenset(archive.namelist())
+        pictures = _PictureStore(archive, names, guard, _manifest_items(archive, names, guard), emit_image)
+        builder = _TreeBuilder(_header_styles(archive, guard), pictures)
         body = [
             HwpxNode(
                 address.hwp_section(number),

@@ -10,8 +10,8 @@ from enum import StrEnum
 
 from docengine.errors import WarningCode
 
-#: 판 번호 초기값은 요구사항에 없어 specs/001-m0-m1-foundation/plan.md에서 1.0으로 정했다. 1.1은 figures를 더했다.
-SCHEMA_VERSION = "1.1"
+#: 판 번호 초기값은 요구사항에 없어 specs/001-m0-m1-foundation/plan.md에서 1.0으로 정했다. 1.1은 figures를, 1.2는 Element.image_ref를 더했다.
+SCHEMA_VERSION = "1.2"
 DECORATION = "decoration"
 
 
@@ -348,6 +348,7 @@ class Element:
     href: str | None = None
     grid_anchor: GridAnchor | None = None
     flow_anchor: FlowAnchor | None = None
+    image_ref: str | None = None
 
 
 @dataclass(frozen=True)

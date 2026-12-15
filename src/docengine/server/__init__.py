@@ -84,7 +84,7 @@ from docengine.server.outputs import (
     BadField as _BadField,
 )
 from docengine.server.outputs import (
-    complete_metadata_of as _complete_metadata_of,
+    PackageTailResult as _PackageTailResult,
 )
 from docengine.server.outputs import (
     no_output as _no_output,
@@ -96,10 +96,10 @@ from docengine.server.outputs import (
     outputs_body as _outputs_body,
 )
 from docengine.server.outputs import (
-    package_tail_and_meta as _package_tail_and_meta,
+    package_output_of as _package_output_of,
 )
 from docengine.server.outputs import (
-    package_tail_files as _package_tail_files,
+    package_tail_and_meta as _package_tail_and_meta,
 )
 from docengine.server.outputs import (
     package_tar_chunks as _package_tar_chunks,
@@ -686,6 +686,7 @@ class _RequestWork:
         self._call: _CallHandle | None = None
         self._worker_pid: int | None = None
         self._output: tuple[Callable[..., Any], tuple[Any, ...]] = (_no_output, ())
+        self._pass_images = False
         self._pages: Iterator[Page] = iter(())
 
     @property
@@ -734,9 +735,10 @@ class _RequestWork:
             self._admitted = False
             self._gate.dismiss()
 
-    def plan_output(self, task: Callable[..., Any], *arguments: Any) -> None:
+    def plan_output(self, task: Callable[..., Any], *arguments: Any, pass_images: bool = False) -> None:
         """정본에서 응답 출력을 만들 task(정본, *arguments)를 정한다. start 전에 부른다."""
         self._output = (task, arguments)
+        self._pass_images = pass_images
 
     def start(
         self,
@@ -751,7 +753,7 @@ class _RequestWork:
         """자리를 기다려 엔진을 띄우고 첫 쪽을 돌려준다. 쪽이 없거나 스트리밍하지 않으면 None을 돌려준다."""
         self._active = self._gate.enter(self._stopping)
         self.raise_if_stopped()
-        finish = partial(_output_of, *self._output)
+        finish = partial(_package_output_of if self._pass_images else _output_of, *self._output)
         try:
             self._engine = self._runner.start_engine(
                 data,
@@ -803,7 +805,7 @@ class _RequestWork:
             return None
         return canonical, images
 
-    def produce(self, canonical: Canonical | None) -> Any:
+    def produce(self, canonical: Canonical | None, *extra_args: Any) -> Any:
         """이 요청이 실행한 엔진이 만든 출력을 받는다. 보관·공유 결과면 풀 작업자에서 상한 아래로 만든다."""
         finished = getattr(self._engine, "finished", None)
         if callable(finished):
@@ -816,7 +818,7 @@ class _RequestWork:
         task, arguments = self._output
         try:
             self._call = self._runner.start_call(
-                task, (canonical, *arguments), canonical.metadata.format, self._stopping
+                task, (canonical, *arguments, *extra_args), canonical.metadata.format, self._stopping
             )
             call_pid = getattr(self._call, "worker_pid", None)
             if isinstance(call_pid, int):
@@ -1378,10 +1380,11 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             first_page = None
             if "package" in outputs:
                 work.plan_output(
-                    _package_tail_and_meta if use_conditional else _package_tail_files,
+                    _package_tail_and_meta,
                     outputs,
                     filename,
                     parsed.chunk_options,
+                    pass_images=True,
                 )
             else:
                 work.plan_output(_outputs_body, outputs, filename, parsed.chunk_options)
@@ -1433,16 +1436,17 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             )
             if use_conditional and work.is_pooled_engine:
 
-                def finish_package_tail() -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
+                def finish_package_tail() -> _PackageTailResult:
                     conclude_pooled_unretained()
-                    produced: tuple[list[tuple[str, bytes]], dict[str, Any]] = work.produce(None)
+                    produced: _PackageTailResult = work.produce(None)
                     return produced
             else:
 
-                def finish_package_tail() -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
+                def finish_package_tail() -> _PackageTailResult:
                     canonical = conclude_conversion()
-                    tail: list[tuple[str, bytes]] = work.produce(canonical)
-                    return tail, _complete_metadata_of(canonical)
+                    media_types = {ref: mt for ref, (_, mt) in images.items()}
+                    produced: _PackageTailResult = work.produce(canonical, media_types)
+                    return produced
 
             chunks = _package_tar_chunks(
                 head,

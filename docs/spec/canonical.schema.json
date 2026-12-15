@@ -326,7 +326,8 @@
         "latex": {"type": "string", "description": "수식의 LaTeX"},
         "href": {"type": "string", "description": "링크 대상"},
         "grid_anchor": {"$ref": "#/$defs/grid_anchor"},
-        "flow_anchor": {"$ref": "#/$defs/flow_anchor"}
+        "flow_anchor": {"$ref": "#/$defs/flow_anchor"},
+        "image_ref": {"$ref": "#/$defs/sha256", "description": "그림 요소가 가리키는 원본 그림 바이트의 SHA-256(스키마 1.2)"}
       },
       "allOf": [
         {"if": {"properties": {"kind": {"const": "heading"}}}, "then": {"required": ["heading"]}},

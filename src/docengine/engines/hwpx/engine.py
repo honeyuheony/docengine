@@ -26,6 +26,7 @@ def _element(node: HwpxNode) -> Element:
         heading=heading,
         table=node.table,
         cell=node.cell,
+        image_ref=node.image_ref,
     )
 
 
@@ -35,7 +36,7 @@ class HwpxEngine(Engine):
     formats = frozenset({FormatCode.HWPX})
 
     def parse(self, data: bytes, options: EngineOptions, ctx: EngineContext) -> Canonical:
-        tree = read_tree(data, ctx.guard)
+        tree = read_tree(data, ctx.guard, ctx.emit_image)
         canonical = flow_canonical(data, FormatCode.HWPX, self.name, self.version, tuple(map(_element, tree.body)))
         document = replace(
             canonical.document,

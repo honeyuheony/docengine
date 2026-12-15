@@ -223,6 +223,7 @@ def _read_presentation(data: bytes, archive: zipfile.ZipFile, ctx: EngineContext
     warnings: list[WarningRecord] = []
     slides: list[Element] = []
     furniture: list[Element] = []
+    emitted_images: dict[str, str] = {}
     for position, entry in enumerate(slide_list.children_named("sldId") if slide_list is not None else ()):
         slide_address = address.slide(position)
         relationship = main_relationships.get(entry.get("id") or "")
@@ -238,7 +239,7 @@ def _read_presentation(data: bytes, archive: zipfile.ZipFile, ctx: EngineContext
                 )
             )
             continue
-        slide, slide_furniture = _read_slide(package, ctx, part, slide_address, default_style, warnings)
+        slide, slide_furniture = _read_slide(package, ctx, part, slide_address, default_style, warnings, emitted_images)
         slides.append(slide)
         furniture.extend(slide_furniture)
     furniture.extend(_read_masters(package, warnings))
@@ -260,6 +261,7 @@ def _read_slide(
     slide_address: str,
     default_style: LevelStyles,
     warnings: list[WarningRecord],
+    emitted_images: dict[str, str],
 ) -> tuple[Element, list[Element]]:
     root = package.tree(part)
     relationships = package.relationships_of(part)
@@ -273,7 +275,7 @@ def _read_slide(
 
     context = SlideContext(
         package.archive, ctx, part, relationships, package.names, TextReader(colors, warnings), colors, chain_for,
-        lambda placeholder: _inherited_offset(layout, placeholder),
+        lambda placeholder: _inherited_offset(layout, placeholder), emitted_images=emitted_images,
     )  # fmt: skip
     tree = _shape_tree(root)
     body, furniture = read_tree_shapes(tree, slide_address, context) if tree is not None else ([], [])
