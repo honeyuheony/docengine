@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
+from docengine.model import types as _types
 from docengine.model.types import RESULT_VERSION, SCHEMA_VERSION, VIEW_OUTPUT_VERSION, ResultVersion
 
 
@@ -76,7 +77,7 @@ def parse_signature(
 ) -> str:
     """스키마·문서 모델 판과 OCR 모델·옵션 조합을 한 문자열로 묶은 파싱 서명(REQ-VER-010)."""
     tag = "off" if ocr_tag is None or not ocr_images else ocr_tag
-    signature = f"s{SCHEMA_VERSION}:dm{RESULT_VERSION.document_model}:ocr{tag}"
+    signature = f"s{_types.SCHEMA_VERSION}:dm{_types.RESULT_VERSION.document_model}:ocr{tag}"
     if tag != "off":
         if not ocr_furniture_pictures:
             signature += ":nofurn"
@@ -87,4 +88,4 @@ def parse_signature(
 
 def view_signature() -> str:
     """쪽 모델 판과 뷰 출력 판을 한 문자열로 묶은 뷰 서명(REQ-VER-010)."""
-    return f"pm{RESULT_VERSION.page_model}:vo{VIEW_OUTPUT_VERSION}"
+    return f"pm{_types.RESULT_VERSION.page_model}:vo{_types.VIEW_OUTPUT_VERSION}"

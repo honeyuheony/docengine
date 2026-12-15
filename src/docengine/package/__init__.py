@@ -17,9 +17,10 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, BinaryIO
 
 from docengine.errors import ErrorCode, ParseError
+
+# 패키지 목록에 쓰는 판이라 이 모듈에서도 내보낸다. 정의는 model에 있다(needs_reprocess의 기본값).
+from docengine.model import VIEW_OUTPUT_VERSION as VIEW_OUTPUT_VERSION
 from docengine.model import (
-    RESULT_VERSION,
-    SCHEMA_VERSION,
     Box,
     Canonical,
     FormatCode,
@@ -29,9 +30,7 @@ from docengine.model import (
     iter_draw_items,
     to_json,
 )
-
-# 패키지 목록에 쓰는 판이라 이 모듈에서도 내보낸다. 정의는 model에 있다(needs_reprocess의 기본값).
-from docengine.model import VIEW_OUTPUT_VERSION as VIEW_OUTPUT_VERSION
+from docengine.model import types as _model_types
 from docengine.view.flow import flow_html, grid_html
 from docengine.view.svg import page_svg
 from docengine.view.text_layer import _reading_order, _segments
@@ -78,7 +77,7 @@ def _head(
         "package_version": PACKAGE_VERSION,
         "schema_version": canonical.schema_version,
         "result_version": dataclasses.asdict(canonical.result_version),
-        "view_output": VIEW_OUTPUT_VERSION,
+        "view_output": _model_types.VIEW_OUTPUT_VERSION,
         "source_sha256": canonical.metadata.sha256,
         "metadata": _known_metadata(canonical),
         "mode": "raster" if raster else "vector",
@@ -154,9 +153,9 @@ def stream_head(
     """첫 쪽 시점에 아는 값만 담는다. 전체 쪽 크기와 메타데이터는 complete.json에 있다."""
     payload: dict[str, Any] = {
         "package_version": PACKAGE_VERSION,
-        "schema_version": SCHEMA_VERSION,
-        "result_version": dataclasses.asdict(RESULT_VERSION),
-        "view_output": VIEW_OUTPUT_VERSION,
+        "schema_version": _model_types.SCHEMA_VERSION,
+        "result_version": dataclasses.asdict(_model_types.RESULT_VERSION),
+        "view_output": _model_types.VIEW_OUTPUT_VERSION,
         "source_sha256": source_sha256,
         "metadata": {"format": format_code, "sha256": source_sha256},
         "mode": "vector",
