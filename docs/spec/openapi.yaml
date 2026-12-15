@@ -3,7 +3,7 @@ info:
   title: docengine 변환 서버
   version: "1.0"
   description: >-
-    원본·중간 결과를 디스크에 저장하지 않는 변환 서버(REQ-SRV-020~037, REQ-VER-010). 사용자 인증은 두지 않고, 설정하면 서비스와 공유한 키로
+    원본·중간 결과를 디스크에 저장하지 않는 변환 서버(REQ-SRV-020~040, REQ-VER-010). 사용자 인증은 두지 않고, 설정하면 서비스와 공유한 키로
     본문을 서명한 요청(HMAC-SHA256, x-docengine-signature 머리글, 16진 문자열)만 받는다.
     비동기 작업(/v1/jobs)은 서버 인스턴스 메모리에만 묶이며, 서버를 재시작하면 모든 작업이 사라지고 모르는 id는 404를 돌려준다.
     모든 HTTP 응답에는 X-Request-Id 머리글(요청 값이 영문·숫자·-_ 1~128자면 그대로, 아니면 128비트 난수 생성)을 붙이며,
@@ -24,27 +24,36 @@ paths:
               properties:
                 file: {type: string, format: binary}
                 password: {type: string}
-                outputs: {type: string, description: "쉼표로 나눈 package, canonical, markdown, chunks. 기본 package. 하나면 그 형식 그대로(markdown은 text/markdown, chunks는 JSON 배열), 여럿이면 출력 이름을 키로 둔 JSON이다. package와 markdown·chunks는 함께 요청할 수 없다(501)"}
+                outputs: {type: string, description: "쉼표로 나눈 package, canonical, markdown, chunks. 기본 package. package가 포함되면 application/x-tar 스트림으로 응답하며 chunks·markdown 동봉(package,chunks·package,markdown·package,chunks,markdown)을 허용한다(REQ-SRV-038). package 없이 하나면 그 형식 그대로(markdown은 text/markdown, chunks는 JSON 배열), 여럿이면 출력 이름을 키로 둔 JSON이다"}
                 key: {type: string, description: "64자리 16진 AES-256 키. 주면 패키지를 파일별로 암호화한다"}
                 ocr_images: {type: string, enum: ["true", "false", "1", "0"], default: "true", description: "문서 안 그림의 글을 OCR로 읽을지 여부(기본 true). 불리언 값은 true·false·1·0만 받는다(REQ-SRV-037)"}
                 ocr_furniture_pictures: {type: string, enum: ["true", "false", "1", "0"], default: "true", description: "머리말·꼬리말 그림을 OCR할지 여부(기본 true). 거짓이면 머리말·꼬리말 그림은 furniture_skipped로 남는다. 현재 hwp5 엔진에서만 효과가 있다(REQ-SRV-037)"}
                 picture_layout: {type: string, enum: ["true", "false", "1", "0"], default: "false", description: "그림 OCR 줄을 제목·문단·표로 나눌지 여부(기본 false). 현재 hwp5 엔진에서만 효과가 있다(REQ-SRV-037)"}
+                chunk_ceiling: {type: integer, minimum: 80, maximum: 10000, default: 1200, description: "청크 최대 글자 수 상한(기본 1200). outputs에 chunks가 있을 때만 읽고 검사하며 없으면 무시한다(REQ-SRV-038)"}
+                chunk_context_header: {type: string, enum: ["true", "false", "1", "0"], default: "true", description: "청크 앞에 문서 제목·절 경로 맥락 머리를 붙일지 여부(기본 true). outputs에 chunks가 있을 때만 읽고 검사한다(REQ-SRV-038)"}
+                chunk_table_format: {type: string, enum: ["md", "key_value"], default: "md", description: "청크 안 표 직렬화 형식(기본 md). outputs에 chunks가 있을 때만 읽고 검사한다(REQ-SRV-038)"}
+                package_encoding: {type: string, enum: ["identity", "gzip"], default: "identity", description: "패키지 항목 인코딩(기본 identity). gzip이면 head.json·complete.json·error.json·images/*를 뺀 모든 항목을 gzip(level=6, mtime=0)으로 개별 압축한다(REQ-SRV-039)"}
+                include_index: {type: string, enum: ["true", "false", "1", "0"], default: "false", description: "참이면 complete.json에 항목별 tar 바이트 위치 표(entries)와 쪽별 그림 목록(page_images)을 더한다(REQ-SRV-039)"}
+                image_format: {type: string, enum: ["original", "webp"], default: "original", description: "패키지 그림 형식(기본 original). webp이면 png·jpeg·bmp·tiff를 축소·WebP 인코딩한다. Pillow가 없으면 변환 시작 전에 501 MISSING_COMPONENT를 돌려준다(REQ-SRV-040)"}
+                image_max_side: {type: integer, minimum: 256, maximum: 8192, default: 2000, description: "image_format=webp일 때 긴 변 최대 화소 수(기본 2000, EXIF 회전 선반영 후 LANCZOS 축소, REQ-SRV-040)"}
+                image_quality: {type: integer, minimum: 1, maximum: 100, default: 85, description: "image_format=webp일 때 WebP 인코딩 품질(기본 85, REQ-SRV-040)"}
       responses:
         "200":
           description: >-
             패키지 tar, 정본 JSON, 공통 규격 md(text/markdown), 청크 JSON 배열, 또는 여러 출력을 담은 JSON. tar는 문서 변환이 끝나기 전에 쪽을 받는 대로 보낸다(head.json, 쪽마다 pages/NNNN.svg와
-            새 그림, text/NNNN.json 전체, search.json, canonical.json, complete.json). 서버가 내보내는 head.json에는 요청에 적용한 옵션 기준의 parse_signature와 view_signature를 싣는다(REQ-VER-010). 첫 쪽을 보낸 뒤의 오류와 처리 시간 상한
-            초과는 complete.json 대신 끝 항목 error.json({error, message})으로 알리고 tar를 닫는다.
+            새 그림, text/NNNN.json 전체, search.json, canonical.json, 요청 시 chunks.json·markdown.md, complete.json). 서버가 내보내는 head.json에는 요청에 적용한 옵션 기준의 parse_signature·view_signature(REQ-VER-010)와
+            package_encoding(REQ-SRV-039)을 싣는다. include_index=true이면 complete.json에 entries(tar 페이로드 바이트 오프셋·크기·원본 크기·인코딩·암호화 여부)와 page_images(쪽별 참조 그림 목록)를 더한다.
+            첫 쪽을 보낸 뒤의 오류와 처리 시간 상한 초과는 complete.json 대신 압축하지 않은 끝 항목 error.json({error, message})으로 알리고 tar를 닫는다.
           content:
             application/x-tar: {schema: {type: string, format: binary}}
             application/json: {schema: {}}
             text/markdown: {schema: {type: string}}
-        "400": {description: "BAD_REQUEST(key가 64자리 16진 문자열이 아니거나 불리언 옵션 값이 true·false·1·0이 아님)", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "400": {description: "BAD_REQUEST(key 형식 오류 또는 불리언·정수·열거형 옵션 값이 허용 범위를 벗어남)", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "401": {description: 서명이 없거나 맞지 않음, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "413": {description: TOO_LARGE, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "415": {description: UNSUPPORTED_FORMAT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "422": {description: ENCRYPTED·CORRUPT·LIMIT_EXCEEDED, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
-        "501": {description: MISSING_COMPONENT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "501": {description: "MISSING_COMPONENT(형식 엔진 미설치 또는 Pillow 없이 image_format=webp 요청)", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "503":
           description: BUSY(대기열 상한 또는 정상 종료 중). Retry-After 머리글을 붙인다
           headers: {Retry-After: {schema: {type: integer}}}
@@ -76,18 +85,26 @@ paths:
                 ocr_images: {type: string, enum: ["true", "false", "1", "0"], default: "true", description: "/v1/convert와 같은 그림 OCR 여부(기본 true)"}
                 ocr_furniture_pictures: {type: string, enum: ["true", "false", "1", "0"], default: "true", description: "/v1/convert와 같은 머리말·꼬리말 그림 OCR 여부(기본 true). 현재 hwp5 엔진에서만 효과가 있다"}
                 picture_layout: {type: string, enum: ["true", "false", "1", "0"], default: "false", description: "/v1/convert와 같은 그림 OCR 줄 구조화 여부(기본 false). 현재 hwp5 엔진에서만 효과가 있다"}
+                chunk_ceiling: {type: integer, minimum: 80, maximum: 10000, default: 1200, description: "/v1/convert와 같은 청크 글자 수 상한(outputs에 chunks가 있을 때만 검사·적용)"}
+                chunk_context_header: {type: string, enum: ["true", "false", "1", "0"], default: "true", description: "/v1/convert와 같은 청크 맥락 머리 포함 여부(outputs에 chunks가 있을 때만 검사·적용)"}
+                chunk_table_format: {type: string, enum: ["md", "key_value"], default: "md", description: "/v1/convert와 같은 청크 표 직렬화 형식(outputs에 chunks가 있을 때만 검사·적용)"}
+                package_encoding: {type: string, enum: ["identity", "gzip"], default: "identity", description: "/v1/convert와 같은 패키지 항목 인코딩(기본 identity)"}
+                include_index: {type: string, enum: ["true", "false", "1", "0"], default: "false", description: "/v1/convert와 같은 complete.json 바이트 색인(entries·page_images) 포함 여부(기본 false)"}
+                image_format: {type: string, enum: ["original", "webp"], default: "original", description: "/v1/convert와 같은 패키지 그림 형식(기본 original). Pillow가 없으면 501 MISSING_COMPONENT"}
+                image_max_side: {type: integer, minimum: 256, maximum: 8192, default: 2000, description: "/v1/convert와 같은 WebP 축소 긴 변 상한(기본 2000)"}
+                image_quality: {type: integer, minimum: 1, maximum: 100, default: 85, description: "/v1/convert와 같은 WebP 품질(기본 85)"}
       responses:
         "202":
           description: 작업이 메모리 대기열에 접수됨
           content:
             application/json:
               schema: {$ref: "#/components/schemas/JobCreated"}
-        "400": {description: "BAD_REQUEST(key 형식 오류 또는 불리언 옵션 값 오류)", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "400": {description: "BAD_REQUEST(key 형식 오류 또는 옵션 값 범위·형식 오류)", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "401": {description: 서명이 없거나 맞지 않음, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "413": {description: TOO_LARGE, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "415": {description: UNSUPPORTED_FORMAT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "422": {description: CORRUPT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
-        "501": {description: MISSING_COMPONENT, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "501": {description: "MISSING_COMPONENT(형식 엔진 미설치 또는 Pillow 없이 image_format=webp 요청)", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "503":
           description: BUSY(작업 대기열 상한, 메모리 보관 총량 상한, 또는 정상 종료 중). Retry-After 머리글을 붙인다
           headers: {Retry-After: {schema: {type: integer}}}

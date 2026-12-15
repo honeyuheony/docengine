@@ -8,14 +8,16 @@
 
 | 차례 | 파일 | 내용 | 요구사항 |
 |---|---|---|---|
-| 1 | `head.json` | 패키지 판(`package_version` 1.0), 정본 스키마 판, 결과 판, 뷰 출력 판(`view_output`, REQ-VER-001), 원본 SHA-256, 메타데이터, 방식(`vector`·`raster`), 쪽 크기 목록(pt). 변환 서버가 내보내는 `head.json`에는 요청에 실제로 적용한 옵션 기준의 `parse_signature`·`view_signature`를 함께 싣고(REQ-VER-010), 라이브러리 `build_package`는 선택 키워드 인자로 넘길 때만 싣는다. 스트림에서는 첫 쪽 시점의 값만 담으므로 메타데이터는 형식과 원본 SHA-256뿐이고 쪽 크기는 첫 쪽 하나뿐이다. 전체 값은 `complete.json`에 있다 | REQ-SRV-001·007, REQ-VER-010 |
+| 1 | `head.json` | 패키지 판(`package_version` 1.0), 정본 스키마 판, 결과 판, 뷰 출력 판(`view_output`, REQ-VER-001), 원본 SHA-256, 메타데이터, 방식(`vector`·`raster`), 쪽 크기 목록(pt). 변환 서버가 내보내는 `head.json`에는 요청에 실제로 적용한 옵션 기준의 `parse_signature`·`view_signature`(REQ-VER-010)와 `package_encoding`(`identity`·`gzip`, REQ-SRV-039)을 함께 싣고, 라이브러리 `build_package`는 선택 키워드 인자로 넘길 때만 싣는다. 스트림에서는 첫 쪽 시점의 값만 담으므로 메타데이터는 형식과 원본 SHA-256뿐이고 쪽 크기는 첫 쪽 하나뿐이다. 전체 값은 `complete.json`에 있다 | REQ-SRV-001·007·039, REQ-VER-010 |
 | 2 | 쪽마다 `pages/NNNN.svg` | 쪽 SVG. 그림은 `../images/…` 상대 URL로 가리킨다. 그 뒤에 3·4번이 이어지고 다음 쪽으로 넘어간다 | REQ-SRV-001, REQ-VIEW-003 |
-| 3 | 그 쪽에서 처음 쓰인 `images/<sha256>.<확장자>` | 그림 바이트. 같은 그림은 한 번만 담는다 | REQ-SRV-008 |
+| 3 | 그 쪽에서 처음 쓰인 `images/<sha256>.<확장자>` | 그림 바이트. 같은 그림은 한 번만 담는다. 확장자는 `png`·`jpg`·`gif`·`bmp`·`svg`·`webp`(모르면 `bin`)이며, 서버에서 `image_format=webp`로 바꾼 그림은 `images/<원래 ref>.webp`로 담는다 | REQ-SRV-008·040 |
 | 4 | 쪽마다 `thumbs/NNNN-160.png`, `thumbs/NNNN-320.png` | 썸네일. 래스터 함수를 줄 때만 만든다. 변환 서버의 응답에는 없다 | REQ-VIEW-004 |
 | 5 | 모든 쪽의 `text/NNNN.json` | 글 층: `{page, spans}`, 구간마다 `eid`(요소 id), `off`(요소 글 안 시작 글자 번호), `text`, `box`([x0, y0, x1, y1] pt) | REQ-SRV-001, REQ-VIEW-010 |
 | 6 | `search.json` | 문서 안 검색 색인: 쪽마다 글 층 구간 목록. 검색할 때 공백을 빼고 NFKC로 전각·반각을 맞춘다 | REQ-SRV-004 |
 | 7 | `canonical.json` | 정본 JSON. 변환마다 달라지는 `engine_log.timings`는 비워 담으므로 같은 문서는 같은 바이트가 된다. `include_canonical=False`로 뺄 수 있다 | REQ-SRV-001 |
-| 8 | `complete.json` | 쪽 수, 전체 쪽 크기(`page_sizes`), 전체 메타데이터(`metadata`), 목차, 이 파일을 뺀 모든 파일의 SHA-256 | REQ-SRV-001·005 |
+| 8 | `chunks.json` (선택) | 변환 서버 요청 `outputs`에 `chunks`를 함께 준 경우에만 담는다. 패키지 JSON과 같은 직렬화(`sort_keys`, 공백 없음)로 `{"schema_version": "1.0", "chunks": [...]}`를 쓴다 | REQ-SRV-038 |
+| 9 | `markdown.md` (선택) | 변환 서버 요청 `outputs`에 `markdown`을 함께 준 경우에만 담는다. 단독 `outputs=markdown` 응답 본문과 바이트가 같은 UTF-8 글이다 | REQ-SRV-038 |
+| 10 | `complete.json` | 쪽 수, 전체 쪽 크기(`page_sizes`), 전체 메타데이터(`metadata`), 목차(`toc`), 이 파일을 뺀 모든 파일의 원본 바이트 SHA-256(`files`). 서버 요청에 `include_index=true`를 주면 항목별 tar 바이트 색인(`entries`)과 쪽별 그림 목록(`page_images`)을 더한다 | REQ-SRV-001·005·039 |
 
 쪽이 없는 정본(md·txt 등)은 변환이 끝난 뒤 같은 차례로 보내며 2~5번이 없다.
 
@@ -27,11 +29,33 @@
 
 ## 응답 도중의 실패
 
-첫 쪽을 보낸 뒤의 오류와 처리 시간 상한 초과는 상태 코드를 바꿀 수 없다. 그 시점까지 보낸 tar에 `{"error": 코드, "message": …}`를 담은 `error.json`을 끝 항목으로 더하고 tar를 닫으며 `complete.json`은 보내지 않는다. 따라서 `complete.json`이 없는 응답은 끝나지 않은 패키지다. 키를 준 요청이면 `error.json`도 다른 파일과 같은 방식으로 암호화한다.
+첫 쪽을 보낸 뒤의 오류와 처리 시간 상한 초과는 상태 코드를 바꿀 수 없다. 그 시점까지 보낸 tar에 `{"error": 코드, "message": …}`를 담은 `error.json`을 끝 항목으로 더하고 tar를 닫으며 `complete.json`은 보내지 않는다. 따라서 `complete.json`이 없는 응답은 끝나지 않은 패키지다. `package_encoding=gzip` 요청이어도 `error.json`은 압축하지 않으며, 키를 준 요청이면 `error.json`도 다른 파일과 같은 방식으로 암호화한다.
+
+## 항목별 gzip 인코딩(`package_encoding`, REQ-SRV-039)
+
+변환 서버 요청의 `package_encoding`은 `identity`(기본값) 또는 `gzip`이다. 서버가 내보내는 `head.json`에는 늘 `"package_encoding": "<값>"`을 싣는다.
+
+- `gzip`이면 `head.json`, `complete.json`, `error.json`, `images/` 아래 파일을 뺀 모든 항목(`pages/*.svg`, `text/*.json`, `flow.html`, `search.json`, `canonical.json`, `chunks.json`, `markdown.md`)을 각각 `gzip.compress(raw, compresslevel=6, mtime=0)`으로 압축한다. 받는 쪽이 스트림을 읽는 도중 `head.json`만 보고 압축 여부를 알 수 있도록 `head.json`은 어떤 경우에도 압축하지 않는다.
+- 항목별 처리 순서는 고정이다. (1) 원본 바이트의 SHA-256을 `complete.json`의 `files`에 적는다. (2) 압축 대상이면 gzip으로 압축한다. (3) `key`가 있으면 AES-256-GCM(12바이트 nonce, AAD = 항목 이름)으로 암호화한다. (4) USTAR 항목으로 쓴다.
+- docengine 기본 뷰어(`viewer/`)는 `identity` 패키지만 연다.
+
+## 그림 WebP 축소(`image_format=webp`, REQ-SRV-040)
+
+변환 서버 요청에 `image_format=webp`를 주면 대상 래스터 그림(`image/png`·`image/jpeg`·`image/bmp`·`image/tiff`)을 요청마다 WebP로 축소한다(GIF·SVG·WebP와 그 밖의 형식은 원본을 둔다).
+
+- 그림마다 다음 여섯 단계를 순서대로 적용한다. (1) Pillow로 연다(픽셀은 풀지 않는다). (2) 가로×세로가 60,000,000 화소를 넘으면 원본을 둔다. (3) EXIF 회전을 먼저 반영한다(`ImageOps.exif_transpose`). (4) 긴 변이 `image_max_side`(256~8192, 기본 2000)보다 크면 비율을 지켜 LANCZOS로 줄인다. (5) 알파 채널이 있으면 RGBA, 없으면 RGB로 바꿔 품질 `image_quality`(1~100, 기본 85)의 WebP로 인코딩한다. (6) 결과가 원본 이상의 바이트이거나 열기·풀기·인코딩에 실패하면 원본을 둔다.
+- 바꾼 그림은 `images/<원래 ref>.webp`로 담고 쪽 SVG의 `href`와 `page_images`도 그 이름을 가리킨다. `complete.json`의 `files` 해시는 WebP 바이트의 SHA-256이며, 정본(`canonical.json`) 안의 그림 ref(원본 바이트의 SHA-256)는 바꾸지 않는다.
+
+## 바이트 위치 색인(`include_index=true`, REQ-SRV-039)
+
+변환 서버 요청에 `include_index=true`를 주면 `complete.json`에 두 키를 더한다(`false`이면 넣지 않는다). 응답 헤더로 위치를 알리지 않으며, 수신 측은 스트림 마지막 항목(`complete.json`)의 위치를 직접 기록한다.
+
+- `entries`: `complete.json` 앞의 모든 tar 항목마다 `{"offset", "size", "raw_size", "encoding", "encrypted"}`를 기록한다. `offset`은 tar 스트림 처음부터 센 그 항목 페이로드의 첫 바이트 위치(512바이트 USTAR 헤더 직후)이고, `size`는 tar에 실제로 쓴 페이로드 길이(압축·암호화 뒤), `raw_size`는 원본 바이트 길이, `encoding`은 `"gzip"` 또는 `"identity"`, `encrypted`는 불리언이다. `complete.json` 자신은 `entries`에 들어가지 않는다.
+- `page_images`: 쪽 번호 문자열(`"1"`, `"2"`, …)마다 그 쪽 SVG가 참조하는 그림 파일 이름(`"images/<ref>.<ext>"`) 목록이다. 처음 참조한 차례로 중복 없이 적으며 그림이 없는 쪽은 빈 목록(`[]`)이다. 쪽이 없는 문서(흐름 보기)는 `{}`이다.
 
 ## 검증
 
-패키지를 읽는 쪽은 `complete.json`의 해시로 모든 파일을 검증하고, 파일 목록이나 해시가 다르면 `PACKAGE_CORRUPT`로 거부한다(REQ-SRV-005).
+패키지를 읽는 쪽(`read_package`·`open_package`)은 키가 있으면 먼저 복호화한 뒤, `head.json`의 `package_encoding`과 항목별 압축 규칙에 따라 압축 대상을 풀고 `complete.json`의 `files` 해시로 모든 파일을 검증한다. `complete.json`에 `entries`가 있으면 각 항목의 `offset`·`size`·`raw_size`·`encoding`·`encrypted`가 실제 tar 바이트와 맞는지도 함께 검증하며, 하나라도 어긋나면 `PACKAGE_CORRUPT`로 거부한다(REQ-SRV-005·039).
 
 ## 암호화
 

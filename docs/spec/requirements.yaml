@@ -1002,6 +1002,24 @@ requirements:
   acceptance: [AT]
   th: []
   milestone: m1
+- id: REQ-SRV-038
+  section: '10.2'
+  summary: POST /v1/convert와 POST /v1/jobs는 package와 chunks·markdown의 조합을 단일 application/x-tar로 반환하며 search.json → canonical.json → chunks.json → markdown.md → complete.json 차례를 지킨다. outputs에 chunks가 있을 때만 chunk_ceiling(80~10000, 기본 1200)·chunk_context_header(기본 true)·chunk_table_format(md·key_value, 기본 md)을 검증·적용하고, 두 파일도 files 해시와 key 암호화 대상에 포함한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-039
+  section: '10.2'
+  summary: 변환 서버는 package_encoding(identity·gzip, 기본 identity)을 head.json에 싣고 gzip 시 head.json·complete.json·error.json·images/* 제외 항목을 원본 해시 → gzip(level=6, mtime=0) → AES-256-GCM 암호화 → USTAR 순서로 인코딩한다. include_index=true이면 complete.json에 실제 tar 오프셋 표(entries)와 쪽별 그림 목록(page_images)을 더하며, 스트리밍 변환과 작업 API가 같은 tar 바이트를 내고 read_package·open_package가 복호화·gzip 해제·해시·entries 오프셋을 검증한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
+- id: REQ-SRV-040
+  section: '10.2'
+  summary: 변환 서버는 image_format(original·webp, 기본 original)·image_max_side(256~8192, 기본 2000)·image_quality(1~100, 기본 85)을 받아 png·jpeg·bmp·tiff 그림을 6,000만 화소 보호·EXIF 회전·LANCZOS 축소·RGBA/RGB WebP 인코딩·크기 증가 및 오류 원본 유지 순서로 이벤트 루프 밖에서 변환한다. 바꾼 그림은 images/<원래 ref>.webp로 담고 SVG href와 files 해시를 맞추며, Pillow가 없으면 변환 전 501 MISSING_COMPONENT로 답한다.
+  acceptance: [AT]
+  th: []
+  milestone: m1
 - id: REQ-UI-001
   section: '11'
   summary: 기본 뷰어 화면은 서버 코드가 없는 정적 파일 묶음(HTML·JS·CSS)이다. 서비스가 자기 웹 서버에서 제공하거나 변환 서버의 /viewer/ 경로로 제공한다.
