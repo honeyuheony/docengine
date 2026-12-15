@@ -11,7 +11,7 @@ from docengine.engines.render.backends import (
     backends_for,
     render_first_working,
 )
-from docengine.engines.render.pages import with_rendered_pages
+from docengine.engines.render.pages import observe_layout_backend, with_rendered_pages
 
 __all__ = [
     "CommercialBackend",
@@ -22,6 +22,7 @@ __all__ = [
     "RenderOutput",
     "any_backend_configured",
     "backends_for",
+    "observe_layout_backend",
     "render_first_working",
     "with_rendered_pages",
 ]

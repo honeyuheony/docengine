@@ -23,7 +23,7 @@ from typing import Any
 from docengine.engines import EngineOptions
 from docengine.errors import ERROR_CODES, ErrorCode, ParseError
 from docengine.model import FormatCode, Page
-from docengine.model.versions import parse_signature, view_signature
+from docengine.model.versions import parse_signature
 from docengine.package import file_sealer, stream_head
 from docengine.server.outputs import (
     DEFAULT_CHUNK_OPTIONS,
@@ -32,6 +32,7 @@ from docengine.server.outputs import (
     ImageOptions,
     PackageEncoding,
     PackageTailResult,
+    document_view_signature,
     output_of,
     outputs_body,
     package_output_of,
@@ -664,8 +665,9 @@ class JobStore:
                 pages_iter = iter(handle)
                 first_page: Page | None = next(pages_iter, None)
                 all_pages = chain(() if first_page is None else (first_page,), pages_iter)
+                detected_fmt = FormatCode(handle.format_label)
                 head = stream_head(
-                    FormatCode(handle.format_label),
+                    detected_fmt,
                     hashlib.sha256(data).hexdigest(),
                     first_page,
                     parse_signature=parse_signature(
@@ -674,7 +676,12 @@ class JobStore:
                         ocr_furniture_pictures=job.ocr_furniture_pictures,
                         picture_layout=job.picture_layout,
                     ),
-                    view_signature=view_signature(),
+                    view_signature=document_view_signature(
+                        detected_fmt,
+                        has_pages=first_page is not None,
+                        has_grids=handle.has_grids,
+                        layout_backend=handle.layout_backend,
+                    ),
                     package_encoding=job.package_encoding,
                 )
 

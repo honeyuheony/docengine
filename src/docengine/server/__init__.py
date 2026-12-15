@@ -87,6 +87,12 @@ from docengine.server.outputs import (
     PackageTailResult as _PackageTailResult,
 )
 from docengine.server.outputs import (
+    canonical_view_signature as _canonical_view_signature,
+)
+from docengine.server.outputs import (
+    document_view_signature as _document_view_signature,
+)
+from docengine.server.outputs import (
     no_output as _no_output,
 )
 from docengine.server.outputs import (
@@ -709,6 +715,18 @@ class _RequestWork:
         if isinstance(self._engine, PooledEngineRun):
             return self._engine.format_label
         return "unknown"
+
+    @property
+    def layout_backend(self) -> tuple[str, str] | None:
+        if isinstance(self._engine, PooledEngineRun):
+            return self._engine.layout_backend
+        return None
+
+    @property
+    def has_grids(self) -> bool:
+        if isinstance(self._engine, PooledEngineRun):
+            return self._engine.has_grids
+        return False
 
     def stop(self, reason: Exception) -> None:
         """이벤트 루프에서만 부른다. start는 엔진을 띄운 뒤 멈춤을 다시 보므로 어느 순서든 프로세스가 끝난다."""
@@ -1415,11 +1433,19 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             if ready is None:
                 pages: Iterator[Page] = chain(() if first_page is None else (first_page,), work.remaining_pages())
                 images = work.images
+                detected_fmt = detect(data, filename).format
+                doc_view_sig = _document_view_signature(
+                    detected_fmt,
+                    has_pages=first_page is not None,
+                    has_grids=work.has_grids,
+                    layout_backend=work.layout_backend,
+                )
             else:
                 pages = iter(ready[0].pages or ())
                 first_page = next(iter(ready[0].pages or ()), None)
                 images = ready[1]
-            detected_fmt = detect(data, filename).format
+                detected_fmt = ready[0].metadata.format or detect(data, filename).format
+                doc_view_sig = _canonical_view_signature(ready[0])
             detected_format = detected_fmt.value
             head = stream_head(
                 detected_fmt,
@@ -1431,7 +1457,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                     ocr_furniture_pictures=parsed.ocr_furniture_pictures,
                     picture_layout=parsed.picture_layout,
                 ),
-                view_signature=view_signature(),
+                view_signature=doc_view_sig,
                 package_encoding=parsed.package_encoding,
             )
             if use_conditional and work.is_pooled_engine:

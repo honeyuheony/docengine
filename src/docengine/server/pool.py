@@ -38,6 +38,7 @@ from docengine.engines.limits import (
     limits_for,
     memory_limit_bytes,
 )
+from docengine.engines.render.pages import observe_layout_backend
 from docengine.engines.worker import (
     _CHANNEL_CLOSED,
     _JOIN_SECONDS,
@@ -303,11 +304,16 @@ def _run_pooled_engine_job(
         if stream_pages:
             channel.send(("image", ref, image, media_type))
 
+    def on_layout_backend(backend: str, version: str, has_grids: bool) -> None:
+        if stream_pages:
+            channel.send(("layout_backend", backend, version, has_grids))
+
     try:
         channel.send(("job_started",))
         previous_rlimit = apply_job_address_space_limit(limit_bytes, startup_vm_bytes)
         ctx = EngineContext(detection, LimitGuard(limits), emit_page, emit_image)
-        canonical = engine.parse(data, options, ctx)
+        with observe_layout_backend(on_layout_backend):
+            canonical = engine.parse(data, options, ctx)
         if ctx.guard.pages == 0:
             for page in canonical.pages or ():
                 ctx.emit_page(page)
@@ -724,6 +730,8 @@ class PooledEngineRun:
         self.images: dict[str, tuple[bytes, str]] = {}
         self._result: Canonical | None = None
         self._format_label: str = detection.format.value
+        self._layout_backend: tuple[str, str] | None = None
+        self._has_grids: bool = False
         self._ended = False
         self._finished: Any = _NOT_FINISHED
         self._error: ParseError | None = None
@@ -754,6 +762,14 @@ class PooledEngineRun:
     @property
     def format_label(self) -> str:
         return self._format_label
+
+    @property
+    def layout_backend(self) -> tuple[str, str] | None:
+        return self._layout_backend
+
+    @property
+    def has_grids(self) -> bool:
+        return self._has_grids
 
     def __iter__(self) -> Iterator[Page]:
         index = 0
@@ -886,6 +902,9 @@ class PooledEngineRun:
             self._pages.append(message[1])
         elif kind == "image":
             self.images[message[1]] = (message[2], message[3])
+        elif kind == "layout_backend":
+            self._layout_backend = (str(message[1]), str(message[2]))
+            self._has_grids = bool(message[3])
         elif kind == "parsed":
             self.in_output_stage = True
             self._deadline = time.monotonic() + self._limits.max_seconds + _KILL_GRACE_SECONDS
