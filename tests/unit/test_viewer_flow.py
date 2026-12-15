@@ -24,7 +24,7 @@ from starlette.testclient import TestClient
 
 from docengine import api
 from docengine.engines import EngineOptions, run
-from docengine.model import FontClass, GlyphRun, Page
+from docengine.model import Anchor, Element, FontClass, GlyphRun, Kind, Method, Page
 from docengine.package import build_package, encrypt_package, is_gzip_entry
 from docengine.review import CSP, VIEWER_APP
 from docengine.server import ServerConfig, create_app
@@ -708,6 +708,87 @@ def test_dual_mode_ods_switches_between_pages_and_css_sheet_tabs(browser: Any) -
                 }"""
             )
             assert panels == ["none", "flex"]
+            outside = [u for u in requests if not u.startswith((f"{server.origin}/", "blob:", "data:"))]
+            assert outside == []
+            assert errors == []
+        finally:
+            page.close()
+
+
+def test_dual_mode_search_from_flow_view_switches_to_pages_and_shows_results(browser: Any) -> None:
+    parsed = run(_sample_three_sheet_xlsx(), "sheets.xlsx", EngineOptions()).result()
+    anchored = (
+        Element(
+            id="search-p1",
+            kind=Kind.PARAGRAPH,
+            source_address="p1",
+            method=Method.SOURCE_STRUCTURE,
+            text="첫쪽검색어",
+            anchors=(Anchor(page=1, boxes=((40.0, 48.0, 140.0, 64.0),)),),
+        ),
+        Element(
+            id="search-p2",
+            kind=Kind.PARAGRAPH,
+            source_address="p2",
+            method=Method.SOURCE_STRUCTURE,
+            text="둘째쪽검색어",
+            anchors=(Anchor(page=2, boxes=((40.0, 48.0, 150.0, 64.0),)),),
+        ),
+    )
+    dual = dataclasses.replace(
+        parsed,
+        document=dataclasses.replace(parsed.document, body=(*parsed.document.body, *anchored)),
+        pages=_synthetic_pages(2),
+    )
+    raw_pkg = dict(build_package(dual, {}))
+
+    with _ViewerStaticServer({"/pkg/": raw_pkg}) as server:
+        page, requests, errors = _open_viewer(browser, server.origin, "/pkg/")
+        try:
+            page.wait_for_selector("body[data-ready=true][data-view=pages]", timeout=15_000)
+            page.click("#view-flow")
+            page.wait_for_selector("body[data-view=flow][data-flow-ready=true]", timeout=15_000)
+
+            page.fill("#query", "존재하지않는검색어")
+            page.click("#search button[type=submit]")
+            page.wait_for_function("() => document.getElementById('count')?.textContent === '0건'", timeout=5_000)
+            assert page.get_attribute("body", "data-view") == "flow"
+
+            page.fill("#query", "둘째쪽검색어")
+            page.click("#search button[type=submit]")
+            page.wait_for_function("() => document.getElementById('count')?.textContent === '1건'", timeout=5_000)
+            page.wait_for_timeout(300)
+
+            state = page.evaluate(
+                """() => {
+                    const results = document.getElementById('results');
+                    const found = document.querySelectorAll('.page[data-page="2"] .de-found');
+                    const flow = document.querySelector('iframe.flow');
+                    return {
+                        view: document.body.dataset.view,
+                        pagesPressed: document.getElementById('view-pages')?.getAttribute('aria-pressed'),
+                        flowPressed: document.getElementById('view-flow')?.getAttribute('aria-pressed'),
+                        currentPage: document.getElementById('page')?.value,
+                        count: document.getElementById('count')?.textContent,
+                        resultsVisible: Boolean(results && results.getClientRects().length > 0),
+                        resultsText: results ? results.innerText.trim() : '',
+                        foundOnPage2: found.length,
+                        foundVisible: Array.from(found).some((el) => el.getClientRects().length > 0),
+                        flowDisplay: flow ? getComputedStyle(flow).display : null,
+                    };
+                }"""
+            )
+            assert state["view"] == "pages"
+            assert state["pagesPressed"] == "true"
+            assert state["flowPressed"] == "false"
+            assert state["currentPage"] == "2"
+            assert state["count"] == "1건"
+            assert state["resultsVisible"] is True
+            assert "2쪽" in state["resultsText"]
+            assert state["foundOnPage2"] >= 1
+            assert state["foundVisible"] is True
+            assert state["flowDisplay"] == "none"
+
             outside = [u for u in requests if not u.startswith((f"{server.origin}/", "blob:", "data:"))]
             assert outside == []
             assert errors == []

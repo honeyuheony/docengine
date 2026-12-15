@@ -17,7 +17,7 @@ from PIL import Image as PilImage
 
 from docengine.engines import EngineOptions, run
 from docengine.engines.hwp import convert
-from docengine.model import FontClass, GlyphRun, Page
+from docengine.model import Anchor, Element, FontClass, GlyphRun, Kind, Method, Page
 from docengine.package import build_package, encrypt_package, is_gzip_entry
 
 DOCUMENT = "oss/rhwp/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp"
@@ -205,7 +205,30 @@ def main() -> int:
     hwpx_images.update(hwpx_stream.images)
     hwpx_files = build_package(hwpx_canonical, hwpx_images, package_encoding="gzip")
     write(out / "flowpic", gzip_encrypt(hwpx_files, KEY))
-    dual = dataclasses.replace(run(sample_dual_xlsx(), "dual.xlsx", EngineOptions()).result(), pages=synthetic_pages(2))
+    dual_parsed = run(sample_dual_xlsx(), "dual.xlsx", EngineOptions()).result()
+    dual_anchored = (
+        Element(
+            id="dual-p1",
+            kind=Kind.PARAGRAPH,
+            source_address="p1",
+            method=Method.SOURCE_STRUCTURE,
+            text="첫쪽검색어",
+            anchors=(Anchor(page=1, boxes=((40.0, 48.0, 140.0, 64.0),)),),
+        ),
+        Element(
+            id="dual-p2",
+            kind=Kind.PARAGRAPH,
+            source_address="p2",
+            method=Method.SOURCE_STRUCTURE,
+            text="둘째쪽검색어",
+            anchors=(Anchor(page=2, boxes=((40.0, 48.0, 150.0, 64.0),)),),
+        ),
+    )
+    dual = dataclasses.replace(
+        dual_parsed,
+        document=dataclasses.replace(dual_parsed.document, body=(*dual_parsed.document.body, *dual_anchored)),
+        pages=synthetic_pages(2),
+    )
     write(out / "dual", build_package(dual, {}))
     write(out / "hostile", hostile_flow_package())
     spans = json.loads(dict(files)["text/0001.json"])["spans"]

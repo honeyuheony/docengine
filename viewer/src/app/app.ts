@@ -329,6 +329,7 @@ async function runSearch(): Promise<void> {
     button.type = "button";
     button.textContent = `${hit.page}쪽`;
     button.addEventListener("click", async () => {
+      if (viewMode !== "pages" && complete?.page_count) setView("pages");
       await goTo(hit.page);
       paintBoxes(sheet(hit.page), [hit.box], PX_PER_PT, "de-found");
     });
@@ -336,6 +337,7 @@ async function runSearch(): Promise<void> {
     list.appendChild(item);
   }
   if (hits.length) {
+    if (viewMode !== "pages" && complete?.page_count) setView("pages");
     await goTo(hits[0].page);
     for (const hit of hits) if (loaded.has(hit.page)) paintBoxes(sheet(hit.page), [hit.box], PX_PER_PT, "de-found");
   }

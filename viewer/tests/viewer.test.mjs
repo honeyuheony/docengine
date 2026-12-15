@@ -413,6 +413,53 @@ test("REQ-ENG-047 dual-mode xlsx defaults to page view and switches to CSS sheet
   await page.close();
 });
 
+test("REQ-UI-003 REQ-VIEW-042 searching while in flow view switches dual-mode package back to pages and shows results in Chromium and Firefox", async () => {
+  const gecko = await firefox.launch({ executablePath: FIREFOX });
+  try {
+    for (const target of [browser, gecko]) {
+      const { page, errors } = await open("package=/dual/", {}, target);
+      await page.waitForSelector("body[data-ready=true][data-view=pages]", { timeout: 20000 });
+      await page.click("#view-flow");
+      await page.waitForSelector("body[data-view=flow][data-flow-ready=true]", { timeout: 20000 });
+
+      await page.fill("#query", "없는검색어");
+      await page.click("#search button[type=submit]");
+      await page.waitForFunction(() => document.getElementById("count")?.textContent === "0건", null, { timeout: 5000 });
+      assert.equal(await page.getAttribute("body", "data-view"), "flow");
+
+      await page.fill("#query", "둘째쪽검색어");
+      await page.click("#search button[type=submit]");
+      await page.waitForFunction(() => document.getElementById("count")?.textContent === "1건", null, { timeout: 5000 });
+      await page.waitForTimeout(300);
+
+      const state = await page.evaluate(() => {
+        const results = document.getElementById("results");
+        const found = document.querySelectorAll('.page[data-page="2"] .de-found');
+        return {
+          view: document.body.dataset.view,
+          pagesPressed: document.getElementById("view-pages")?.getAttribute("aria-pressed"),
+          flowPressed: document.getElementById("view-flow")?.getAttribute("aria-pressed"),
+          currentPage: document.getElementById("page")?.value,
+          resultsVisible: Boolean(results && results.getClientRects().length > 0),
+          foundOnPage2: found.length,
+          foundVisible: Array.from(found).some((el) => el.getClientRects().length > 0),
+        };
+      });
+      assert.equal(state.view, "pages");
+      assert.equal(state.pagesPressed, "true");
+      assert.equal(state.flowPressed, "false");
+      assert.equal(state.currentPage, "2");
+      assert.equal(state.resultsVisible, true);
+      assert.ok(state.foundOnPage2 >= 1);
+      assert.equal(state.foundVisible, true);
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+  } finally {
+    await gecko.close();
+  }
+});
+
 test("REQ-UI-008 sandboxed flow view blocks scripts, inline events, javascript URLs and top navigation", async () => {
   const { page } = await open("package=/hostile/");
   await page.waitForSelector("body[data-ready=true][data-flow-ready=true]", { timeout: 20000 });
