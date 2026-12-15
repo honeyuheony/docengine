@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import io
 import json
 import re
 import tarfile
@@ -41,6 +42,17 @@ TAR_END = b"\0" * 1024
 CHUNK_CEILING_MIN = 80
 CHUNK_CEILING_MAX = 10_000
 VALID_CHUNK_TABLE_FORMATS: frozenset[str] = frozenset({"md", "key_value"})
+VALID_IMAGE_FORMATS: frozenset[str] = frozenset({"original", "webp"})
+#: 요청자 실측값, 이 저장소에서 다시 재지 않음(긴 변 2000·품질 85·6,000만 화소).
+DEFAULT_IMAGE_MAX_SIDE = 2000
+IMAGE_MAX_SIDE_MIN = 256
+IMAGE_MAX_SIDE_MAX = 8192
+DEFAULT_IMAGE_QUALITY = 85
+IMAGE_QUALITY_MIN = 1
+IMAGE_QUALITY_MAX = 100
+#: 요청자 실측값, 이 저장소에서 다시 재지 않음. 디코딩 메모리 보호 상한(6,000만 화소).
+IMAGE_MAX_PIXELS = 60_000_000
+WEBP_TARGET_MEDIA_TYPES: frozenset[str] = frozenset({"image/png", "image/jpeg", "image/bmp", "image/tiff"})
 _INT_PATTERN = re.compile(r"[+-]?\d+")
 
 
@@ -114,6 +126,87 @@ DEFAULT_CHUNK_OPTIONS = ChunkOptions()
 
 
 PackageEncoding = Literal["identity", "gzip"]
+ImageFormat = Literal["original", "webp"]
+
+
+@dataclass(frozen=True)
+class ImageOptions:
+    format: ImageFormat = "original"
+    max_side: int = DEFAULT_IMAGE_MAX_SIDE
+    quality: int = DEFAULT_IMAGE_QUALITY
+
+
+DEFAULT_IMAGE_OPTIONS = ImageOptions()
+
+
+def _require_pillow_webp() -> None:
+    """image_format=webp 요청 시 변환 시작 전에 Pillow와 WebP 인코더 지원 여부를 확인한다(C2-4)."""
+    try:
+        from PIL import Image as _pil_image  # noqa: F401
+        from PIL import ImageOps as _pil_image_ops  # noqa: F401
+        from PIL import features as pil_features
+    except ImportError as error:
+        raise ParseError(
+            ErrorCode.MISSING_COMPONENT,
+            "image_format=webp에는 Pillow(image extras)가 필요하다",
+        ) from error
+    if not pil_features.check("webp"):
+        raise ParseError(ErrorCode.MISSING_COMPONENT, "설치된 Pillow가 WebP 인코딩을 지원하지 않는다")
+
+
+def transcode_image_to_webp(
+    data: bytes,
+    media_type: str,
+    *,
+    max_side: int = DEFAULT_IMAGE_MAX_SIDE,
+    quality: int = DEFAULT_IMAGE_QUALITY,
+) -> tuple[bytes, str]:
+    """대상 래스터 그림을 C2-4 6단계 순서로 WebP 축소한다. 실패하거나 커지면 원본을 그대로 돌려준다."""
+    if media_type not in WEBP_TARGET_MEDIA_TYPES:
+        return data, media_type
+    from PIL import Image as PilImage
+    from PIL import ImageOps
+
+    try:
+        # (1) Pillow로 연다(픽셀은 아직 풀지 않는다).
+        with PilImage.open(io.BytesIO(data)) as opened:
+            # (2) 가로×세로가 6,000만 화소를 넘으면 디코딩 전에 원본을 유지한다.
+            width, height = opened.size
+            if width * height > IMAGE_MAX_PIXELS:
+                return data, media_type
+            # (3) EXIF 회전을 먼저 반영한다.
+            img = ImageOps.exif_transpose(opened)
+            try:
+                # (4) 긴 변이 image_max_side보다 크면 비율을 지켜 LANCZOS로 줄인다.
+                w, h = img.size
+                long_side = max(w, h)
+                if long_side > max_side:
+                    scale = max_side / long_side
+                    resized = img.resize(
+                        (max(1, round(w * scale)), max(1, round(h * scale))), PilImage.Resampling.LANCZOS
+                    )
+                    if img is not opened:
+                        img.close()
+                    img = resized
+                # (5) 알파가 있으면 RGBA, 없으면 RGB로 바꿔 품질 image_quality의 WebP로 인코딩한다.
+                target_mode = "RGBA" if img.has_transparency_data else "RGB"
+                if img.mode != target_mode:
+                    converted = img.convert(target_mode)
+                    if img is not opened:
+                        img.close()
+                    img = converted
+                out = io.BytesIO()
+                img.save(out, format="WEBP", quality=quality)
+                encoded = out.getvalue()
+            finally:
+                if img is not opened:
+                    img.close()
+    except Exception:  # noqa: BLE001 - 계약 C2-4: 열기·풀기·인코딩 실패 시 원본을 유지한다
+        return data, media_type
+    # (6) 결과가 원본 이상의 바이트면 원본을 둔다.
+    if len(encoded) >= len(data):
+        return data, media_type
+    return encoded, "image/webp"
 
 
 @dataclass(frozen=True)
@@ -129,6 +222,7 @@ class ConvertForm:
     chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS
     package_encoding: PackageEncoding = "identity"
     include_index: bool = False
+    image_options: ImageOptions = DEFAULT_IMAGE_OPTIONS
 
     def engine_options(self) -> EngineOptions:
         return EngineOptions(
@@ -156,6 +250,24 @@ async def parse_convert_form(form: Any) -> ConvertForm:
         parse_enum_field(form, "package_encoding", default="identity", allowed=PACKAGE_ENCODINGS),
     )
     include_index = parse_bool_field(form, "include_index", default=False)
+    image_options = ImageOptions(
+        format=cast(
+            ImageFormat,
+            parse_enum_field(form, "image_format", default="original", allowed=VALID_IMAGE_FORMATS),
+        ),
+        max_side=parse_int_field(
+            form,
+            "image_max_side",
+            default=DEFAULT_IMAGE_MAX_SIDE,
+            minimum=IMAGE_MAX_SIDE_MIN,
+            maximum=IMAGE_MAX_SIDE_MAX,
+        ),
+        quality=parse_int_field(
+            form, "image_quality", default=DEFAULT_IMAGE_QUALITY, minimum=IMAGE_QUALITY_MIN, maximum=IMAGE_QUALITY_MAX
+        ),
+    )
+    if image_options.format == "webp":
+        _require_pillow_webp()
     if "chunks" in outputs:
         chunk_options = ChunkOptions(
             ceiling=parse_int_field(
@@ -181,6 +293,7 @@ async def parse_convert_form(form: Any) -> ConvertForm:
         chunk_options=chunk_options,
         package_encoding=package_encoding,
         include_index=include_index,
+        image_options=image_options,
     )
 
 
@@ -254,10 +367,13 @@ def stream_pooled_package_files(
     *,
     include_index: bool = False,
     entries_index: Mapping[str, dict[str, Any]] | None = None,
+    image_options: ImageOptions = DEFAULT_IMAGE_OPTIONS,
 ) -> Iterator[tuple[str, bytes]]:
     """정본 객체를 서버 힙에 올리지 않고 docengine.package 규칙과 바이트까지 같은 패키지 흐름을 만든다."""
     digests: dict[str, str] = {}
     page_images: dict[str, list[str]] = {}
+    use_webp = image_options.format == "webp"
+    prepared: dict[str, tuple[bytes, str]] = {}
 
     def recorded(name: str, content: bytes) -> tuple[str, bytes]:
         digests[name] = hashlib.sha256(content).hexdigest()
@@ -269,9 +385,21 @@ def stream_pooled_package_files(
         refs_on_page: list[str] = []
         seen_on_page: set[str] = set()
         new_images: list[tuple[str, bytes]] = []
+        page_image_view: Mapping[str, tuple[bytes, str]] = prepared if use_webp else images
         for item in iter_draw_items(page.items):
             if isinstance(item, Image) and item.ref in images:
-                data, media_type = images[item.ref]
+                if use_webp:
+                    if item.ref not in prepared:
+                        raw_img, raw_mt = images[item.ref]
+                        prepared[item.ref] = transcode_image_to_webp(
+                            raw_img,
+                            raw_mt,
+                            max_side=image_options.max_side,
+                            quality=image_options.quality,
+                        )
+                    data, media_type = prepared[item.ref]
+                else:
+                    data, media_type = images[item.ref]
                 image_name = _image_name(item.ref, media_type)
                 if image_name not in seen_on_page:
                     seen_on_page.add(image_name)
@@ -280,7 +408,7 @@ def stream_pooled_package_files(
                     stored.add(item.ref)
                     new_images.append((image_name, data))
         page_images[str(page.page)] = refs_on_page
-        yield recorded(f"pages/{page.page:04d}.svg", page_svg(page, images, _relative_href).encode("utf-8"))
+        yield recorded(f"pages/{page.page:04d}.svg", page_svg(page, page_image_view, _relative_href).encode("utf-8"))
         for image_name, data in new_images:
             yield recorded(image_name, data)
     tail, complete_meta = finish_tail()
@@ -356,6 +484,7 @@ def package_tar_chunks(
     *,
     package_encoding: str = "identity",
     include_index: bool = False,
+    image_options: ImageOptions = DEFAULT_IMAGE_OPTIONS,
     seal: Callable[[str, bytes], bytes] | None = None,
     guard: Callable[[Iterator[tuple[str, bytes]]], Iterator[tuple[str, bytes]]] | None = None,
 ) -> Iterator[bytes]:
@@ -368,6 +497,7 @@ def package_tar_chunks(
         finish_tail,
         include_index=include_index,
         entries_index=entries_index,
+        image_options=image_options,
     )
     if guard is not None:
         files = guard(files)

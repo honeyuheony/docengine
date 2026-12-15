@@ -134,7 +134,14 @@ SEND_GRACE_SECONDS = 10.0
 #: 자리·공유 결과를 기다리다 멈춤 요청을 알아채는 주기. 검증 안 됨: 사람이 느끼지 못할 만큼 짧게 잡은 값.
 WAIT_POLL_SECONDS = 0.05
 Converted = tuple[Canonical, dict[str, tuple[bytes, str]]]
-_MEDIA_TYPES = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "bmp": "image/bmp", "svg": "image/svg+xml"}
+_MEDIA_TYPES = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "gif": "image/gif",
+    "bmp": "image/bmp",
+    "svg": "image/svg+xml",
+    "webp": "image/webp",
+}
 
 ENV_MAX_ACTIVE = "DOCENGINE_SERVER_MAX_ACTIVE"
 ENV_MAX_WAITING = "DOCENGINE_SERVER_MAX_WAITING"
@@ -1444,6 +1451,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 finish_package_tail,
                 package_encoding=parsed.package_encoding,
                 include_index=parsed.include_index,
+                image_options=parsed.image_options,
                 seal=seal,
                 guard=work.guarded,
             )
@@ -1607,6 +1615,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 chunk_options=parsed.chunk_options,
                 package_encoding=parsed.package_encoding,
                 include_index=parsed.include_index,
+                image_options=parsed.image_options,
                 request_id=log_ctx.request_id if log_ctx is not None else None,
             )
             if log_ctx is not None:

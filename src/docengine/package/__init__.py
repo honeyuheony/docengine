@@ -52,7 +52,14 @@ NONCE_BYTES = 12
 PACKAGE_ENCODINGS = frozenset({"identity", "gzip"})
 GZIP_COMPRESSLEVEL = 6
 _UNCOMPRESSED_ENTRIES = frozenset({"head.json", "complete.json", "error.json"})
-_EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/bmp": "bmp", "image/svg+xml": "svg"}
+_EXTENSIONS = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/gif": "gif",
+    "image/bmp": "bmp",
+    "image/svg+xml": "svg",
+    "image/webp": "webp",
+}
 
 
 def is_gzip_entry(name: str, package_encoding: str) -> bool:

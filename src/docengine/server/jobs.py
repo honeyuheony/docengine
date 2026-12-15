@@ -27,7 +27,9 @@ from docengine.model.versions import parse_signature, view_signature
 from docengine.package import file_sealer, stream_head
 from docengine.server.outputs import (
     DEFAULT_CHUNK_OPTIONS,
+    DEFAULT_IMAGE_OPTIONS,
     ChunkOptions,
+    ImageOptions,
     PackageEncoding,
     output_of,
     outputs_body,
@@ -93,6 +95,7 @@ class _JobRecord:
     chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS
     package_encoding: PackageEncoding = "identity"
     include_index: bool = False
+    image_options: ImageOptions = DEFAULT_IMAGE_OPTIONS
     status: str = "queued"
     created_at: str = ""
     started_at: str | None = None
@@ -276,6 +279,7 @@ class JobStore:
         chunk_options: ChunkOptions = DEFAULT_CHUNK_OPTIONS,
         package_encoding: PackageEncoding = "identity",
         include_index: bool = False,
+        image_options: ImageOptions = DEFAULT_IMAGE_OPTIONS,
         request_id: str | None = None,
     ) -> dict[str, str]:
         self.ensure_started()
@@ -310,6 +314,7 @@ class JobStore:
                 chunk_options=chunk_options,
                 package_encoding=package_encoding,
                 include_index=include_index,
+                image_options=image_options,
                 status="queued",
                 created_at=now_iso,
             )
@@ -684,6 +689,7 @@ class JobStore:
                     finish_tail,
                     package_encoding=job.package_encoding,
                     include_index=job.include_index,
+                    image_options=job.image_options,
                     seal=seal,
                 ):
                     if job.stop_event.is_set():
