@@ -24,7 +24,7 @@ from starlette.testclient import TestClient
 
 from docengine import api
 from docengine.engines import EngineOptions, run
-from docengine.model import FontClass, GlyphRun, Page
+from docengine.model import Anchor, Element, FontClass, GlyphRun, Kind, Method, Page
 from docengine.package import build_package, encrypt_package, is_gzip_entry
 from docengine.review import CSP, VIEWER_APP
 from docengine.server import ServerConfig, create_app
@@ -315,13 +315,29 @@ def _extract_raw_tar(tar_bytes: bytes) -> dict[str, bytes]:
 class _ViewerStaticServer:
     """viewer/dist/app과 메모리 패키지를 엄격한 CSP 헤더로 내주는 시험용 로컬 HTTP 서버."""
 
-    def __init__(self, packages: dict[str, dict[str, bytes]]) -> None:
+    def __init__(
+        self,
+        packages: dict[str, dict[str, bytes]],
+        *,
+        extra_routes: dict[str, tuple[bytes, str]] | None = None,
+    ) -> None:
         self._packages = packages
+        self.beacons: list[str] = []
+        beacons = self.beacons
+        routes = extra_routes or {}
         app_root = VIEWER_APP
 
         class _Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:
-                path = self.path.split("?", 1)[0]
+                path, _, query = self.path.partition("?")
+                if path == "/beacon":
+                    beacons.append(f"?{query}" if query else "")
+                    self._send(200, b"<p>beacon</p>", "text/html; charset=utf-8")
+                    return
+                if path in routes:
+                    body, ctype = routes[path]
+                    self._send(200, body, ctype)
+                    return
                 if path.startswith("/app/"):
                     name = path.removeprefix("/app/")
                     target = app_root / name
@@ -715,21 +731,93 @@ def test_dual_mode_ods_switches_between_pages_and_css_sheet_tabs(browser: Any) -
             page.close()
 
 
-def test_flow_view_blocks_scripts_inline_events_javascript_urls_and_top_navigation(browser: Any) -> None:
-    hostile_html = (
-        b'<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="flow.css"></head><body>'
-        b'<script>window.parent.document.title="pwned-script";document.body.dataset.ran="1";</script>'
-        b'<img id="badimg" src="data:image/png;base64,invalid" onerror="window.parent.document.title=\'pwned-onerror\'">'
-        b'<a id="jslink" href="javascript:window.parent.document.title=\'pwned-js\'">js</a>'
-        b'<a id="toplink" target="_top" href="/app/index.html?escaped=1">top</a>'
-        b"</body></html>"
+def test_dual_mode_search_from_flow_view_switches_to_pages_and_shows_results(browser: Any) -> None:
+    parsed = run(_sample_three_sheet_xlsx(), "sheets.xlsx", EngineOptions()).result()
+    anchored = (
+        Element(
+            id="search-p1",
+            kind=Kind.PARAGRAPH,
+            source_address="p1",
+            method=Method.SOURCE_STRUCTURE,
+            text="첫쪽검색어",
+            anchors=(Anchor(page=1, boxes=((40.0, 48.0, 140.0, 64.0),)),),
+        ),
+        Element(
+            id="search-p2",
+            kind=Kind.PARAGRAPH,
+            source_address="p2",
+            method=Method.SOURCE_STRUCTURE,
+            text="둘째쪽검색어",
+            anchors=(Anchor(page=2, boxes=((40.0, 48.0, 150.0, 64.0),)),),
+        ),
     )
-    flow_css = b"a{display:inline-block;padding:8px}"
+    dual = dataclasses.replace(
+        parsed,
+        document=dataclasses.replace(parsed.document, body=(*parsed.document.body, *anchored)),
+        pages=_synthetic_pages(2),
+    )
+    raw_pkg = dict(build_package(dual, {}))
+
+    with _ViewerStaticServer({"/pkg/": raw_pkg}) as server:
+        page, requests, errors = _open_viewer(browser, server.origin, "/pkg/")
+        try:
+            page.wait_for_selector("body[data-ready=true][data-view=pages]", timeout=15_000)
+            page.click("#view-flow")
+            page.wait_for_selector("body[data-view=flow][data-flow-ready=true]", timeout=15_000)
+
+            page.fill("#query", "존재하지않는검색어")
+            page.click("#search button[type=submit]")
+            page.wait_for_function("() => document.getElementById('count')?.textContent === '0건'", timeout=5_000)
+            assert page.get_attribute("body", "data-view") == "flow"
+
+            page.fill("#query", "둘째쪽검색어")
+            page.click("#search button[type=submit]")
+            page.wait_for_function("() => document.getElementById('count')?.textContent === '1건'", timeout=5_000)
+            page.wait_for_timeout(300)
+
+            state = page.evaluate(
+                """() => {
+                    const results = document.getElementById('results');
+                    const found = document.querySelectorAll('.page[data-page="2"] .de-found');
+                    const flow = document.querySelector('iframe.flow');
+                    return {
+                        view: document.body.dataset.view,
+                        pagesPressed: document.getElementById('view-pages')?.getAttribute('aria-pressed'),
+                        flowPressed: document.getElementById('view-flow')?.getAttribute('aria-pressed'),
+                        currentPage: document.getElementById('page')?.value,
+                        count: document.getElementById('count')?.textContent,
+                        resultsVisible: Boolean(results && results.getClientRects().length > 0),
+                        resultsText: results ? results.innerText.trim() : '',
+                        foundOnPage2: found.length,
+                        foundVisible: Array.from(found).some((el) => el.getClientRects().length > 0),
+                        flowDisplay: flow ? getComputedStyle(flow).display : null,
+                    };
+                }"""
+            )
+            assert state["view"] == "pages"
+            assert state["pagesPressed"] == "true"
+            assert state["flowPressed"] == "false"
+            assert state["currentPage"] == "2"
+            assert state["count"] == "1건"
+            assert state["resultsVisible"] is True
+            assert "2쪽" in state["resultsText"]
+            assert state["foundOnPage2"] >= 1
+            assert state["foundVisible"] is True
+            assert state["flowDisplay"] == "none"
+
+            outside = [u for u in requests if not u.startswith((f"{server.origin}/", "blob:", "data:"))]
+            assert outside == []
+            assert errors == []
+        finally:
+            page.close()
+
+
+def _build_hostile_pkg(flow_html: bytes, flow_css: bytes) -> dict[str, bytes]:
     head_bytes = json.dumps({"mode": "vector", "package_version": "1.0", "page_sizes": []}).encode("utf-8")
     search_bytes = b'{"pages":[]}'
     files_map = {
         "head.json": head_bytes,
-        "flow.html": hostile_html,
+        "flow.html": flow_html,
         "flow.css": flow_css,
         "search.json": search_bytes,
     }
@@ -737,10 +825,53 @@ def test_flow_view_blocks_scripts_inline_events_javascript_urls_and_top_navigati
     files_map["complete.json"] = json.dumps(
         {"page_count": 0, "page_sizes": [], "toc": [], "files": digests, "flow_images": []}
     ).encode("utf-8")
+    return files_map
 
-    with _ViewerStaticServer({"/pkg/": files_map}) as server:
-        page, _, _ = _open_viewer(browser, server.origin, "/pkg/")
+
+def test_flow_view_blocks_scripts_inline_events_javascript_urls_and_top_navigation(browser: Any) -> None:
+    evil_js = (
+        b'document.body.dataset.sameOriginScript = "1";\n'
+        b'try { window.parent.document.title = "pwned-same-origin-script"; } catch (e) {}\n'
+        b'fetch("/beacon?same-origin-script").catch(() => {});\n'
+        b'try { window.open("/beacon?window-open", "_blank"); } catch (e) {}\n'
+        b'const btn = document.getElementById("openbtn");\n'
+        b'if (btn) btn.addEventListener("click", () => { try { window.open("/beacon?window-open-click", "_blank"); } catch (e) {} });\n'
+    )
+    hostile_html = (
+        b'<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="flow.css"></head><body>'
+        b'<script>window.parent.document.title="pwned-script";document.body.dataset.ran="1";</script>'
+        b'<script src="/evil.js"></script>'
+        b'<img id="badimg" src="data:image/png;base64,invalid" onerror="window.parent.document.title=\'pwned-onerror\'">'
+        b'<a id="jslink" href="javascript:window.parent.document.title=\'pwned-js\'">js</a>'
+        b'<a id="toplink" target="_top" href="/app/index.html?escaped=1">top</a>'
+        b'<a id="popuplink" target="_blank" href="/beacon?popup">popup</a>'
+        b'<button id="openbtn" type="button">open</button>'
+        b'<form id="evilform" action="/beacon" method="get">'
+        b'<input type="hidden" name="src" value="form">'
+        b'<button id="formbtn" type="submit">submit</button>'
+        b"</form>"
+        b"</body></html>"
+    )
+    meta_refresh_html = (
+        b'<!DOCTYPE html><html><head><meta charset="utf-8">'
+        b'<meta http-equiv="refresh" content="0;url=/beacon?meta-refresh">'
+        b'<link rel="stylesheet" href="flow.css"></head><body><p>meta</p></body></html>'
+    )
+    flow_css = b"a,button{display:inline-block;padding:8px;margin:4px}"
+    combo_pkg = _build_hostile_pkg(hostile_html, flow_css)
+    meta_pkg = _build_hostile_pkg(meta_refresh_html, flow_css)
+
+    with _ViewerStaticServer(
+        {"/pkg/": combo_pkg, "/meta/": meta_pkg},
+        extra_routes={"/evil.js": (evil_js, "text/javascript; charset=utf-8")},
+    ) as server:
+        context = browser.new_context(viewport={"width": 1280, "height": 800})
+        popups: list[str] = []
+        context.on("page", lambda p: popups.append(p.url))
+        page = context.new_page()
+        popups.clear()
         try:
+            page.goto(f"{server.origin}/app/index.html?package=/pkg/")
             page.wait_for_selector("body[data-ready=true], #status:not([hidden])", timeout=15_000)
             assert page.get_attribute("body", "data-flow-ready") == "true"
             before_url = page.url
@@ -749,20 +880,41 @@ def test_flow_view_blocks_scripts_inline_events_javascript_urls_and_top_navigati
             )
             assert sandbox_tokens == ["allow-same-origin"]
 
-            jx, jy = _iframe_element_center(page, "#jslink")
-            page.mouse.click(jx, jy)
-            tx, ty = _iframe_element_center(page, "#toplink")
-            page.mouse.click(tx, ty)
-            page.wait_for_timeout(150)
+            for selector in ("#jslink", "#toplink", "#popuplink", "#openbtn", "#formbtn"):
+                cx, cy = _iframe_element_center(page, selector)
+                page.mouse.click(cx, cy)
+                page.wait_for_timeout(120)
+            page.wait_for_timeout(300)
 
             assert page.title() == "문서 보기"
             assert page.url == before_url
-            assert (
-                page.evaluate("() => document.querySelector('iframe.flow').contentDocument.body.dataset.ran ?? null")
-                is None
+            frame_state = page.evaluate(
+                """() => {
+                    const doc = document.querySelector('iframe.flow').contentDocument;
+                    return {
+                        url: doc ? doc.URL : null,
+                        ran: doc?.body?.dataset?.ran ?? null,
+                        sameOriginScript: doc?.body?.dataset?.sameOriginScript ?? null,
+                    };
+                }"""
             )
+            assert frame_state["url"] == "about:srcdoc"
+            assert frame_state["ran"] is None
+            assert frame_state["sameOriginScript"] is None
+            assert popups == []
+            assert server.beacons == []
+
+            # CSP가 허용하는 <meta http-equiv="refresh"> 자동 이동도 sandbox(allow-scripts 부재)가 차단한다.
+            page.goto(f"{server.origin}/app/index.html?package=/meta/")
+            page.wait_for_selector("body[data-ready=true][data-flow-ready=true]", timeout=15_000)
+            page.wait_for_timeout(600)
+            assert (
+                page.evaluate("() => document.querySelector('iframe.flow').contentDocument?.URL ?? null")
+                == "about:srcdoc"
+            )
+            assert server.beacons == []
         finally:
-            page.close()
+            context.close()
 
 
 def test_tampered_flow_css_and_corrupt_gzip_show_package_corrupt(browser: Any) -> None:

@@ -49,7 +49,10 @@ default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: da
    - `sandbox` 속성은 정확히 단일 토큰 `"allow-same-origin"`만 두고 `allow-scripts`·`allow-top-navigation`·`allow-forms`·`allow-popups`를 일절 넣지 않습니다.
    - `fetchFile`로 `flow.html`·`flow.css`·`flow_images`를 받아 복호화·gzip 해제·SHA-256 검증을 마친 뒤, `flow_images`는 `blob:` URL로 치환해 `srcdoc`에 넣고, 틀의 `load` 뒤 `new frame.contentWindow.CSSStyleSheet()`·`replaceSync(cssText)`·`frame.contentDocument.adoptedStyleSheets = [styleSheet]`로 스타일을 적용합니다.
    - 이 방식은 `src/` 수정과 CSP 완화 없이 평문·`gzip`·AES-256-GCM 암호화·`docengine review` 환경 모두에서 Chromium과 Firefox 양쪽 콘솔 오류 0건으로 동작합니다.
-   - **스크립트 없는 격리 불변식 검증**: 악성 `flow.html`(`<script>`, `<img onerror=...>`, `javascript:` 링크, `<a target="_top">`)을 담은 정상 해시 패키지로 시험(`test_flow_view_blocks_scripts_inline_events_javascript_urls_and_top_navigation`, `viewer.test.mjs` 23번)을 돌려 네 가지 공격이 모두 차단되고 `sandbox` 토큰이 정확히 `["allow-same-origin"]`임을 실제 브라우저로 확인했습니다.
+   - **스크립트 없는 격리 불변식 검증(CSP와 `sandbox` 역할 구분)**:
+     - 뷰어 CSP(`script-src 'self'`)는 인라인 `<script>`, `<img onerror=...>`, `javascript:` URL을 차단합니다(검토자의 `csp_only_probe.out` 확인대로 `sandbox="allow-same-origin allow-scripts"`로 넓혀도 이 세 가지는 CSP만으로 막힙니다).
+     - `sandbox="allow-same-origin"`(`allow-scripts`·`allow-forms`·`allow-popups`·`allow-top-navigation` 부재)은 CSP가 허용하는 같은 출처 `<script src="/evil.js">`, `<meta http-equiv="refresh">`, `<form>` 제출, `target="_blank"`·`window.open` 팝업, `target="_top"` 최상위 창 이동을 차단합니다.
+     - `viewer18` 초기 시험(`test_flow_view_blocks_scripts_inline_events_javascript_urls_and_top_navigation`, `viewer.test.mjs`)은 인라인 공격과 `target="_top"`만 다루어 `allow-scripts` 회귀를 토큰 문자열 비교로만 잡는 한계가 있었으며, `fix18` 후속 정리(8절)에서 CSP가 허용하는 위 공격을 모두 추가해 `sandbox` 토큰에 `allow-scripts`·`allow-forms`·`allow-popups`·`allow-top-navigation`을 더하면 Chromium·Firefox 양쪽에서 행동 단언이 실패함을 확인했습니다.
 
 ### 3.2 `sandbox="" srcdoc` 외부 클라이언트용 `data:` 그림 실측 근거
 
@@ -112,3 +115,19 @@ default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: da
 - **범위 밖 문서 문구**: `README.md` 132행의 「기본 뷰어(`viewer/`)는 `identity` 패키지만 연다」는 이번 노드에서 `gzip` 해제를 지원하게 되어 사실과 달라졌으나, 허용 수정 파일 범위 밖이므로 건드리지 않았습니다. 후속 정리 노드에서 갱신이 필요합니다.
 - **브라우저 최소 판**: `DecompressionStream("gzip")`과 `CSSStyleSheet`·`adoptedStyleSheets`는 Chrome 80+·Firefox 113+ 표준 기능이며, `viewer/build.mjs`가 대상으로 삼은 `chrome120`·`firefox115` 이상에서 동작함을 실제 Chromium과 Firefox로 확인했습니다. 그보다 오래된 브라우저에서는 확인하지 못했습니다.
 - **병렬 노드 범위**: `sig18`의 문서별 `view_signature` 접미사와 `/v1/health` 조판기 필드는 이 노드의 범위 밖이므로 확인하지 못했습니다.
+
+## 8. fix18 후속 정리
+
+`viewer18` 검토에서 제기된 ordinary 지적 2건을 `mission/fix18` 브랜치(`4bf4dae`, `17a275b`)에서 고치고 검증했습니다.
+
+1. **흐름 보기 중 검색 시 쪽 보기 전환 (`4bf4dae`)**:
+   - **원인**: 쪽과 흐름 보기가 함께 있는 패키지에서 흐름 보기 상태(`viewMode === "flow"`)로 검색하면 `runSearch`가 `goTo`를 불렀으나 `goTo`가 흐름 보기에서 바로 돌아가고 `.side`가 `app.css`에서 숨겨져 화면에 변화가 없었습니다.
+   - **수정**: `viewer/src/app/app.ts`의 `runSearch`와 검색 결과 버튼 처리기에서 검색 결과가 있고 쪽이 있으면 `setView("pages")`로 전환한 뒤 `goTo`·`.de-found` 강조를 실행하도록 고쳤습니다(검색 결과가 0건이면 `#count`만 `0건`으로 갱신하고 흐름 보기를 유지).
+   - **검증**: 수정 전 빌드에서 `tests/unit/test_viewer_flow.py::test_dual_mode_search_from_flow_view_switches_to_pages_and_shows_results`와 `viewer/tests/viewer.test.mjs` 신규 시험이 `flow != pages`로 단언 실패(`data/mission18/fix18/red_search_in_flow.txt`, `red_viewer_search_in_flow.txt`)했고, 수정·빌드 뒤 Chromium·Firefox 양쪽에서 통과했습니다(`data/mission18/fix18/green_search_in_flow.txt`, `green_viewer_search_in_flow.txt`).
+2. **격리 틀 악의 시험 보강 및 3.1절 CSP·`sandbox` 구분 정정 (`17a275b`)**:
+   - **수정**: `tests/unit/test_viewer_flow.py`, `viewer/tests/make_fixture.py`, `viewer/tests/viewer.test.mjs`의 악의 `flow.html` 시험에 뷰어 CSP가 허용하는 같은 출처 `<script src="/evil.js">`, `<meta http-equiv="refresh" content="0;url=/beacon?meta-refresh">`, `<form action="/beacon">` 제출, `<a target="_blank">` 및 `window.open` 팝업을 추가해 Chromium·Firefox 양쪽에서 차단됨을 검증했습니다. 또한 본 문서 3.1절에 CSP(`script-src 'self'`)가 막는 공격과 `sandbox="allow-same-origin"`이 막는 공격을 사실대로 구분해 고쳤습니다.
+   - **실행 중 `sandbox` 덮어쓰기 변이 검증**: `data/mission18/fix18/verify_sandbox_mutations.mjs`(원자료 `sandbox_mutation_results.json`, `sandbox_mutation.out`)로 실행 중 `app.js`의 `"allow-same-origin"`을 `allow-scripts`, `allow-forms`, `allow-popups`, `allow-top-navigation`, `allow-scripts allow-popups` 5종으로 덮어썼을 때, 토큰 문자열 비교 없이 행동 단언만으로도 Chromium·Firefox 2개 브라우저 × 5종 변이(총 10건)가 전부 실패함을 확인했습니다.
+3. **시험 결과**:
+   - `npm --prefix viewer run test:acceptance`: `24 passed, 0 failed` (`data/mission18/fix18/viewer_acceptance.out`).
+   - `tests/unit/test_viewer_flow.py` + `tests/unit/test_review_browser.py`: `28 passed` (`data/mission18/fix18/viewer_pytest.out`).
+   - `npm --prefix viewer run typecheck`(`tsc --noEmit`), `ruff check`·`ruff format --check`, `mypy src` 오류 0건, 공통 `check` 93건 통과.

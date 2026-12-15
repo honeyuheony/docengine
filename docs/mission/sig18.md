@@ -20,7 +20,7 @@
 | 끝선 | 결과 | 근거 |
 |---|---|---|
 | `c1`: 계약 C4-1·A7-2(`head.json`의 `view_signature`가 흐름 보기 유무와 실제 LibreOffice 조판 여부에 따라 계약 5종 예시와 일치) | 통과 | `src/docengine/model/versions.py`, `src/docengine/package/__init__.py`, `src/docengine/engines/render/pages.py`, `src/docengine/server/{pool,outputs,__init__,jobs}.py`, `tests/acceptance/test_req_srv_043_office_renderer_signature.py`(`green_on_head.txt` 5 passed), `data/mission18/sig18/live_server_result.json`(포트 `18192` 실서버 10건 전부 통과·`/v1/jobs` 바이트 일치) |
-| `c2`: 계약 C4-2·C4-3·A7-1(`/v1/health` 새 키 3종, `DOCENGINE_OFFICE_RENDERER=none` 시 LibreOffice 미호출 및 `RENDER_DEGRADED` 흐름 보기, 잘못된 값 시작 거부, `120df55` 실패 → 현재 통과) | 통과 | `src/docengine/engines/render/backends.py`, `src/docengine/server/{__init__,pool}.py`, `docs/spec/openapi.yaml`, `tests/unit/server/test_config.py`, `tests/acceptance/test_req_srv_043_office_renderer_signature.py`. `120df55` 사본에서 5건 전부 단언 실패(`data/mission18/sig18/red_on_120df55.txt`) → 현재 브랜치에서 5건 전부 통과(`data/mission18/sig18/green_on_head.txt`) |
+| `c2`: 계약 C4-2·C4-3·A7-1(`/v1/health` 새 키 3종, `DOCENGINE_OFFICE_RENDERER=none` 시 LibreOffice 미호출 및 `RENDER_DEGRADED` 흐름 보기, 잘못된 값 시작 거부, `120df55` 실패 → 현재 통과) | 통과 | `src/docengine/engines/render/backends.py`, `src/docengine/server/{__init__,pool}.py`, `docs/spec/openapi.yaml`, `tests/unit/server/test_config.py`, `tests/acceptance/test_req_srv_043_office_renderer_signature.py`. `120df55` 사본에서 5건 실패(단, 다섯 예시 실서버 시험은 `view_signature` 비교 전 `/v1/health` 단언에서 먼저 실패, `data/mission18/sig18/red_on_120df55.txt`) → 현재 브랜치에서 5건 전부 통과(`data/mission18/sig18/green_on_head.txt`) |
 | `check`: 공통 확인 명령 7개 적합성 시험과 전체 시험·정적 검사 | 통과 | `data/mission18/sig18/check.out`(`93 passed` in `41.73s`), `data/mission18/sig18/full_pytest.txt`(`3769 passed, 22 skipped` in `2248.42s`), `ruff check src tests tools`·`ruff format --check src tests tools`(429파일)·`mypy src`(162파일) 오류 0건 |
 
 ## 3. 구현 요약
@@ -81,7 +81,7 @@
 ## 5. 시험 결과와 바뀐 기존 기대값
 
 - **기준 커밋 `120df55` RED → 현재 브랜치 GREEN**:
-  - `data/mission18/sig18/red_on_120df55.txt`: `PYTHONPATH`로 `120df55` 사본에 대해 `tests/acceptance/test_req_srv_043_office_renderer_signature.py` 5건을 돌렸을 때 5건 전부 단언 실패(`5 failed in 2.79s`, `AssertionError` 및 `DID NOT RAISE ValueError`).
+  - `data/mission18/sig18/red_on_120df55.txt`: `PYTHONPATH`로 `120df55` 사본에 대해 `tests/acceptance/test_req_srv_043_office_renderer_signature.py` 5건을 돌렸을 때 5건이 실패했습니다(`5 failed in 2.79s`, `AssertionError` 및 `DID NOT RAISE ValueError`). 다만 다섯 예시 실서버 시험(`test_req_srv_043_c4_1_a7_2_live_servers_match_all_five_contract_examples_across_paths`)은 `head.json`의 문서별 `view_signature` 단언에 도달하기 전에 `/v1/health`의 `office_renderer` 단언에서 먼저 실패했습니다(문서별 서명 경로 자체의 변별력은 `47e5102` 사본 실행 및 검토자 변이 검증 `data/mission18/sig18-review/mutation2.txt`, 그리고 `fix18`의 부분 실패 분기 변이 검증으로 확인했습니다).
   - `data/mission18/sig18/green_on_head.txt`: 현재 브랜치에서 실제 `docengine-lo:26.2.6` 컨테이너를 지정해 5건 전부 통과(`5 passed in 9.51s`). 이 시험은 가짜 카운터 `soffice`로 `DOCENGINE_OFFICE_RENDERER=none`일 때 시작·`/v1/ready`(`probe.docx`)·`docx`·`xlsx`·`doc` 전 경로에서 LibreOffice 호출 횟수가 `0`임과, 켜짐 상태에서 `--version` 호출이 시작 시 정확히 `1`회임과, 보관(`retention_seconds=60`)·`InFlight` 동시 공유·`/v1/jobs`의 tar 바이트 일치를 함께 검증합니다.
 - **공통 확인 명령(`check`)**: `data/mission18/sig18/check.out` — `93 passed, 1 warning in 41.73s`.
 - **전체 시험(노드 끝 1회)**: `data/mission18/sig18/full_pytest.txt` — `3769 passed, 22 skipped, 1 warning in 2248.42s`.
@@ -96,6 +96,26 @@
   - `viewer/`와 기본 뷰어 시험은 건드리지 않았습니다. `head.json`의 기존 키는 모두 유지되며 `view_signature` 문자열 형식만 흐름 보기·LibreOffice 문서에 접미사가 붙습니다.
   - 라이브러리 `build_package`는 `view_signature`를 선택 인자로 넘기지 않으면 기존과 같이 키를 생략합니다.
   - 기존 `/v1/health`의 `layout_backend` 키는 계약 C4-2 범위 밖이므로 기존 값(`"unavailable"`)과 스키마를 유지했습니다.
+  - **계약 C0-2 허용 차이(지휘자 승인) — 부분 실패 정본 `engine_log`의 `layout_backend` 항목**: `src/docengine/engines/render/pages.py` 588~592행에서 LibreOffice가 만든 PDF를 쪽 모델로 옮기는 도중 부분 실패(`except ParseError`)가 발생했더라도 이미 1쪽 이상 내보낸(`ctx.guard.pages > 0`) 오피스 문서의 정본 `engine_log.engines`에 `EngineInfo(EngineRole.LAYOUT_BACKEND, output.backend, version)`를 기록합니다. 이는 0.0.4(`120df55`)와 비교해 부분 실패 문서의 `canonical.json`에 항목이 추가되는 변화이지만, 보관(`Retained`)·공유(`InFlight`) 경로가 스트리밍 `head.json`과 같은 `:lo<주판>.<부판>` 서명을 내는 데 필요해 지휘자가 계약 C0-2 허용 차이(`contract18.md` C0-2)로 승인했습니다. 0쪽으로 내려간 전체 실패 문서는 `ctx.guard.pages == 0`이므로 이 항목을 넣지 않으며 `:lo` 없는 `pm1:vo1:fl2`로 일치합니다.
 - **확인하지 못한 것**:
   - Windows·macOS 호스트에서의 실제 `soffice` `--version` 호출과 `WorkerPool` Windows `spawn` 경로는 리눅스 환경이라 실행하지 못했습니다(코드 수준에서 `hasattr(os, "getuid")`, `os.name == "posix"` 분기와 `_spawn_pool_worker_main` 환경 변수 전달은 반영했습니다).
   - `viewer18` 통합 및 말뭉치 전체 규모 바이트 비교는 후속 노드 범위이므로 실행하지 않았습니다.
+
+## 7. fix18 후속 정리
+
+`sig18` 검토에서 제기된 ordinary 1건과 minor 지적을 `mission/fix18` 브랜치(`c146d00`)에서 보강하고 검증했습니다.
+
+1. **LibreOffice 부분 실패(`pages.py:588-592`) 및 전체 실패 자동 시험 추가**:
+   - `tests/acceptance/test_req_srv_043_office_renderer_signature.py::test_req_srv_043_c4_1_libreoffice_partial_and_total_render_failure_signatures`를 추가했습니다.
+   - **부분 실패(1쪽 성공·2쪽 실패)**: 가짜 `soffice`가 1쪽을 정상 방출한 뒤 2쪽 적재에서 PDFium `ParseError`를 내는 2쪽 PDF를 돌려주도록 해 `src/docengine/engines/render/pages.py` 588~592행(`ctx.guard.pages > 0`)을 실행합니다. `partial.docx`(`pm1:vo1:lo26.2`)와 `partial.xlsx`(`pm1:vo1:fl2:lo26.2`) 모두 스트리밍(`shared: false`)·보관(`shared: true`)·`/v1/jobs` tar 바이트와 `view_signature`가 일치하고 정본 `engine_log.engines`에 `{"role": "layout_backend", "name": "libreoffice", "version": "26.2.6.3"}`와 `RENDER_DEGRADED` 경고가 들어 있음을 단언합니다.
+   - **분기 제거 변이 확인**: `PYTHONPATH` 사본에서 `pages.py` 588~592행을 지우고 같은 시험을 실행했을 때 스트리밍(`pm1:vo1:lo26.2`)과 보관(`pm1:vo1`)의 서명이 갈라져 단언 실패함을 확인했습니다(`data/mission18/fix18/mutation_partial_fail.txt`).
+   - **전체 조판 실패(0쪽)**: LibreOffice가 설치돼 `/v1/health`가 `office_renderer="libreoffice"`·`libreoffice_version="26.2.6.3"`을 돌려주지만 `soffice --convert-to`가 실패(종료 코드 1)하는 경우, `fail.docx`·`fail.xlsx`가 스트리밍·보관 양쪽에서 `:lo` 없이 `pm1:vo1:fl2`, `RENDER_DEGRADED`, `flow.html`·`flow.css`, `layout_backend` 미수록으로 일치함을 단언합니다.
+2. **`InFlight` 실제 공유 단언 보강**:
+   - `test_req_srv_043_c4_1_a7_2_live_servers_match_all_five_contract_examples_across_paths`의 `InFlight` 구간에서 지연 가짜 `soffice`(`convert_delay=0.6`)와 `threading.Barrier(2)`, 서버 구조화 JSON 로그 기록을 사용해 동시 요청 2건의 `POST /v1/convert` 로그 `shared` 값이 `[False, True]`이고 `soffice --convert-to` 호출이 정확히 `1`회임을 단언하도록 보강했습니다.
+3. **문서 보강**:
+   - `docs/spec/package.md`와 `docs/ops/README.md`에 LibreOffice가 있는데 조판이 실패한 문서(`:lo` 없이 `pm1:vo1:fl2`), 부분 실패 문서(`:lo<주판>.<부판>` 유지), `doc`·`ppt`·`xls` 서명(`:lo<판>` / 인쇄 영역 없는 `xls` `:fl2`), 판을 읽지 못한 경우(`unknown` 등, `:lo` 접미사 없음 및 재처리 대상 누락 주의)를 추가했습니다.
+   - 본 문서 2절·5절의 `120df55` 실패 설명을 다섯 예시 실서버 시험이 `/v1/health` 단언에서 먼저 실패한 사실대로 바로잡고, 6절 범위 밖 영향에 부분 실패 `engine_log` `layout_backend` 항목의 계약 C0-2 지휘자 승인 사실을 기록했습니다.
+4. **시험 결과**:
+   - `tests/acceptance/test_req_srv_04*.py`: `99 passed` (`data/mission18/fix18/test_req_srv_04x.out`).
+   - 공통 `check` 7개 파일: `93 passed` (`data/mission18/fix18/check.out`).
+   - `ruff check`·`ruff format --check`(431파일)·`mypy src`(162파일) 오류 0건.

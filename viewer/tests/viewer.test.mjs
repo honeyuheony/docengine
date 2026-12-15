@@ -17,6 +17,15 @@ const FIREFOX = process.env.DOCENGINE_FIREFOX ?? join(homedir(), ".cache/ms-play
 // 기본 뷰어 화면이 지켜야 하는 엄격한 콘텐츠 보안 정책(REQ-UI-008): 인라인 스크립트·바깥 요청 금지.
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'";
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp" };
+const EVIL_JS = [
+  'document.body.dataset.sameOriginScript = "1";',
+  'try { window.parent.document.title = "pwned-same-origin-script"; } catch (e) {}',
+  'fetch("/beacon?same-origin-script").catch(() => {});',
+  'try { window.open("/beacon?window-open", "_blank"); } catch (e) {}',
+  'const btn = document.getElementById("openbtn");',
+  'if (btn) btn.addEventListener("click", () => { try { window.open("/beacon?window-open-click", "_blank"); } catch (e) {} });',
+].join("\n");
+const beacons = [];
 let server;
 let origin;
 let browser;
@@ -25,6 +34,17 @@ let fixture;
 function serve(folders) {
   return createServer((request, response) => {
     const url = new URL(request.url, "http://x");
+    if (url.pathname === "/beacon") {
+      beacons.push(url.search);
+      response.writeHead(200, { "content-type": "text/html", "content-security-policy": CSP });
+      response.end("<p>beacon</p>");
+      return;
+    }
+    if (url.pathname === "/evil.js") {
+      response.writeHead(200, { "content-type": "text/javascript", "content-security-policy": CSP });
+      response.end(EVIL_JS);
+      return;
+    }
     for (const [prefix, folder] of Object.entries(folders)) {
       if (!url.pathname.startsWith(prefix)) continue;
       const path = normalize(join(folder, decodeURIComponent(url.pathname.slice(prefix.length))));
@@ -41,7 +61,7 @@ function serve(folders) {
 before(async () => {
   const out = mkdtempSync(join(tmpdir(), "docengine-viewer-"));
   fixture = JSON.parse(execFileSync("uv", ["run", "--project", join(ROOT, ".."), "python", join(ROOT, "tests/make_fixture.py"), out], { encoding: "utf-8" }));
-  server = serve({ "/app/": join(ROOT, "dist/app"), "/pkg/": join(out, "plain"), "/enc/": join(out, "enc"), "/bad/": join(out, "bad"), "/flow/": join(out, "flow"), "/grid/": join(out, "grid"), "/flowpic/": join(out, "flowpic"), "/dual/": join(out, "dual"), "/hostile/": join(out, "hostile"), "/t/": join(ROOT, "tests/pages") });
+  server = serve({ "/app/": join(ROOT, "dist/app"), "/pkg/": join(out, "plain"), "/enc/": join(out, "enc"), "/bad/": join(out, "bad"), "/flow/": join(out, "flow"), "/grid/": join(out, "grid"), "/flowpic/": join(out, "flowpic"), "/dual/": join(out, "dual"), "/hostile/": join(out, "hostile"), "/hostile-meta/": join(out, "hostile-meta"), "/t/": join(ROOT, "tests/pages") });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   origin = `http://127.0.0.1:${server.address().port}`;
   // 점수판과 같은 규칙으로 고른 경로. DOCENGINE_CHROMIUM이 없을 때만 여기서 uv를 부른다.
@@ -413,24 +433,104 @@ test("REQ-ENG-047 dual-mode xlsx defaults to page view and switches to CSS sheet
   await page.close();
 });
 
-test("REQ-UI-008 sandboxed flow view blocks scripts, inline events, javascript URLs and top navigation", async () => {
-  const { page } = await open("package=/hostile/");
-  await page.waitForSelector("body[data-ready=true][data-flow-ready=true]", { timeout: 20000 });
-  const beforeUrl = page.url();
-  const sandboxTokens = await page.evaluate(() => (document.querySelector("iframe.flow").getAttribute("sandbox") || "").trim().split(/\s+/));
-  assert.deepEqual(sandboxTokens, ["allow-same-origin"]);
-  for (const selector of ["#jslink", "#toplink"]) {
-    const pos = await page.evaluate((sel) => {
-      const frame = document.querySelector("iframe.flow");
-      const fr = frame.getBoundingClientRect();
-      const r = frame.contentDocument.querySelector(sel).getBoundingClientRect();
-      return { x: fr.left + r.left + r.width / 2, y: fr.top + r.top + r.height / 2 };
-    }, selector);
-    await page.mouse.click(pos.x, pos.y);
+test("REQ-UI-003 REQ-VIEW-042 searching while in flow view switches dual-mode package back to pages and shows results in Chromium and Firefox", async () => {
+  const gecko = await firefox.launch({ executablePath: FIREFOX });
+  try {
+    for (const target of [browser, gecko]) {
+      const { page, errors } = await open("package=/dual/", {}, target);
+      await page.waitForSelector("body[data-ready=true][data-view=pages]", { timeout: 20000 });
+      await page.click("#view-flow");
+      await page.waitForSelector("body[data-view=flow][data-flow-ready=true]", { timeout: 20000 });
+
+      await page.fill("#query", "없는검색어");
+      await page.click("#search button[type=submit]");
+      await page.waitForFunction(() => document.getElementById("count")?.textContent === "0건", null, { timeout: 5000 });
+      assert.equal(await page.getAttribute("body", "data-view"), "flow");
+
+      await page.fill("#query", "둘째쪽검색어");
+      await page.click("#search button[type=submit]");
+      await page.waitForFunction(() => document.getElementById("count")?.textContent === "1건", null, { timeout: 5000 });
+      await page.waitForTimeout(300);
+
+      const state = await page.evaluate(() => {
+        const results = document.getElementById("results");
+        const found = document.querySelectorAll('.page[data-page="2"] .de-found');
+        return {
+          view: document.body.dataset.view,
+          pagesPressed: document.getElementById("view-pages")?.getAttribute("aria-pressed"),
+          flowPressed: document.getElementById("view-flow")?.getAttribute("aria-pressed"),
+          currentPage: document.getElementById("page")?.value,
+          resultsVisible: Boolean(results && results.getClientRects().length > 0),
+          foundOnPage2: found.length,
+          foundVisible: Array.from(found).some((el) => el.getClientRects().length > 0),
+        };
+      });
+      assert.equal(state.view, "pages");
+      assert.equal(state.pagesPressed, "true");
+      assert.equal(state.flowPressed, "false");
+      assert.equal(state.currentPage, "2");
+      assert.equal(state.resultsVisible, true);
+      assert.ok(state.foundOnPage2 >= 1);
+      assert.equal(state.foundVisible, true);
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+  } finally {
+    await gecko.close();
   }
-  await page.waitForTimeout(150);
-  assert.equal(await page.title(), "문서 보기");
-  assert.equal(page.url(), beforeUrl);
-  assert.equal(await page.evaluate(() => document.querySelector("iframe.flow").contentDocument.body.dataset.ran ?? null), null);
-  await page.close();
+});
+
+test("REQ-UI-008 sandboxed flow view blocks same-origin script src, meta refresh, form submit, popups and top navigation in Chromium and Firefox", async () => {
+  const gecko = await firefox.launch({ executablePath: FIREFOX });
+  try {
+    for (const target of [browser, gecko]) {
+      beacons.length = 0;
+      const context = await target.newContext();
+      const popups = [];
+      const page = await context.newPage();
+      context.on("page", (p) => {
+        if (p !== page) popups.push(p.url());
+      });
+      await page.goto(`${origin}/app/index.html?package=/hostile/`);
+      await page.waitForSelector("body[data-ready=true][data-flow-ready=true]", { timeout: 20000 });
+      const beforeUrl = page.url();
+      const sandboxTokens = await page.evaluate(() => (document.querySelector("iframe.flow").getAttribute("sandbox") || "").trim().split(/\s+/));
+      assert.deepEqual(sandboxTokens, ["allow-same-origin"]);
+      for (const selector of ["#jslink", "#toplink", "#popuplink", "#openbtn", "#formbtn"]) {
+        const pos = await page.evaluate((sel) => {
+          const frame = document.querySelector("iframe.flow");
+          const fr = frame.getBoundingClientRect();
+          const r = frame.contentDocument.querySelector(sel).getBoundingClientRect();
+          return { x: fr.left + r.left + r.width / 2, y: fr.top + r.top + r.height / 2 };
+        }, selector);
+        await page.mouse.click(pos.x, pos.y);
+        await page.waitForTimeout(120);
+      }
+      await page.waitForTimeout(300);
+      assert.equal(await page.title(), "문서 보기");
+      assert.equal(page.url(), beforeUrl);
+      const frameState = await page.evaluate(() => {
+        const doc = document.querySelector("iframe.flow").contentDocument;
+        return {
+          url: doc?.URL ?? null,
+          ran: doc?.body?.dataset?.ran ?? null,
+          sameOriginScript: doc?.body?.dataset?.sameOriginScript ?? null,
+        };
+      });
+      assert.equal(frameState.url, "about:srcdoc");
+      assert.equal(frameState.ran, null);
+      assert.equal(frameState.sameOriginScript, null);
+      assert.deepEqual(popups, []);
+      assert.deepEqual(beacons, []);
+
+      await page.goto(`${origin}/app/index.html?package=/hostile-meta/`);
+      await page.waitForSelector("body[data-ready=true][data-flow-ready=true]", { timeout: 20000 });
+      await page.waitForTimeout(600);
+      assert.equal(await page.evaluate(() => document.querySelector("iframe.flow").contentDocument?.URL ?? null), "about:srcdoc");
+      assert.deepEqual(beacons, []);
+      await context.close();
+    }
+  } finally {
+    await gecko.close();
+  }
 });

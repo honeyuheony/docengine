@@ -17,7 +17,7 @@ from PIL import Image as PilImage
 
 from docengine.engines import EngineOptions, run
 from docengine.engines.hwp import convert
-from docengine.model import FontClass, GlyphRun, Page
+from docengine.model import Anchor, Element, FontClass, GlyphRun, Kind, Method, Page
 from docengine.package import build_package, encrypt_package, is_gzip_entry
 
 DOCUMENT = "oss/rhwp/156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp"
@@ -145,16 +145,7 @@ def synthetic_pages(count: int = 2) -> tuple[Page, ...]:
     )
 
 
-def hostile_flow_package() -> list[tuple[str, bytes]]:
-    html = (
-        b'<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="flow.css"></head><body>'
-        b'<script>window.parent.document.title="pwned-script";document.body.dataset.ran="1";</script>'
-        b'<img id="badimg" src="data:image/png;base64,invalid" onerror="window.parent.document.title=\'pwned-onerror\'">'
-        b'<a id="jslink" href="javascript:window.parent.document.title=\'pwned-js\'">js</a>'
-        b'<a id="toplink" target="_top" href="/app/index.html?escaped=1">top</a>'
-        b"</body></html>"
-    )
-    css = b"a{display:inline-block;padding:8px}"
+def _raw_flow_package(html: bytes, css: bytes) -> list[tuple[str, bytes]]:
     head = json.dumps({"mode": "vector", "package_version": "1.0", "page_sizes": []}).encode("utf-8")
     search = b'{"pages":[]}'
     entries = [("head.json", head), ("flow.html", html), ("flow.css", css), ("search.json", search)]
@@ -163,6 +154,34 @@ def hostile_flow_package() -> list[tuple[str, bytes]]:
         "utf-8"
     )
     return [*entries, ("complete.json", complete)]
+
+
+def hostile_flow_package() -> list[tuple[str, bytes]]:
+    html = (
+        b'<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="flow.css"></head><body>'
+        b'<script>window.parent.document.title="pwned-script";document.body.dataset.ran="1";</script>'
+        b'<script src="/evil.js"></script>'
+        b'<img id="badimg" src="data:image/png;base64,invalid" onerror="window.parent.document.title=\'pwned-onerror\'">'
+        b'<a id="jslink" href="javascript:window.parent.document.title=\'pwned-js\'">js</a>'
+        b'<a id="toplink" target="_top" href="/app/index.html?escaped=1">top</a>'
+        b'<a id="popuplink" target="_blank" href="/beacon?popup">popup</a>'
+        b'<button id="openbtn" type="button">open</button>'
+        b'<form id="evilform" action="/beacon" method="get">'
+        b'<input type="hidden" name="src" value="form">'
+        b'<button id="formbtn" type="submit">submit</button>'
+        b"</form>"
+        b"</body></html>"
+    )
+    return _raw_flow_package(html, b"a,button{display:inline-block;padding:8px;margin:4px}")
+
+
+def hostile_meta_refresh_package() -> list[tuple[str, bytes]]:
+    html = (
+        b'<!DOCTYPE html><html><head><meta charset="utf-8">'
+        b'<meta http-equiv="refresh" content="0;url=/beacon?meta-refresh">'
+        b'<link rel="stylesheet" href="flow.css"></head><body><p>meta</p></body></html>'
+    )
+    return _raw_flow_package(html, b"body{padding:8px}")
 
 
 def gzip_encrypt(files: list[tuple[str, bytes]], key: bytes) -> list[tuple[str, bytes]]:
@@ -205,9 +224,33 @@ def main() -> int:
     hwpx_images.update(hwpx_stream.images)
     hwpx_files = build_package(hwpx_canonical, hwpx_images, package_encoding="gzip")
     write(out / "flowpic", gzip_encrypt(hwpx_files, KEY))
-    dual = dataclasses.replace(run(sample_dual_xlsx(), "dual.xlsx", EngineOptions()).result(), pages=synthetic_pages(2))
+    dual_parsed = run(sample_dual_xlsx(), "dual.xlsx", EngineOptions()).result()
+    dual_anchored = (
+        Element(
+            id="dual-p1",
+            kind=Kind.PARAGRAPH,
+            source_address="p1",
+            method=Method.SOURCE_STRUCTURE,
+            text="첫쪽검색어",
+            anchors=(Anchor(page=1, boxes=((40.0, 48.0, 140.0, 64.0),)),),
+        ),
+        Element(
+            id="dual-p2",
+            kind=Kind.PARAGRAPH,
+            source_address="p2",
+            method=Method.SOURCE_STRUCTURE,
+            text="둘째쪽검색어",
+            anchors=(Anchor(page=2, boxes=((40.0, 48.0, 150.0, 64.0),)),),
+        ),
+    )
+    dual = dataclasses.replace(
+        dual_parsed,
+        document=dataclasses.replace(dual_parsed.document, body=(*dual_parsed.document.body, *dual_anchored)),
+        pages=synthetic_pages(2),
+    )
     write(out / "dual", build_package(dual, {}))
     write(out / "hostile", hostile_flow_package())
+    write(out / "hostile-meta", hostile_meta_refresh_package())
     spans = json.loads(dict(files)["text/0001.json"])["spans"]
     target = next(s for s in spans if len(s["text"].strip()) >= 4)
     page_count = len(conversion.canonical.pages or ())
