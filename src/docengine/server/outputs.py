@@ -14,6 +14,7 @@ from typing import Any
 
 from starlette.responses import JSONResponse
 
+from docengine.engines import EngineOptions
 from docengine.errors import ErrorCode, ParseError
 from docengine.model import Canonical, Image, Page, iter_draw_items, to_json
 from docengine.package import (
@@ -64,6 +65,18 @@ def parse_package_key(form: Any) -> bytes | None:
     return key
 
 
+def parse_bool_field(form: Any, name: str, *, default: bool) -> bool:
+    raw = form.get(name)
+    if raw is None:
+        return default
+    if isinstance(raw, str):
+        if raw in ("true", "1"):
+            return True
+        if raw in ("false", "0"):
+            return False
+    raise BadField(f'{name}는 "true", "false", "1", "0" 가운데 하나여야 한다')
+
+
 @dataclass(frozen=True)
 class ConvertForm:
     data: bytes
@@ -71,6 +84,17 @@ class ConvertForm:
     outputs: set[str]
     password: str | None
     package_key: bytes | None
+    ocr_images: bool = True
+    ocr_furniture_pictures: bool = True
+    picture_layout: bool = False
+
+    def engine_options(self) -> EngineOptions:
+        return EngineOptions(
+            password=self.password,
+            ocr_images=self.ocr_images,
+            ocr_furniture_pictures=self.ocr_furniture_pictures,
+            picture_layout=self.picture_layout,
+        )
 
 
 async def parse_convert_form(form: Any) -> ConvertForm:
@@ -82,12 +106,18 @@ async def parse_convert_form(form: Any) -> ConvertForm:
     filename = str(upload.filename or "")
     password = str(form["password"]) if form.get("password") else None
     package_key = parse_package_key(form)
+    ocr_images = parse_bool_field(form, "ocr_images", default=True)
+    ocr_furniture_pictures = parse_bool_field(form, "ocr_furniture_pictures", default=True)
+    picture_layout = parse_bool_field(form, "picture_layout", default=False)
     return ConvertForm(
         data=data,
         filename=filename,
         outputs=outputs,
         password=password,
         package_key=package_key,
+        ocr_images=ocr_images,
+        ocr_furniture_pictures=ocr_furniture_pictures,
+        picture_layout=picture_layout,
     )
 
 

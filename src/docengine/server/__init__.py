@@ -524,10 +524,28 @@ def _error(error: ParseError, retry_after: int | None = None) -> JSONResponse:
     return JSONResponse({"error": error.code.value, "message": error.message}, status, headers=headers)
 
 
-def _result_key(process_secret: bytes, data: bytes, filename: str, password: str | None) -> str:
-    """보관·진행 중 공유의 키. 원본·파일 이름·비밀번호가 모두 같은 요청만 결과를 나눠 쓴다(REQ-SRV-025·026)."""
+def _result_key(
+    process_secret: bytes,
+    data: bytes,
+    filename: str,
+    password: str | None,
+    *,
+    ocr_images: bool = True,
+    ocr_furniture_pictures: bool = True,
+    picture_layout: bool = False,
+) -> str:
+    """보관·진행 중 공유의 키. 원본·파일 이름·비밀번호·OCR 옵션이 모두 같은 요청만 결과를 나눠 쓴다(REQ-SRV-025·026·037)."""
     # 비밀번호는 프로세스마다 새로 뽑은 비밀값을 씌운 HMAC 안에만 들어가 키에서 거꾸로 맞춰 볼 수 없다.
-    material = json.dumps([hashlib.sha256(data).hexdigest(), filename, password]).encode("utf-8")
+    material = json.dumps(
+        [
+            hashlib.sha256(data).hexdigest(),
+            filename,
+            password,
+            ocr_images,
+            ocr_furniture_pictures,
+            picture_layout,
+        ]
+    ).encode("utf-8")
     return hmac.new(process_secret, material, hashlib.sha256).hexdigest()
 
 
@@ -708,7 +726,7 @@ class _RequestWork:
         self,
         data: bytes,
         filename: str,
-        password: str | None,
+        options: EngineOptions,
         *,
         stream_pages: bool = True,
         conditional_canonical: bool = False,
@@ -722,7 +740,7 @@ class _RequestWork:
             self._engine = self._runner.start_engine(
                 data,
                 filename,
-                EngineOptions(password=password),
+                options,
                 finish,
                 self._stopping,
                 stream_pages=stream_pages,
@@ -1295,7 +1313,15 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
             password = parsed.password
             package_key = parsed.package_key
             seal = file_sealer(package_key) if package_key is not None else None
-            cache_key = _result_key(result_key_secret, data, filename, password)
+            cache_key = _result_key(
+                result_key_secret,
+                data,
+                filename,
+                password,
+                ocr_images=parsed.ocr_images,
+                ocr_furniture_pictures=parsed.ocr_furniture_pictures,
+                picture_layout=parsed.picture_layout,
+            )
             timeout_error = ParseError(ErrorCode.TIMEOUT, f"처리 시간 상한 {config.timeout_seconds}초를 넘었다")
             timer = asyncio.get_running_loop().call_later(config.timeout_seconds, work.stop, timeout_error)
             watcher = asyncio.create_task(_stop_on_disconnect(request.receive, work))
@@ -1320,7 +1346,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                     work.start,
                     data,
                     filename,
-                    password,
+                    parsed.engine_options(),
                     stream_pages="package" in outputs or not use_conditional,
                     conditional_canonical=use_conditional,
                     on_need_canonical=want_cb,
@@ -1509,6 +1535,9 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
                 outputs=parsed.outputs,
                 password=parsed.password,
                 package_key=parsed.package_key,
+                ocr_images=parsed.ocr_images,
+                ocr_furniture_pictures=parsed.ocr_furniture_pictures,
+                picture_layout=parsed.picture_layout,
                 request_id=log_ctx.request_id if log_ctx is not None else None,
             )
             if log_ctx is not None:

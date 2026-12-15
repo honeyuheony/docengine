@@ -85,6 +85,9 @@ class _JobRecord:
     bytes_in: int
     input_bytes: bytes | None
     stored_bytes: int
+    ocr_images: bool = True
+    ocr_furniture_pictures: bool = True
+    picture_layout: bool = False
     status: str = "queued"
     created_at: str = ""
     started_at: str | None = None
@@ -260,6 +263,9 @@ class JobStore:
         outputs: set[str],
         password: str | None,
         package_key: bytes | None,
+        ocr_images: bool = True,
+        ocr_furniture_pictures: bool = True,
+        picture_layout: bool = False,
         request_id: str | None = None,
     ) -> dict[str, str]:
         self.ensure_started()
@@ -288,6 +294,9 @@ class JobStore:
                 bytes_in=len(data),
                 input_bytes=data,
                 stored_bytes=len(data),
+                ocr_images=ocr_images,
+                ocr_furniture_pictures=ocr_furniture_pictures,
+                picture_layout=picture_layout,
                 status="queued",
                 created_at=now_iso,
             )
@@ -603,7 +612,12 @@ class JobStore:
             handle = self._pool.run(
                 data,
                 job.filename,
-                EngineOptions(password=job.password),
+                EngineOptions(
+                    password=job.password,
+                    ocr_images=job.ocr_images,
+                    ocr_furniture_pictures=job.ocr_furniture_pictures,
+                    picture_layout=job.picture_layout,
+                ),
                 finish=finish,
                 deliver_canonical=False,
                 stream_pages=wants_package,
