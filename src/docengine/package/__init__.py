@@ -114,6 +114,10 @@ def _head(
     return _json(payload)
 
 
+def _include_flow_view(canonical: Canonical) -> bool:
+    return not canonical.pages
+
+
 def _flow_file_and_refs(
     canonical: Canonical,
     image_media_types: Mapping[str, str] | None = None,
@@ -225,7 +229,7 @@ def _tail_files_with_flow_refs(
         files.append(_text_file(page, spans))
         search_pages.append({"page": page.page, "spans": spans})
     flow_refs: list[str] | None = None
-    if not canonical.pages:
+    if _include_flow_view(canonical):
         flow_bytes, flow_refs = _flow_file_and_refs(canonical, image_media_types)
         files.append((FLOW_FILE, flow_bytes))
     files.append(("search.json", _json({"pages": search_pages})))
@@ -359,7 +363,7 @@ def build_package(
             files.extend((f"thumbs/{number}-{width}.png", rasterize(preview, width)) for width in THUMB_WIDTHS)
     files.extend(text_files)
     flow_images: list[str] | None = None
-    if not canonical.pages:
+    if _include_flow_view(canonical):
         media_types = {ref: media_type for ref, (_, media_type) in images.items()} if images else None
         flow_bytes, flow_refs = _flow_file_and_refs(canonical, media_types)
         files.append((FLOW_FILE, flow_bytes))

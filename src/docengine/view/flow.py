@@ -307,13 +307,36 @@ def _merged(
     return origins, covered
 
 
-def _sheet_table(canonical: Canonical, sheet: Sheet, budget: GridBudget) -> str:
+def _sheet_element_map(canonical: Canonical, sheet: Sheet) -> dict[str, str]:
     # 병합 칸의 위치 근거는 「A1:B1」처럼 범위이므로 첫 칸으로 찾는다.
-    element_of = {
+    return {
         e.grid_anchor.cells.split(":")[0]: e.id
         for e in iter_all_elements(canonical.document)
         if e.grid_anchor is not None and e.grid_anchor.sheet == sheet.name
     }
+
+
+def _frozen_offsets(
+    sheet: Sheet,
+    rows: int,
+    cols: int,
+    heights: Mapping[int, float],
+    width_of: Mapping[int, float],
+) -> tuple[list[float], list[float]]:
+    # position:sticky는 top·left가 있어야 붙는다. 앞 행·열 크기를 더해 정한다.
+    # 고정 행·열에만 쓰므로 그만큼만 누적한다. 모든 행을 처음부터 다시 더하면 행 수의 제곱에 비례한다.
+    frozen_heights = (heights.get(r + 1, _DEFAULT_ROW_POINTS) for r in range(min(sheet.frozen_rows, rows)))
+    frozen_widths = (width_of.get(c, _DEFAULT_COLUMN_CHARS) for c in range(min(sheet.frozen_cols, cols)))
+    return list(accumulate(frozen_heights, initial=0.0)), list(accumulate(frozen_widths, initial=0.0))
+
+
+def _visible_sheets(canonical: Canonical) -> list[Sheet]:
+    hidden = {e.id for e in canonical.document.body if e.kind is Kind.SHEET and e.hidden}
+    return [sheet for sheet in canonical.grids or () if sheet.name not in hidden]
+
+
+def _sheet_table(canonical: Canonical, sheet: Sheet, budget: GridBudget) -> str:
+    element_of = _sheet_element_map(canonical, sheet)
     cells = {_position(cell.ref): cell for cell in sheet.cells}
     heights = {height.row: height.height for height in sheet.row_heights}
     rows = max((r for r, _ in cells), default=-1) + 1
@@ -326,12 +349,7 @@ def _sheet_table(canonical: Canonical, sheet: Sheet, budget: GridBudget) -> str:
     # ColumnWidth는 1부터 센 열 번호와 글자 폭 단위다. 쓰는 열까지만 내보낸다(「전체 열 너비」 저장이 16384개를 만든다).
     width_of = {width.col - 1: width.width for width in sheet.col_widths}
     widths = "".join(f'<col style="width:{width_of[col]}ch">' if col in width_of else "<col>" for col in range(cols))
-    # position:sticky는 top·left가 있어야 붙는다. 앞 행·열 크기를 더해 정한다.
-    # 고정 행·열에만 쓰므로 그만큼만 누적한다. 모든 행을 처음부터 다시 더하면 행 수의 제곱에 비례한다.
-    frozen_heights = (heights.get(r + 1, _DEFAULT_ROW_POINTS) for r in range(min(sheet.frozen_rows, rows)))
-    frozen_widths = (width_of.get(c, _DEFAULT_COLUMN_CHARS) for c in range(min(sheet.frozen_cols, cols)))
-    tops = list(accumulate(frozen_heights, initial=0))
-    lefts = list(accumulate(frozen_widths, initial=0))
+    tops, lefts = _frozen_offsets(sheet, rows, cols, heights, width_of)
     # 고정 행·열의 칸마다 class와 top·left style이 붙는다. 그 글자를 칸을 쓰기 전에 센다.
     frozen_rows, frozen_cols = len(tops) - 1, len(lefts) - 1
     frozen_cells = frozen_rows * cols + (rows - frozen_rows) * frozen_cols
@@ -383,6 +401,5 @@ def sheet_html(canonical: Canonical, name: str) -> str:
 
 def grid_html(canonical: Canonical) -> str:
     """시트마다 구획을 나눈 격자 보기."""
-    hidden = {e.id for e in canonical.document.body if e.kind is Kind.SHEET and e.hidden}
     budget = GridBudget()
-    return _document("".join(_sheet_table(canonical, s, budget) for s in canonical.grids or () if s.name not in hidden))
+    return _document("".join(_sheet_table(canonical, s, budget) for s in _visible_sheets(canonical)))
