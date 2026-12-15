@@ -11,7 +11,11 @@
 | `build_package(canonical, images)`, `open_package(data, key)` | 뷰 패키지 만들기, 읽고 검증하기(키를 주면 풀기) |
 | `locate`, `hit_test`, `find_text`, `locate_cell` | 연결 조회 |
 | `needs_reprocess(canonical)` | 스키마·결과 판이 지금 판보다 뒤처졌으면 True. 더 새 판의 정본은 False(`docengine.model.versions.needs_reprocess`와 같은 판정) |
-| `to_markdown`, `chunk`, `export_docling`, `render_sheet`, `render_thumbnail` | 아직 만들지 않아 `MISSING_COMPONENT`를 올린다(썸네일은 래스터 함수를 주면 만든다) |
+| `to_markdown(canonical, **options)` | 공통 규격 markdown([docs/spec/markdown.md](../spec/markdown.md)). 선택지 `furniture`·`anchors`·`comments`·`table_style`·`forms`·`describe_picture` |
+| `chunk(canonical, **options)` | 검색용 청크 목록([docs/spec/chunk.md](../spec/chunk.md)). 선택지 `ceiling`·`context_header`·`table_format`·`source_name` |
+| `export_docling(canonical)` | DoclingDocument 모양 dict |
+| `render_sheet(canonical, sheet)` | 시트 하나를 HTML 표로 |
+| `render_thumbnail(canonical, page, width, rasterize)` | 쪽 썸네일 PNG. 래스터 함수 `rasterize(SVG, 폭)`를 주지 않으면 `MISSING_COMPONENT` |
 
 ## 정본 만들기와 저장
 
@@ -124,3 +128,43 @@ docengine serve --host 127.0.0.1 --port 8000 \
 | `docengine_server_rss_bytes` | gauge | 없음 | 서버 본체 프로세스 RSS(바이트) |
 
 - **구조화 로그와 `X-Request-Id`(REQ-SRV-036)**: 모든 HTTP 요청은 `X-Request-Id` 머리글을 검사해 영문·숫자·`-`·`_` 1~128자면 그대로 쓰고, 없거나 규칙에 맞지 않으면 128비트 난수로 새로 만들어 응답 머리글 `X-Request-Id`로 돌려준다. 요청 종료 시(비동기 작업은 제출 `POST /v1/jobs`와 완료 `JOB /v1/jobs/{job_id}`에 각각 같은 `request_id`·`job_id`로) 표준 오류에 한 줄씩 `ts`, `request_id`, `method`, `path`(작업 id 포함), `status`, `error_code`, `format`, `bytes_in`, `duration_ms`, `ttfb_ms`, `worker_pid`, `shared`, `job_id` 13개 필드를 기록한다. **원본 내용·파일 이름·암호·HMAC 서명은 로그에 쓰지 않는다.** 형식은 `DOCENGINE_LOG_FORMAT=json|text`(기본 `json`)로 바꾼다. 앱 `lifespan`이 시작할 때 `uvicorn.access` 로거를 꺼 uvicorn 기본 접근 로그와 겹치지 않게 한다(직접 `uvicorn`을 띄워도 중복 출력이 나지 않는다).
+
+## 엔진 프로세스와 메모리 상한
+
+변환 메모리는 프로세스마다 운영체제 상한으로 묶는다. 파이썬 API와 명령줄의 엔진은 문서마다 따로 띄운 프로세스에서 돌고, 그 프로세스가 시작할 때 주소 공간 상한(`RLIMIT_AS`)을 건다. 변환 서버는 `max_active`개의 미리 띄운 엔진 작업자 풀을 두어 모든 엔진 실행과 공유·보관 출력 생성을 그 풀 안에서 처리하고, 작업마다 같은 규칙으로 형식별 주소 공간 소프트 상한을 건 뒤 끝나면 복원한다(상한 초과·시간 초과·강제 중단·비정상 종료·처리 건수·RSS(프로세스가 실제로 차지한 물리 메모리) 초과 뒤에는 그 작업자를 버리고 새로 띄운다). 명령줄은 문서별 자식 프로세스 안에서, 변환 서버는 작업자 풀의 프로세스 안에서 정본 JSON·markdown·청크·뷰 패키지 끝 파일까지 만든다. 상한을 넘으면 그 프로세스만 끝나고 호출자는 `LIMIT_EXCEEDED`(서버는 422, 첫 쪽을 보낸 뒤면 패키지 끝 `error.json`)를 받는다. 기본 상한은 2,048MiB이고, 정상 문서가 그보다 많이 쓰는 hwp5는 6,144MiB, docx는 3,584MiB, 이미지는 3,072MiB다. 환경 변수 `DOCENGINE_MEMORY_LIMIT_MIB`(MiB 단위 양의 정수)를 주면 모든 형식에 그 값을 쓴다. 엔진이 직접 띄운 LibreOffice(`soffice`)는 그 프로세스의 상한을 물려받는다. docker 컨테이너는 `RLIMIT_AS`를 물려받지 않으므로, LibreOffice 명령 틀(`DOCENGINE_SOFFICE_COMMAND`)에 `--memory {memory_mib}m --memory-swap {memory_mib}m`을 적어 그리는 파일 형식의 상한을 컨테이너 메모리 상한으로 넘긴다. 점수판의 기본 틀은 이렇게 적혀 있다. 컨테이너가 상한을 넘으면 docker가 soffice를 끝내고, 문서 모델은 그대로 둔 채 쪽 보기만 `RENDER_DEGRADED`로 남는다. 엔진과 출력 생성 프로세스는 numpy를 처음 import할 때 OpenBLAS가 코어 수만큼 버퍼를 잡다 상한에 걸리지 않게 `OPENBLAS_NUM_THREADS=1`로 시작한다. 운영자가 `OPENBLAS_NUM_THREADS`·`GOTO_NUM_THREADS`·`OMP_NUM_THREADS` 가운데 하나를 정했으면 그 값을 쓴다. 작게 만든 입력 하나로 2GiB 넘게 쓰던 9가지(docx·odt·pptx·ods·xlsx·md 두 가지·html·hwpx)는 명령줄과 서버에서 모두 이 상한 안에서 `LIMIT_EXCEEDED`로 끝난다. 측정한 값과 상한을 정한 근거는 [docs/mission/guard5.md](../mission/guard5.md)에 있다.
+
+이 상한에는 여섯 가지 한계가 있다.
+
+1. 리눅스에서만 지켜진다. macOS는 `RLIMIT_AS`를 지키지 않고 Windows에는 없으므로 그 운영체제에서는 컨테이너 메모리 상한을 따로 걸어야 한다.
+2. 파이썬 API는 엔진만 묶는다. `api.parse`가 돌려준 정본으로 `api.to_json`·`api.chunk`를 부르면 그 일은 호출자 프로세스에서 상한 없이 돈다.
+3. 엔진 프로세스가 변환 전에 미리 잡은 주소 공간(호출자가 죽었는지 지켜보는 스레드의 몫, 다시 읽은 주 모듈·sitecustomize·사전 적재 OCR 모델이 잡은 몫 가운데 평소 시작 크기 128MiB를 넘는 몫)은 상한에 더해 주므로, 그 공간을 변환이 실제로 쓰면 그만큼 상한을 넘는다. 다만 서버 작업자 풀은 시작·모델 적재 직후 측정한 주소 공간을 기준값으로 고정해 앞 작업이 남긴 힙만큼 상한이 올라가지 않게 하며, 작업 뒤 잔류 주소 공간이 기준보다 256MiB 넘게 커지면 작업자를 교체한다(시작 뒤 지연 import한 모듈과 요청 입력 바이트는 기준값에 더하지 않으므로 작업 여유가 문서별 프로세스보다 최대 256MiB+입력 크기만큼 작을 수 있고, 작업 사이 상한을 복원해야 하므로 하드 상한은 유지한 채 소프트 상한만 건다).
+4. 서버는 기본 설정(`retention_seconds=0`)에서 같은 입력을 공유하는 대기 요청이 없으면 정본 객체를 서버 프로세스로 받지 않지만, 결과 보관(`retention_seconds > 0`)을 켜거나 동시 요청이 같은 입력을 공유할 때는 변환에 성공한 정본을 서버 프로세스로 받으므로 그만큼 서버 프로세스 메모리를 쓴다.
+5. docker 명령 틀에 `{memory_mib}`를 넘기지 않으면 컨테이너 안 soffice는 묶이지 않는다. 컨테이너 상한은 주소 공간이 아니라 cgroup 메모리를 센다. cgroup은 리눅스 커널이 프로세스 묶음의 자원을 제한하는 기능이고, 여기서 세는 메모리는 RSS와 페이지 캐시다. 이 상한은 엔진 프로세스와 따로 걸리므로 LibreOffice를 쓰는 변환 하나는 상한의 두 배까지 쓸 수 있다.
+6. 상한을 수백 MiB로 낮추면 docker 클라이언트, glibc, OpenBLAS 같은 네이티브 코드가 할당에 실패해 `LIMIT_EXCEEDED`가 아니라 `ENGINE_CRASH`나 `RENDER_DEGRADED`로 끝날 수 있다. 예를 들어 기본보다 훨씬 낮은 상한(측정: 180·200MiB의 hwp 한 문서)에서는 OpenBLAS가 버퍼를 잡지 못하고 exit(1)해 `ENGINE_CRASH`로 끝난다. 기본 상한에서는 나지 않는다.
+
+상한은 프로세스 하나에 걸리므로 동시 요청 수만큼 곱해진다.
+
+엔진 프로세스는 리눅스·macOS에서 `subprocess`로 새 파이썬 인터프리터를 띄우고, 호출자의 `sys.path`·`sys.argv`·작업 폴더만 넘겨받는다. 그래서 `multiprocessing`의 daemon 프로세스(`Pool` 작업자, `daemon=True`로 띄운 프로세스) 안에서도 파이썬 API(`api.parse`, `docparse.build_document` 등)를 부를 수 있고, 호출한 스크립트(주 모듈)를 다시 읽지 않으므로 `if __name__ == "__main__":` 보호가 없는 스크립트나 표준 입력으로 넘긴 스크립트(`python - <<EOF`)에서도 돈다. 다만 엔진에 넘기는 함수·클래스나 그 객체(`CappedCall`의 작업 함수, 직접 만든 엔진 등)를 주 모듈에 정의하면 엔진 프로세스가 입력을 풀다 그것을 찾을 때 주 모듈을 다시 읽는다. 이 경우와 Windows(`multiprocessing`의 spawn으로 띄우므로 늘 주 모듈을 다시 읽고, daemon 프로세스 안에서는 띄우지 못한다)에서는 엔진 호출을 보호 아래에 두고 파일로 저장한 스크립트로 실행해야 한다. 보호가 없으면 호출자는 「엔진 프로세스가 시작하지 못하고 종료 코드 1로 끝났다」로 시작하는 `ENGINE_CRASH`를 받는다. 자식이 시작하지 못하거나 입력을 받는 도중 죽어도 호출자는 기다리지 않고 이 오류를 받으며, 자식이 입력을 받아 가지 않고 멈춰 있으면 처리 시간 상한에서 `LIMIT_EXCEEDED`로 끝난다. 리눅스·macOS에서는 호출한 프로세스가 죽으면 엔진 프로세스도 스스로 끝난다. 명령줄(`docengine`)과 변환 서버는 어느 운영체제에서든 이 조건을 지킨다.
+
+## 검토 화면
+
+파일마다 쪽 보기가 원본과 같은지와 LLM이 받을 파싱 출력이 맞는지를 나란히 보는 로컬 화면이다. 저장소를 내려받은 작업 폴더(checkout)에서 `viewer`를 먼저 빌드한다(`npm ci && npm run build`).
+
+```bash
+uv run docengine review 문서폴더 --port 8010
+```
+
+화면은 `http://127.0.0.1:8010/`에서 열리고 이 기계 밖에서는 열리지 않는다. 왼쪽 목록은 하위 폴더까지 읽을 수 있는 확장자의 파일을 보여 주고, 고른 파일의 형식·쪽 수·변환 시간·오류 코드를 채운다. 가운데는 기본 뷰어 화면이 그린 쪽 보기다. 쪽 모델이 없는 형식(hwpx, LibreOffice가 없을 때의 오피스 형식 등)은 흐름 보기로 나온다. 오른쪽 탭은 markdown(`to_markdown`), 청크(`docparse.chunk_document`의 절 경로·글자 수·쪽), OKF 요소(docparse 0.4.0 호환 계층이 내는 문서 요소 형식, `docparse.build_document`와 같은 조립), 접어서 여는 정본 JSON이다. 청크·OKF 탭은 화면을 띄울 때 준 `DOCPARSE_ENGINE_HEADINGS` 값을 따르므로, 엔진 제목을 더한 출력을 보려면 `DOCPARSE_ENGINE_HEADINGS=1 docengine review <폴더>`로 띄운다. 청크·OKF 탭은 기본으로 쪽 보기에서 지금 보는 쪽의 항목만 보여 준다. 변환은 다른 명령처럼 메모리 상한을 건 엔진 프로세스에서 파일마다 한 번 하고, 결과는 서버 메모리에 둔다. 같은 파일을 다시 고르면 보관한 결과를 쓰고, 파일의 크기·수정 시각·상태 변경 시각(권한만 고쳐도 바뀐다)이 바뀌면 다시 변환한다. 변환에 실패한 파일은 오류 코드와 함께 목록에 남는다. 읽기 권한이 없는 파일처럼 엔진 밖에서 실패한 경우는 `ENGINE_CRASH`로 표시한다. 오피스 형식의 쪽 보기를 보려면 `DOCENGINE_SOFFICE_COMMAND`로 LibreOffice 명령을 준다.
+
+- 결과 보관 상한: 서버는 최근에 고른 결과부터 16건, 합계 512MiB(보관한 파이썬 객체 크기의 합, 프로세스 메모리는 이보다 크다)까지 두고, 넘으면 가장 오래 고르지 않은 결과부터 버린다. 방금 변환한 결과 하나는 크기 상한을 넘어도 남긴다. 상한은 `DOCENGINE_REVIEW_MAX_RESULTS`(1 이상의 정수)와 `DOCENGINE_REVIEW_MAX_MIB`(0보다 큰 수)로 바꾸며, 값이 잘못되면 명령이 종료 코드 2로 끝난다. 버린 파일은 목록에서 처음 상태로 돌아가고, 다시 고르면 다시 변환한다.
+- 기호 링크: 폴더 안의 링크 파일은 링크를 푼 실제 위치가 그 폴더 안일 때만 목록에 오른다. 폴더 밖을 가리키는 링크 파일은 목록에서 빠지고, 폴더를 가리키는 링크는 따라 들어가지 않는다. 폴더 밖 문서를 함께 보려면 링크 대신 복사한다.
+- 접속 제한: 서버는 요청의 Host가 `127.0.0.1` 또는 `localhost`이고 포트가 `--port` 값일 때만 응답하고, 그 밖의 Host에는 400(`BAD_HOST`)을 돌려준다. 외부 도메인 이름을 127.0.0.1로 풀리게 해서 다른 웹 페이지가 이 화면의 문서를 읽는 방식(DNS 재바인딩)을 막는다. 변환 요청(POST)에 다른 출처의 Origin이 붙어 있으면 403(`BAD_ORIGIN`)으로 거절한다. 오류 응답을 포함한 모든 응답에 엄격한 CSP(브라우저가 불러올 수 있는 출처를 정하는 응답 헤더, Content-Security-Policy)와 `X-Content-Type-Options: nosniff`를 붙인다.
+
+## 시험 실행 조건
+
+```bash
+uv run pytest -q
+uv run ruff check src
+```
+
+시험 가운데 상당수는 평가용 문서 말뭉치와 그 정답 PDF를 읽는다. 말뭉치 위치는 환경 변수 `REA_HWP_CORPUS`로 주며, 주지 않았거나 그 폴더가 없으면 말뭉치를 읽는 시험은 사유를 밝히고 건너뛴다. 실제 LibreOffice로 도는 시험은 `DOCENGINE_TEST_LO_COMMAND`와 `DOCENGINE_TEST_LO_IMAGE`가 있을 때만 돈다. 뷰어 시험은 `npm`과 `viewer/node_modules`(`viewer`에서 `npm ci && npm run build`)가 없으면, 점수판의 브라우저 시험은 playwright chromium이 없으면 건너뛴다. 건너뛰는 조건은 `tests/external_inputs.py`에 모여 있다. 브라우저 시험·뷰어 인수 시험·점수판이 띄우는 chromium은 `docengine.bench.chromium`이 고른다. `DOCENGINE_CHROMIUM`에 실행 파일 경로를 주면 그것을 쓰고, 주지 않으면 playwright 브라우저 폴더(`PLAYWRIGHT_BROWSERS_PATH`, 없으면 리눅스 `~/.cache/ms-playwright`, macOS `~/Library/Caches/ms-playwright`, Windows `%LOCALAPPDATA%\ms-playwright`)의 `chromium_headless_shell-<판>` 가운데 실행할 수 있는 파일이 있는 가장 높은 판을 쓴다. 둘 다 없으면 `browser` 표시가 있는 파이썬 브라우저 시험은 건너뛰고, 점수판은 잉크 채점(TH-14) 문서와 뷰어 측정(TH-51)을 검사불가로 남긴다. 머리 없는 판(headless shell, 화면 없이 도는 chromium)은 `uv run playwright install chromium`으로 받는다. 뷰어 인수 시험은 브라우저를 띄우기 직전에 `uv run python -m docengine.bench.chromium`이 찍는 경로를 받아 같은 규칙을 쓰고, `DOCENGINE_CHROMIUM`이 있으면 uv를 부르지 않는다. `REA_HWP_CORPUS` 경로를 잘못 적어도 말뭉치 시험 400여 건이 실패 없이 건너뛰므로, 말뭉치로 검사할 때는 `pytest -rs`로 건너뜀 수와 사유를 확인한다. 뷰어 인수 시험(`viewer`에서 `npm run test:acceptance`)은 건너뛰지 않는다. 시험 패키지를 말뭉치 문서로 만들므로 `REA_HWP_CORPUS`가 없으면 `tests/make_fixture.py`가 그 변수를 달라는 메시지를 내고 멈추며, 시험 20건이 모두 실패한다. 이 시험은 `REA_HWP_CORPUS=<말뭉치 폴더> npm run test:acceptance`로 돌린다.
