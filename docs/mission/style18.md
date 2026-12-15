@@ -27,7 +27,7 @@
 ## 3. 구현 요약
 
 ### 3.1 사전 구조 정리 (`96acf8b`)
-- `src/docengine/view/flow.py`에서 `_sheet_element_map`, `_frozen_offsets`, `_visible_sheets`를 추출하고, `src/docengine/package/__init__.py`에서 `_include_flow_view`를 추출해 동작 변화 없이 후속 기능 변경을 준비했습니다.
+- `src/docengine/view/flow.py`에서 `_sheet_element_map`, `_frozen_offsets`, `_visible_sheets`를 추출하고, `src/docengine/package/__init__.py`에서 `_include_flow_view`를 추출해 후속 기능 변경을 준비했습니다. 참고로 검토 라운드 1(O2)에서 지적된 대로 `96acf8b`의 `_frozen_offsets`에서 `accumulate(..., initial=0.0)`이 들어오며 고정 칸 인라인 스타일이 일시적으로 `top:0pt`→`top:0.0pt`로 바뀌었으나, 바로 다음 커밋(`fcccadc`)의 `_css_number`로 `top:0pt` 정규화가 복원됐고 이력 재작성 금지 규칙에 따라 커밋 이력은 그대로 두었습니다.
 
 ### 3.2 `FLOW_VIEW_VERSION = 2`, 인라인 스타일 class화, `flow.css` 항목 (`fcccadc`)
 - `src/docengine/model/types.py`와 `src/docengine/model/__init__.py`에 `FLOW_VIEW_VERSION = 2`를 추가·내보냈으며 `VIEW_OUTPUT_VERSION = 1`은 유지했습니다.
@@ -35,7 +35,7 @@
   - 기존 인라인 `_STYLE`과 `<style>` 출력을 제거하고 `_document`가 `<head>`에 `<link rel="stylesheet" href="flow.css">`만 두도록 변경했습니다.
   - 외부 글꼴·외부 주소(`url(`, `@import`, `http://`, `https://`) 없이 `_BASE_CSS`(본문 최대 폭 `820px` 가운데 정렬, 한글 글꼴 목록, 제목 여백, 표 머리 음영·칸 여백, `overflow-wrap:anywhere`, `figure`·`img` 가운데 정렬과 `max-width:100%`, 코드 블록·목록 규칙, 고정 칸 `position:sticky`)를 정의했습니다.
   - `_StyleSheet`가 열 너비(`de-w*`), 행 높이(`de-h*`), 행·열 고정 위치(`de-ft*`·`de-fl*`), 셀 서식(`de-c*`)을 문서 안에서 나온 차례대로 결정적 class 이름으로 매기고 중복 조합은 같은 class를 재사용합니다. 색 값(`#rgb`·`#rrggbb`·`#rrggbbaa`)과 유한 수치만 허용해 정본 JSON을 통한 CSS 주입을 차단합니다.
-  - `flow_css(canonical)` 공개 함수를 추가했고 `flow_html`·`grid_html`·`sheet_html`의 기존 시그니처를 유지해 API(`render_page`·`render_sheet`)와 `/v1/render` 호환을 지켰습니다.
+  - 패키지 경로(`_flow_view_with_refs`·`_grid_view`, `embed_css=False`)는 `flow.html`에 `<link rel="stylesheet" href="flow.css">`만 두고 `<style>`·인라인 `style` 속성을 0건으로 유지하며, 단독 HTML 렌더 API(`flow_html`·`grid_html`·`sheet_html` → `api.render_page(html)`·`api.render_sheet`·`/v1/render(format=html)`)는 해당 문서·시트에서 생성한 CSS를 `<style>`로 내장하고 `<link>`를 두지 않아 단독 응답의 서식·틀 고정·열 너비를 보존합니다(`4446729`).
 - `src/docengine/package/__init__.py`와 `src/docengine/server/outputs.py`:
   - `FLOW_CSS_FILE = "flow.css"`를 추가해 `build_package`, `_tail_files_with_flow_refs`(`tail_files`·`stream_files`·`/v1/convert`·`/v1/jobs` 공용)에서 `flow.html` 바로 뒤에 `flow.css`를 수록합니다.
   - `is_gzip_entry("flow.css", "gzip")`가 참이므로 `package_encoding=gzip` 시 개별 gzip 압축되고, `key` 지정 시 AAD=`flow.css`로 암호화되며, `complete.json`의 `files`와 `entries`(`include_index=true`)에 자동 포함됩니다.
@@ -103,11 +103,45 @@
 - **뷰어 인수 시험**: `npm --prefix viewer run test:acceptance` — `20 passed, 0 failed in 7.30s`.
 - **정적 검사**: `ruff check src tests tools` 통과, `ruff format --check src tests tools` 428개 파일 통과, `mypy src` 162개 파일 오류 0건.
 
-## 6. 바뀐 기존 기대값과 범위 밖 영향·확인하지 못한 것
+## 6. 검토 라운드 1 지적 반영(S1, O1~O3, m1~m4)
+
+검토 라운드 1의 지적에 따라 아래 네 개의 `fix:` 커밋(`4446729`, `73e4d3f`, `c33b53a`, `6710147`)과 문서 갱신을 반영했습니다.
+
+- **S1(단독 render API 서식 복원 및 미사용 `flow_css` 제거, `4446729`)**:
+  - 단독 HTML 반환 경로(`flow_html`·`grid_html`·`sheet_html` → `api.render_page(html)`·`api.render_sheet`·`POST /v1/render(format=html)`)가 해당 문서·시트에서 생성한 CSS를 `<style>`로 내장하도록 복원하고(`</` 이스케이프 포함), 미사용이던 공개 `flow_css(canonical)` 함수를 삭제했습니다.
+  - `test_req_view_006_flow_views.py`와 `test_req_eng_040_odf.py`는 `flow_css` 우회를 없애고 `render_page`·`render_sheet` 반환 HTML 자체에서 `link` 0건·`style` 요소 1건·`style` 속성 0건·열 너비·틀 고정 규칙을 직접 단언하도록 되돌렸습니다.
+  - `test_req_srv_042_standalone_render_api_embeds_matching_sheet_css_and_blocks_style_breakout`으로 다중 시트 `render_sheet(c, "two")`의 `.de-w0{width:55ch}` 일치 및 `/v1/render`의 `color="</style><script>alert(1)</script>"` 주입 시 `script` 0건을 검증했습니다.
+  - **패키지 모드 `2899ceb` 대비 `6710147` SHA-256 0바이트 차이 검증(`data/mission18/style18/sha256_compare_r2.json`, `all_identical: true`)**:
+
+| 형식 | 표본 | `flow.html` SHA-256 (`2899ceb` = `6710147`) | `flow.css` SHA-256 (`2899ceb` = `6710147`) | 일치 |
+|---|---|---|---|---|
+| `md` | `sample.md` | `1687f8625c8f47003625bb6a05456682bcbc290e80ebb94b09305807b915eab8` | `4297fc1f3d7f59427c292b9c7caa03a9354bbf5764a33ffd51be0b0cc8fc71c0` | 일치 |
+| `txt` | `sample.txt` | `a6177b235ebb64a09a96ca03f18249bcdb9407cbe2a2abdf8361cc85a614f9df` | `4297fc1f3d7f59427c292b9c7caa03a9354bbf5764a33ffd51be0b0cc8fc71c0` | 일치 |
+| `csv` | `sample.csv` | `b012104d6c6e486172f1e979266c4dc46017f2ef2936705b12d9b6bb99b88e5b` | `01c2f7cf6875836c4f40dd624dec46bedf7600c8b59f739be05ae752ea90de4c` | 일치 |
+| `html` | `sample.html` | `fdd7d2adce4764c55ddd9a1c7078cf45635541e7ed9229c7aa8df0481f1142b4` | `4297fc1f3d7f59427c292b9c7caa03a9354bbf5764a33ffd51be0b0cc8fc71c0` | 일치 |
+| `xlsx` | `multi.xlsx` | `87aa8f3da097c161e33e5d2fbe9f6ecef5d8cacca79b38ad70404f1991b2b553` | `af4eb46574d6ceaf360d18c07f0edd56295d86afd535d44a1e006065ecf75e9b` | 일치 |
+| `ods` | `multi.ods` | `c3f2a869b992d5355941cd814309dd7831e73cbf7d671348df01cdf496f10436` | `b87f89d5e64ab1d0dd5291004cab2d709f5571355ef476d8fc316bf038edfde1` | 일치 |
+
+- **O1(탭 이름 이스케이프 시험 보강 및 변이 검출, `73e4d3f`)**:
+  - `xlsx`·`ods` 시험 시트 이름에 ASCII 닫는 태그·이벤트 주입 문자열(`</label><img src=x onerror=alert(1)> & "1"`, `</label><b>x</b> & "2"`)을 사용하고, `<label>` 내부 문자열과 파싱 태그(`img`·`b`·`script` 0건)·이벤트 속성 0건을 직접 단언했습니다.
+  - `flow.py`의 `escape(sheet.name)`을 제거한 변이 실행(`data/mission18/style18/o1_mutation.txt`)에서 `AssertionError: flow.html에 이벤트 속성이 있다 (['onerror'] == [])`로 실패를 확인하고 복원 후 통과했습니다.
+- **O3·m3(조용한 `return` 제거 및 `srcdoc` 브라우저 시험 추가, `c33b53a`)**:
+  - `test_req_srv_042_c3_2_a8_1_live_server_xlsx_ods_with_and_without_libreoffice`에서 `DOCENGINE_TEST_LO_COMMAND`가 없을 때 조용히 `return`하던 분기를 없애고, 변수가 있으면 실제 LibreOffice로, 없으면 `MINIMAL_PDF`를 내는 가짜 `soffice` 스크립트로 쪽+`flow.html`·`flow.css` 동봉과 `/v1/jobs` 일치를 항상 검증합니다(참고: `DOCENGINE_TEST_LO_COMMAND`가 없는 환경에서는 실제 LibreOffice 조판은 실행하지 않으며 가짜 대역으로 동봉 경로를 검증합니다).
+  - 브라우저 시험을 `src`와 `srcdoc` 두 매개변수로 확장해 `<iframe sandbox="" srcdoc="...">`에서도 탭 전환·스크롤·틀 고정·콘솔 오류 0건을 확인했습니다.
+- **m1(시트 탭 마크업 `GridBudget` 반영, `6710147`)**:
+  - `_grid_view`에서 시트가 둘 이상일 때 생성 전 `budget.add_text(sum(len(sheet.name) + 240 for sheet in visible), "시트 탭")`을 반영하고 상한 초과 시험을 추가했습니다(기존 상한 수치 미변경, `test_req_eng_004_table_grids.py` 전체 통과).
+- **m2·m4(문서 보강)**:
+  - `docs/spec/package.md`에 `raster=True` 패키지는 `xlsx`·`ods`에 쪽이 있어도 `flow.html`·`flow.css`를 담지 않는 예외를 명시했습니다.
+  - m4(`frozen_rows == 0`인 시트의 첫 행을 `de-hdr`로 칠하는 규칙)는 패키지 바이트 불변을 유지하고 단순 규칙을 지키기 위해 현재 동작을 유지하며, 머리 행 없는 순수 데이터 시트에서도 첫 행에 음영·굵기(`600`)가 적용되는 알려진 특이점으로 남깁니다.
+- **라운드 2 갱신 시험 결과**:
+  - `120df55` RED(`data/mission18/style18/red_on_120df55_r2.txt`): `test_req_srv_042_flow_style_tabs.py` 16건 중 신규 14건 실패, 2건(C0-3) 통과.
+  - 현재 브랜치 GREEN(`data/mission18/style18/green_on_head_r2.txt`): 16건 전부 통과(`12.98s`).
+
+## 7. 바뀐 기존 기대값과 범위 밖 영향·확인하지 못한 것
 
 - **바뀐 기존 기대값 목록(모두 C0-2 흐름 보기 마크업·항목 허용 차이 및 브리프 사전 승인)**:
-  1. `tests/acceptance/test_req_view_006_flow_views.py`: `flow.html`의 `<link rel="stylesheet" href="flow.css">` 허용 및 `<style>`·인라인 `style` 금지 검증, `monospace`·열 너비·틀 고정 규칙 확인 대상을 `flow_css(canonical)`와 class로 갱신.
-  2. `tests/acceptance/test_req_eng_040_odf.py`: `<col style="width:13.714ch">` → `<col class="de-w0">` 및 `flow_css(canonical)` 규칙 확인.
+  1. `tests/acceptance/test_req_view_006_flow_views.py`: `style` 속성 금지·`monospace`·열 너비·틀 고정 class(`.de-w0`·`.de-ft0`·`.de-ft1`)와 내장 `<style>` 규칙 확인(`link` 0건 원래 단언 유지).
+  2. `tests/acceptance/test_req_eng_040_odf.py`: `<col style="width:13.714ch">` → `<col class="de-w0">` 및 `sheet_html` 반환 HTML 안 `.de-w0{width:13.714ch}` 확인.
   3. `tests/acceptance/test_req_eng_004_table_grids.py`: `html.count('class="frozen"') == 2` → 다중 class 토큰 정규식 `r'class="[^"]*\bfrozen\b[^"]*"'`로 2건 확인.
   4. `tests/acceptance/test_req_srv_023_streaming.py`: 쪽 없는 패키지 항목 차례에 `"flow.html"` 바로 뒤 `"flow.css"` 추가.
   5. `tests/acceptance/test_req_srv_041_flow_images.py`: 제거된 `_STYLE` import와 `<style>{_STYLE}</style>` 단언을 `<link rel="stylesheet" href="flow.css">`와 `flow.css` 존재 확인으로 갱신.
