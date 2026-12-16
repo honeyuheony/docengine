@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from rea_hwp.render.equation.unicode import to_unicode
+from docengine.engines.hwp_layout.equation.unicode import to_unicode
 
 #: 대소문자를 구별하는 그리스 문자. 대문자 이름은 대문자 그리스 문자다.
 _GREEK = {

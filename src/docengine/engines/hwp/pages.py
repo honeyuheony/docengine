@@ -10,15 +10,14 @@ import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from rea_hwp import Image as SceneImage
-from rea_hwp import Page as ScenePage
-from rea_hwp import TextLine, glyph_display
-from rea_hwp.render.scene import Glyph as SceneGlyph
-from rea_hwp.render.scene import Hatch as SceneHatch
-from rea_hwp.render.scene import Line as SceneLine
-from rea_hwp.render.scene import Rect as SceneRect
-from rea_hwp.render.svg import HATCH_CELL, TRANSPARENT_HATCH_CELL
-
+from docengine.engines.hwp_layout import Image as SceneImage
+from docengine.engines.hwp_layout import Page as ScenePage
+from docengine.engines.hwp_layout import TextLine, glyph_display
+from docengine.engines.hwp_layout.scene import Glyph as SceneGlyph
+from docengine.engines.hwp_layout.scene import Hatch as SceneHatch
+from docengine.engines.hwp_layout.scene import Line as SceneLine
+from docengine.engines.hwp_layout.scene import Rect as SceneRect
+from docengine.engines.hwp_layout.svg import HATCH_CELL, TRANSPARENT_HATCH_CELL
 from docengine.model import (
     DECORATION,
     Box,

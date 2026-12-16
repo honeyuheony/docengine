@@ -1,4 +1,4 @@
-from rea_hwp.render.symbols import plain_text
+from docengine.engines.hwp_layout.symbols import plain_text
 
 
 def plain_paragraph_text(raw: str) -> str:

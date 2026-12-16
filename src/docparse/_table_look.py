@@ -3,15 +3,14 @@
 
 from collections.abc import Iterator, Mapping, Sequence
 
-from rea_hwp import HwpDocument, record_id, tags
-from rea_hwp.models.controls import CellListHeader
-from rea_hwp.models.docinfo import BorderLine, CharShape
-from rea_hwp.render.borders import WIDTH_MM
-from rea_hwp.render.styles import colorref
-from rea_hwp.structure import Paragraph, RecordView
-
+from docengine.engines.hwp.binary import HwpDocument, record_id, tags
+from docengine.engines.hwp.binary.models.controls import CellListHeader
+from docengine.engines.hwp.binary.models.docinfo import BorderLine, CharShape
+from docengine.engines.hwp.binary.structure import Paragraph, RecordView
 from docengine.engines.hwp.document import _without_guide_text
 from docengine.engines.hwp.text import plain_paragraph_text
+from docengine.engines.hwp_layout.borders import WIDTH_MM
+from docengine.engines.hwp_layout.styles import colorref
 from docengine.model import Canonical, Kind, Script, iter_all_elements
 from docengine.model import Element as CanonicalElement
 from docparse._gap import GAP_LOGGER

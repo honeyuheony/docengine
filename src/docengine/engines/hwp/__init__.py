@@ -1,4 +1,4 @@
-"""hwp5 주 엔진(REQ-ENG-010). rea-hwp를 import하는 곳은 이 패키지뿐이다."""
+"""hwp5 주 엔진(REQ-ENG-010). 읽기는 하위 패키지 binary, 쪽 조판은 docengine.engines.hwp_layout이 맡는다."""
 
 from docengine.engines.hwp.engine import Conversion, HwpEngine, convert
 from docengine.engines.hwp.text import plain_paragraph_text

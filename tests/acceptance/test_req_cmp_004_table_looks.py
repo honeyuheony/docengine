@@ -8,10 +8,10 @@ import logging
 
 import pytest
 from external_inputs import corpus_root
-from rea_hwp import HwpDocument, tags
-from rea_hwp.models.controls import CellListHeader
 
 import docparse
+from docengine.engines.hwp.binary import HwpDocument, tags
+from docengine.engines.hwp.binary.models.controls import CellListHeader
 from docparse.document import ElementKind
 from docparse.layout import Border, CellLook, Run, TableLook, cell_look_for
 

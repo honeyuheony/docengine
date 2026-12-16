@@ -14,13 +14,13 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 import pytest
-from rea_hwp import HwpDocument, tags
-from rea_hwp.models.controls import AutoNumberCtrl, CellListHeader, NoteCtrl
-from rea_hwp.structure import RecordView
 from test_req_cmp_004_table_grid import COMPANY_SAMPLES, SAMPLES
 
 import docparse
 from docengine.api import parse
+from docengine.engines.hwp.binary import HwpDocument, tags
+from docengine.engines.hwp.binary.models.controls import AutoNumberCtrl, CellListHeader, NoteCtrl
+from docengine.engines.hwp.binary.structure import RecordView
 from docengine.model import Canonical, Element, Kind
 from docparse.document import OkfDocument
 

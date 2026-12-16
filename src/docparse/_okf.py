@@ -1050,9 +1050,8 @@ def hwp_source(data: bytes) -> HwpSource:
     문단은 PARA_HEADER 기록(회사 d01 실측과 같음), 표는 캡션 기록 뒤의 TABLE 기록(d01 0:75 실측과 같음), 그 밖의 개체는
     컨트롤의 가장 앞 기록이다(추론). 컨트롤 자리는 엔진과 같은 규칙(rea-hwp 확장 컨트롤 문자와 CTRL_HEADER의 차례 짝)으로 센다.
     """
-    from rea_hwp import HwpDocument, record_id, tags
-    from rea_hwp.models.controls import AutoNumberCtrl, NoteCtrl
-
+    from docengine.engines.hwp.binary import HwpDocument, record_id, tags
+    from docengine.engines.hwp.binary.models.controls import AutoNumberCtrl, NoteCtrl
     from docengine.engines.hwp.document import TreeBuilder, _without_guide_text
     from docengine.engines.hwp.text import plain_paragraph_text
 

@@ -5,10 +5,10 @@ from typing import Any
 
 import pytest
 from external_inputs import corpus_root
-from rea_hwp.render.layout import DocumentLayout
 
 from docengine.engines.hwp import convert
 from docengine.engines.hwp.document import TreeBuilder
+from docengine.engines.hwp_layout.layout import DocumentLayout
 from docengine.model import Canonical, EngineLog, Page
 
 pytestmark = pytest.mark.corpus

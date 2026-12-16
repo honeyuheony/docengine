@@ -68,6 +68,31 @@ markers = ["schema: 정본·패키지 JSON 스키마 검사(AC-01)"]
 line-length = 120
 target-version = "py312"
 
+[tool.ruff.lint.per-file-ignores]
+# rea-hwp 0.2.22에서 옮긴 코드와 시험은 import 경로 말고는 원본 그대로 둔다(원본 저장소는 ruff E·F·I·B·UP만 검사했다).
+"src/docengine/engines/hwp/binary/**" = ["PLC0414", "RUF012"]
+"src/docengine/engines/hwp_layout/**" = [
+    "BLE001",
+    "FURB136",
+    "ISC004",
+    "PLR1704",
+    "PLR1730",
+    "RUF007",
+    "RUF012",
+    "RUF023",
+    "RUF034",
+    "RUF100",
+    "SIM102",
+    "SIM114",
+    "SIM401",
+]
+"tests/hwp_core/**" = ["FURB192", "RUF007", "RUF059"]
+
 [tool.mypy]
 strict = true
 python_version = "3.12"
+
+[[tool.mypy.overrides]]
+# rea-hwp 0.2.22에서 옮긴 두 패키지는 strict 검사를 받은 적이 없다(옮긴 직후 오류 657건). 타입을 고치면 이 예외를 지운다.
+module = ["docengine.engines.hwp.binary.*", "docengine.engines.hwp_layout.*"]
+ignore_errors = true

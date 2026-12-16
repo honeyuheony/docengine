@@ -10,18 +10,24 @@ from array import array
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from rea_hwp import HwpDocument, RecordView, record_id, subtree_end, tags
-from rea_hwp.models.controls import CaptionListHeader, CellListHeader, EqEdit, FieldCtrl, Table, TextBoxListHeader
-from rea_hwp.models.docinfo import BorderLine
-from rea_hwp.render.layout import FIELD_BEGIN, FIELD_END, FIELD_MODIFIED
-from rea_hwp.render.styles import colorref
-from rea_hwp.structure import Paragraph
-
+from docengine.engines.hwp.binary import HwpDocument, RecordView, record_id, subtree_end, tags
+from docengine.engines.hwp.binary.models.controls import (
+    CaptionListHeader,
+    CellListHeader,
+    EqEdit,
+    FieldCtrl,
+    Table,
+    TextBoxListHeader,
+)
+from docengine.engines.hwp.binary.models.docinfo import BorderLine
+from docengine.engines.hwp.binary.structure import Paragraph
 from docengine.engines.hwp.equation import to_latex
 from docengine.engines.hwp.headings import ParagraphLook, look_headings
 from docengine.engines.hwp.markers import drawn_marker, is_layout_table, scheme_of, typed_list_marker, typed_number
 from docengine.engines.hwp.pages import LinePiece
 from docengine.engines.hwp.text import plain_paragraph_text
+from docengine.engines.hwp_layout.layout import FIELD_BEGIN, FIELD_END, FIELD_MODIFIED
+from docengine.engines.hwp_layout.styles import colorref
 from docengine.model import (
     Anchor,
     Border,

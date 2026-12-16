@@ -1,4 +1,4 @@
-"""hwp5 문서를 rea-hwp로 읽고 그려 정본 하나로 옮긴다."""
+"""hwp5 문서를 binary로 읽고 hwp_layout으로 그려 정본 하나로 옮긴다(엔진 기록 이름은 옮기기 전과 같은 rea-hwp)."""
 
 from __future__ import annotations
 
@@ -7,26 +7,24 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
-import rea_hwp
-from rea_hwp import (
+from docengine.engines.base import Engine, EngineContext, EngineOptions
+from docengine.engines.hwp.binary import (
+    HWP_CORE_VERSION,
     CorruptFileError,
     DrmProtectedError,
     HwpDocument,
     LimitExceededError,
     PasswordRequiredError,
     ReaHwpError,
-    RenderOptions,
     UnsupportedFormatError,
     WrongPasswordError,
-    render_pages,
 )
-from rea_hwp import Page as ScenePage
-
-from docengine.engines.base import Engine, EngineContext, EngineOptions
 from docengine.engines.hwp.document import TreeBuilder, anchors_of, freeze
 from docengine.engines.hwp.figures import collect_figures
 from docengine.engines.hwp.pages import DocumentCache, LinePiece, convert_page
 from docengine.engines.hwp.picture_ocr import OcrLoader, PictureReader, load_onnx_ocr, with_picture_text
+from docengine.engines.hwp_layout import Page as ScenePage
+from docengine.engines.hwp_layout import RenderOptions, render_pages
 from docengine.engines.limits import LimitGuard
 from docengine.errors import ErrorCode, ParseError, WarningCode
 from docengine.model import (
@@ -193,7 +191,7 @@ def convert(
         warnings=tuple(warnings),
         engine_log=EngineLog(
             engines=(
-                EngineInfo(EngineRole.MAIN, ENGINE_NAME, rea_hwp.__version__),
+                EngineInfo(EngineRole.MAIN, ENGINE_NAME, HWP_CORE_VERSION),
                 *(
                     (EngineInfo(EngineRole.OCR, pictures.ocr.name, pictures.ocr.version),)
                     if pictures.used and pictures.ocr is not None
@@ -248,7 +246,7 @@ def _with_text_loss(document: Document, drawn: dict[str, int]) -> Document:
 
 class HwpEngine(Engine):
     name = ENGINE_NAME
-    version = rea_hwp.__version__
+    version = HWP_CORE_VERSION
     formats = frozenset({FormatCode.HWP5})
 
     def parse(self, data: bytes, options: EngineOptions, ctx: EngineContext) -> Canonical:
