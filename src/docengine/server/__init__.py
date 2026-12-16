@@ -22,7 +22,7 @@ import time
 import weakref
 from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
 from concurrent.futures import Future
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from importlib.metadata import version
 from itertools import chain
@@ -172,6 +172,7 @@ ENV_JOB_STORE_MAX_BYTES = "DOCENGINE_SERVER_JOB_STORE_MAX_BYTES"
 ENV_MAX_QUEUED_JOBS = "DOCENGINE_SERVER_MAX_QUEUED_JOBS"
 ENV_MAX_ACTIVE_JOBS = "DOCENGINE_SERVER_MAX_ACTIVE_JOBS"
 ENV_LOG_FORMAT = "DOCENGINE_LOG_FORMAT"
+ENV_HMAC_SECRET = "DOCENGINE_HMAC_SECRET"
 VALID_LOG_FORMATS = frozenset({"json", "text"})
 
 
@@ -222,6 +223,13 @@ def _parse_env_str(env: Mapping[str, str], name: str, default: str) -> str:
     return raw.strip().lower()
 
 
+def _parse_env_optional_bytes(env: Mapping[str, str], name: str) -> bytes | None:
+    raw = env.get(name)
+    if raw is None or raw == "":
+        return None
+    return raw.encode("utf-8")
+
+
 @dataclass(frozen=True)
 class ServerConfig:
     #: 동시에 변환하는 문서 수(작업자 풀 크기). 기본값 2는 유지한다.
@@ -234,7 +242,7 @@ class ServerConfig:
     #: 서버 전체 처리 시간 상한(TH-52 300초). 넘으면 504(TIMEOUT).
     timeout_seconds: float = 300.0
     #: 주면 이 키로 본문을 서명한 요청(HMAC-SHA256, 16진 문자열)만 받는다(REQ-SRV-029).
-    hmac_secret: bytes | None = None
+    hmac_secret: bytes | None = field(default=None, repr=False)
     #: 보관 정책 B: 결과를 메모리에만 이 시간 동안 둔다. 0이면 끈다(기본, REQ-SRV-026).
     retention_seconds: float = 0.0
     #: 작업자 하나가 이 건수를 처리하면 새 작업자로 교체한다.
@@ -340,7 +348,7 @@ class ServerConfig:
         office_renderer: str | None = None,
         env: Mapping[str, str] | None = None,
     ) -> ServerConfig:
-        """명령줄 인자 > 환경 변수(DOCENGINE_SERVER_*) > 기본값 순서로 설정을 만들고 검증한다."""
+        """명령줄 인자 > 환경 변수 > 기본값 순서로 설정을 만들고 검증한다."""
         source = os.environ if env is None else env
         defaults = cls()
         return cls(
@@ -357,6 +365,7 @@ class ServerConfig:
                 if timeout_seconds is not None
                 else _parse_env_float(source, ENV_TIMEOUT_SECONDS, defaults.timeout_seconds)
             ),
+            hmac_secret=_parse_env_optional_bytes(source, ENV_HMAC_SECRET),
             max_jobs_per_worker=(
                 max_jobs_per_worker
                 if max_jobs_per_worker is not None
