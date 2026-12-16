@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml  # type: ignore[import-untyped]
-from external_inputs import corpus_root
+from external_inputs import corpus_root, rea_hwp_python
 
 from docengine import cli
 from docengine.bench import report
@@ -56,6 +56,7 @@ def test_req_qa_004_report_counts_unchecked_apart_from_pass_and_fail() -> None:
 
 
 def test_req_qa_040_bench_command_writes_json_and_html_reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rea_hwp_python()
     monkeypatch.setenv("REA_HWP_CORPUS", str(CORPUS))
     out = tmp_path / "bench"
 

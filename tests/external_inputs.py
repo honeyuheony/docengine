@@ -16,6 +16,13 @@ def corpus_root() -> Path:
     return Path(os.environ.get("REA_HWP_CORPUS") or CORPUS_UNSET)
 
 
+def rea_hwp_python() -> str:
+    """점수판 비교 대상 「rea-hwp 단독」을 돌릴 외부 가상환경의 python. docengine은 rea-hwp를 설치하지 않는다."""
+    value = os.environ.get("REA_HWP_PYTHON", "")
+    assert Path(value).is_file(), f"REA_HWP_PYTHON({value or '없음'})에 rea-hwp를 설치한 가상환경의 python을 준다"
+    return value
+
+
 def missing_corpus() -> str | None:
     root = corpus_root()
     if root.is_dir():

@@ -37,6 +37,11 @@ def _bench(args: argparse.Namespace) -> int:
         except (OSError, ValueError) as error:
             print(f"--baseline 보고서를 읽지 못했다: {error}", file=sys.stderr)
             return 2
+    if args.engine == "rea-hwp" and not os.environ.get("REA_HWP_PYTHON"):
+        from docengine.bench.rea_hwp_adapter import MISSING_PYTHON
+
+        print(MISSING_PYTHON, file=sys.stderr)
+        return 2
     built = pipeline.run_bench(
         manifest=manifest,
         root=Path(root),
@@ -408,7 +413,12 @@ def _parser() -> argparse.ArgumentParser:
     report.add_argument("folder", type=Path)
     bench = commands.add_parser("bench", help="평가 묶음을 채점해 JSON·HTML 보고서를 낸다")
     bench.add_argument("--corpus", required=True, help="corpus/manifest/<이름>.csv의 이름(예: h1)")
-    bench.add_argument("--engine", required=True, choices=BENCH_ENGINES)
+    bench.add_argument(
+        "--engine",
+        required=True,
+        choices=BENCH_ENGINES,
+        help="채점할 엔진. rea-hwp는 REA_HWP_PYTHON에 준 외부 rea-hwp 가상환경의 python으로 돈다",
+    )
     bench.add_argument("--out", required=True, type=Path)
     bench.add_argument("--limit", type=int, default=0, help="목록 앞에서부터 이 수만큼만 채점한다(0이면 전부)")
     bench.add_argument("--jobs", type=int, default=1)

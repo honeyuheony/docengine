@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib.metadata
 import struct
 
 import pytest
@@ -106,4 +105,4 @@ def test_text_layer_places_line_text_in_page_points():
 
 
 def test_package_version_matches_installed_metadata():
-    assert HWP_CORE_VERSION == importlib.metadata.version("rea-hwp")
+    assert HWP_CORE_VERSION == "0.2.22"

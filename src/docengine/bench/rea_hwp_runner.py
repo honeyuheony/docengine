@@ -107,7 +107,7 @@ def page_record(page: Any, svg_name: str | None) -> dict[str, Any]:
 
 def main() -> int:
     # rea-hwp 가상환경에서 돌 때만 있는 패키지라 실행할 때 import한다. docengine 시험은 채점 함수만 쓴다.
-    import rea_hwp
+    import rea_hwp  # type: ignore[import-not-found]
     from rea_hwp import HwpDocument, RenderOptions, page_to_svg, render_pages
 
     parser = argparse.ArgumentParser()

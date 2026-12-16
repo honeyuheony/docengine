@@ -85,19 +85,26 @@ def test_malformed_glibc_stops_before_creating_the_bundle(
     assert not out.exists()
 
 
-def test_hwp_extra_follows_uv_lock_versions_and_pins_rea_hwp_to_the_pyproject_commit() -> None:
+def test_hwp_extra_follows_uv_lock_versions_with_pypi_packages_only() -> None:
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
     locked_versions = {package["name"]: package["version"] for package in lock["package"]}
-    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    pinned_rev = pyproject["tool"]["uv"]["sources"]["rea-hwp"]["rev"]
 
     packages = bundle.packages_for_target(bundle.export_lock(("hwp",)))
 
     names = {package["name"] for package in packages}
-    assert names == {"cffi", "cryptography", "olefile", "pycparser", "rea-hwp"}
+    assert names == {"cffi", "cryptography", "olefile", "pycparser"}
     assert all(package["version"] == locked_versions[package["name"]] for package in packages)
-    rea_hwp = next(package for package in packages if package["name"] == "rea-hwp")
-    assert rea_hwp["vcs"]["commit-id"] == pinned_rev
+    assert [package["name"] for package in packages if "vcs" in package] == []
+
+
+def test_every_bundled_extra_resolves_without_vcs_packages() -> None:
+    available = bundle.optional_extras(REPO_ROOT / "pyproject.toml")
+    extras = bundle.chosen_extras(available, available)
+
+    packages = bundle.packages_for_target(bundle.export_lock(extras))
+
+    assert "hwp" in extras
+    assert [package["name"] for package in packages if "vcs" in package] == []
 
 
 def test_packages_whose_marker_excludes_linux_cpython_312_are_dropped() -> None:

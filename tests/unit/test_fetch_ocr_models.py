@@ -251,10 +251,10 @@ def test_help_says_the_folder_goes_to_docengine_ocr_model_dir(capsys: pytest.Cap
     assert "DOCENGINE_OCR_MODEL_DIR" in " ".join(capsys.readouterr().out.split())
 
 
-#: extras(numpy·onnxruntime·pillow·rea_hwp 등) 없이 명령이 도는지 보려고 import를 막는다
+#: extras(numpy·onnxruntime·pillow·olefile 등) 없이 명령이 도는지 보려고 import를 막는다
 BLOCK_EXTRAS = """
 import sys
-BLOCKED = {"numpy", "onnxruntime", "PIL", "rea_hwp", "pypdfium2", "markdown_it", "starlette", "uvicorn", "cryptography"}
+BLOCKED = {"numpy", "onnxruntime", "PIL", "olefile", "pypdfium2", "markdown_it", "starlette", "uvicorn", "cryptography"}
 class Block:
     def find_spec(self, name, path=None, target=None):
         if name.split(".")[0] in BLOCKED:
