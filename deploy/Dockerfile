@@ -87,6 +87,11 @@ RUN --mount=type=bind,target=/tmp/bundle,readonly \
     install -m 0755 /tmp/bundle/entrypoint.sh /usr/local/bin/docengine-entrypoint; \
     install -m 0755 /tmp/bundle/healthcheck.py /usr/local/bin/docengine-healthcheck
 
+# 런타임에 쓰지 않는 perl-base 제거(취약점 검사 대응). .deb 설치 스크립트가 debconf(perl)를 부르므로 설치를 모두 마친 뒤에 지운다.
+RUN if command -v dpkg >/dev/null && dpkg -s perl-base >/dev/null 2>&1; then \
+      dpkg --purge --force-remove-essential --force-depends perl-base; \
+    fi
+
 USER 10001:10001
 WORKDIR /tmp
 EXPOSE 8000

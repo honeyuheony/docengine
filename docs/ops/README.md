@@ -39,6 +39,8 @@ sha256sum -c SHA256SUMS
 
 모든 줄이 `OK`여야 한다. 하나라도 `FAILED`이면 반입 도중 파일이 손상된 것이므로 묶음을 다시 옮긴다.
 
+기반 이미지는 `perl-base`가 들어 있는 원본 `python:3.12-slim`을 쓴다. `perl-base`를 미리 지운 기반 이미지를 `--build-arg BASE_IMAGE=<이미지>`로 넘기면 `INCLUDE_LIBREOFFICE=1` 빌드가 실패한다. LibreOffice 런타임 `.deb` 가운데 `x11-common`과 `fontconfig-config`의 설치 스크립트(postinst)가 debconf의 `/usr/share/debconf/frontend`(perl 스크립트)를 부르다가 종료 코드 127로 끝나고, 이 두 패키지에 기대는 `libice6`·`libsm6`·`libfontconfig1`·`fontconfig`·`libcairo2`도 설정되지 못한다. 대신 `deploy/Dockerfile`이 모든 `.deb` 설치를 마친 뒤 비루트 사용자로 바꾸기 직전에 `perl-base`를 지우므로, 완성된 이미지에는 `perl` 명령과 `perl-base` 패키지가 없다(6절). `perl-base`를 뺀 기반 이미지로 `INCLUDE_LIBREOFFICE=0` 이미지를 만드는 경우는 확인하지 못했다.
+
 ### 1.3 오프라인 빌드(`--network none`)와 빌드 인자
 
 `deploy/Dockerfile`은 원격 프론트엔드(`# syntax=`)나 `apt-get update`·`curl`을 쓰지 않고, 로컬 묶음 폴더만으로 빌드한다. 빌드 중 외부 네트워크 접근이 하나라도 일어나면 `--network none`에서 실패한다.
@@ -80,7 +82,7 @@ docker build --network none \
 | `0` / `1` (LO 제외) | 513 MB | `200 OK` + `RENDER_DEGRADED` 경고 + 흐름 보기(`flow.html`) | 내장 `/opt/docengine/ocr-models` 사용 |
 | `0` / `0` (최소) | 482 MB | `200 OK` + `RENDER_DEGRADED` 경고 + 흐름 보기(`flow.html`) | `501 MISSING_COMPONENT` |
 
-한 명령으로 묶음 해시 대조 → `--network none` 빌드 → `--read-only` 기동 → `/v1/ready` 대기 → `hwp5`·`docx` 포함 짧은 동시 4 부하 및 `/v1/jobs` 왕복 → 정상 정지 및 컨테이너 `ExitCode=0` 확인까지 돌리려면 저장소의 `deploy/verify.sh`를 실행한다.
+한 명령으로 묶음 해시 대조 → `--network none` 빌드 → 이미지 안 `perl`·`perl-base` 없음 확인 → `--read-only` 기동 → `/v1/ready` 대기 → `hwp5`·`docx` 포함 짧은 동시 4 부하 및 `/v1/jobs` 왕복 → 정상 정지 및 컨테이너 `ExitCode=0` 확인까지 돌리려면 저장소의 `deploy/verify.sh`를 실행한다.
 
 ```bash
 deploy/verify.sh docengine-server-bundle docengine-server:verify
@@ -346,6 +348,7 @@ print(f"zombies={zombies} soffice={soffice}")
 ## 6. 보안
 
 - **요청 서명(HMAC-SHA256)**: 환경 변수 `DOCENGINE_HMAC_SECRET`(또는 파이썬 코드의 `ServerConfig.hmac_secret`)에 비밀 값을 주면 본문을 보내는 `POST /v1/convert`, `/v1/jobs`, `/v1/render`, `/v1/locate`에서 `X-Docengine-Signature` 헤더(요청 원본 바이트의 HMAC-SHA256 16진 소문자)를 검증해 서명이 없거나 맞지 않는 요청을 `401 UNAUTHORIZED`로 거절한다. `DOCENGINE_HMAC_SECRET`이 미설정이거나 빈 문자열(`""`)이면 서명 검사를 하지 않으며, 값이 있으면 공백만 있는 값도 포함해 앞뒤 공백을 자르지 않고 UTF-8 바이트 그대로 쓴다. 명령줄 인자(`ps` 출력 노출 방지)는 두지 않으며, 비밀 값은 시작·접근·오류 로그, `/v1/health`, `/metrics`, `ServerConfig` 문자열 표현(`repr`) 어디에도 출력하지 않는다. 작업자 프로세스와 그 자식 `soffice`를 띄울 때는 환경에서 `DOCENGINE_HMAC_SECRET`을 빼지만, 서버 부모 프로세스 환경에는 남는다. 컨테이너에서는 이미지나 저장소에 비밀 값을 넣지 말고 런타임 환경 변수(`docker run -e`, Kubernetes `Secret`)로 주입하며, 필요하면 앞단 리버스 프록시·API 게이트웨이 인증과 함께 쓴다.
+- **`perl-base` 제거**: 파이썬 서버는 perl을 쓰지 않지만 `python:3.12-slim`에는 필수 패키지 `perl-base`가 들어 있어, perl 취약점(CVE)을 이유로 이미지 반입 검사에서 걸릴 수 있다. `deploy/Dockerfile`은 LibreOffice·글꼴·`tini` `.deb` 설치를 모두 마친 뒤 `dpkg --purge --force-remove-essential --force-depends perl-base`로 지우고, `deploy/verify.sh`는 빌드한 이미지에 `perl` 명령이나 `perl-base` 패키지가 남아 있으면 실패한다. 제거 뒤에도 `soffice`·`hwp5`·`docx` 변환과 `apt-get check`(root)가 통과한다. 이미지 안에서 `apt-get`·`dpkg`로 패키지를 더 설치하면 debconf를 쓰는 설치 스크립트가 perl이 없어 실패할 수 있으므로, 패키지를 더 넣으려면 `deploy/Dockerfile`의 제거 단계 앞에 넣고 묶음을 다시 만든다.
 - **네트워크 격리**: docengine 컨테이너는 실행 중 외부 인터넷에 접속할 필요가 전혀 없다(OCR 모델·글꼴·LibreOffice 모두 내장, LibreOffice 프로필에 `BlockUntrustedRefererLinks=true`와 매크로 실행 금지 설정 포함). Docker 내부 전용 네트워크(`docker network create --internal`, `deploy/compose.yaml`의 `internal: true`)나 Kubernetes `NetworkPolicy`로 외부 egress를 차단하기를 권장한다.
 - **최소 권한·읽기 전용**: 기본 비루트 사용자(`10001:10001`)를 유지하고 `--read-only`, `--tmpfs /tmp:rw,nosuid,size=2g`, `--security-opt no-new-privileges:true`, `--cap-drop ALL`로 실행한다.
 - **샌드박스 런타임(선택, 확인하지 못함)**: 외부에서 들어오는 비신뢰 문서를 커널 수준에서 더 강하게 격리해야 하면 gVisor(`runsc`)나 Kata Containers 같은 샌드박스 런타임을 고려할 수 있다. 다만 이 저장소에서는 gVisor·Kata 환경에서 `RLIMIT_AS`와 LibreOffice 동작을 직접 확인하지 못했다.
