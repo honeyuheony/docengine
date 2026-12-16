@@ -1,5 +1,8 @@
 import csv
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -43,6 +46,32 @@ def test_bench_command_with_rea_hwp_engine_needs_rea_hwp_python(
     assert code == 2
     assert "REA_HWP_PYTHON" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
+
+
+#: 새 인터프리터에서 rea_hwp_adapter를 읽고 render()가 낸 RuntimeError 문구를 찍는다(REA_HWP_PYTHON은 모듈을 읽을 때 정해진다).
+EMPTY_PYTHON_PROBE = """
+from pathlib import Path
+from docengine.bench import rea_hwp_adapter
+try:
+    rea_hwp_adapter.render(Path("x.hwp"), None, "t:x", Path("out.json"), None)
+except RuntimeError as error:
+    print(error)
+"""
+
+
+def test_rea_hwp_render_with_empty_rea_hwp_python_raises_guidance(tmp_path: Path) -> None:
+    from docengine.bench.rea_hwp_adapter import MISSING_PYTHON
+
+    completed = subprocess.run(
+        [sys.executable, "-c", EMPTY_PYTHON_PROBE],
+        cwd=tmp_path,
+        env=os.environ | {"REA_HWP_PYTHON": ""},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (completed.stdout.strip(), completed.returncode) == (MISSING_PYTHON, 0), completed.stderr[-2000:]
+    assert not (tmp_path / "out.json").exists()
 
 
 @pytest.mark.corpus

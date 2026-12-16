@@ -288,6 +288,7 @@ docker build --network none --build-arg INCLUDE_LIBREOFFICE=1 --build-arg INCLUD
 
 - 묶음에는 wheel, `tini`, LibreOffice 26.2.6.3(SHA-256 고정), 글꼴 6종, 선택 OCR 모델, `deploy/` 빌드 파일이 들어간다.
 - 컨테이너는 비루트로 돌고, PID 1이 `tini`이며, `HEALTHCHECK`는 `/v1/ready`를 쓴다. 읽기 전용 루트(`--read-only` + `/tmp` tmpfs)로도 돈다.
+- 빌드는 `.deb` 설치를 마친 뒤 `perl-base`를 지우므로 완성된 이미지에는 perl이 없다. 기반 이미지는 원본 `python:3.12-slim`을 쓴다(perl을 미리 뺀 기반 이미지로는 LibreOffice `.deb` 설치 스크립트가 실패한다).
 - `INCLUDE_LIBREOFFICE=0`으로 빌드하면 LibreOffice·글꼴 층이 빠지고 오피스 쪽 보기가 `RENDER_DEGRADED`로 동작한다.
 - 한 명령 검증은 `deploy/verify.sh`다. 인스턴스당 메모리 산정식, 여러 인스턴스 운영 조건, 경보와 로그, 업그레이드·되돌리기는 [docs/ops/README.md](docs/ops/README.md)에 있다.
 

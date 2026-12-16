@@ -37,6 +37,13 @@ def test_dockerfile_enforces_offline_build_and_container_hardening_defaults() ->
     assert "HOME=/tmp" in text and "TMPDIR=/tmp" in text and "PYTHONDONTWRITEBYTECODE=1" in text
 
 
+def test_dockerfile_purges_perl_base_after_every_package_install_and_before_switching_user() -> None:
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    purge = text.find("dpkg --purge --force-remove-essential --force-depends perl-base")
+    last_install = max(text.rfind("apt-get install"), text.rfind("dpkg -i"))
+    assert last_install < purge < text.find("USER 10001:10001")
+
+
 def test_healthcheck_queries_ready_endpoint_and_maps_status_to_exit_code() -> None:
     status_box = [200]
     seen_paths: list[str] = []

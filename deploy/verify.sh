@@ -34,6 +34,12 @@ docker build --network none \
     --build-arg "INCLUDE_OCR_MODELS=${INCLUDE_OCR_MODELS}" \
     -t "${IMAGE_TAG}" \
     "${BUNDLE_DIR}"
+if docker run --rm --network none --entrypoint sh "${IMAGE_TAG}" \
+    -c 'command -v perl >/dev/null 2>&1 || dpkg -s perl-base >/dev/null 2>&1'; then
+    echo "이미지에 perl 또는 perl-base가 남아 있다: ${IMAGE_TAG}" >&2
+    exit 1
+fi
+echo "      이미지 안 perl·perl-base 없음"
 
 echo "[3/5] 컨테이너 실행(--read-only, --memory ${MEMORY_LIMIT}, 포트 127.0.0.1:${PORT})"
 docker run -d \

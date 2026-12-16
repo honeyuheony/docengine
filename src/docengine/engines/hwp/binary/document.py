@@ -195,12 +195,14 @@ class HwpDocument:
     @functools.cached_property
     def styles(self) -> DocStyles:
         """DocInfo를 종류별로 ID 차례대로 모은 목록(faces는 언어별). DocStyles 필드를 본다."""
+        # hwp_layout이 binary를 import하므로 binary는 모듈을 읽을 때 hwp_layout을 부르지 않는다.
         from docengine.engines.hwp_layout.styles import DocStyles
 
         return DocStyles.from_document(self)
 
     def bin_data(self, bin_data_id: int) -> BinDataItem | None:
         """BinData ID(1부터, DocInfo BIN_DATA 차례)의 그림 바이트. 연결 그림이거나 스트림이 없으면 None."""
+        # hwp_layout이 binary를 import하므로 binary는 모듈을 읽을 때 hwp_layout을 부르지 않는다.
         from docengine.engines.hwp_layout.raster import image_mime
 
         entries = self.styles.bin_data

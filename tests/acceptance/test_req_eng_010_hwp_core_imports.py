@@ -45,11 +45,14 @@ def test_req_eng_010_every_hwp_module_imports_first_in_a_new_interpreter(tmp_pat
 
 
 def load_time_imports(path: Path) -> list[str]:
-    """모듈 최상위에서 실행되는 import 대상. if 블록(TYPE_CHECKING)과 함수 안 import는 뺀다."""
+    """모듈 최상위에서 실행되는 import 대상(from 꼴은 가져온 이름을 붙인 경로도). if 블록과 함수 안 import는 뺀다."""
+    package = path.relative_to(SRC).parent.parts
     modules = []
     for node in ast.parse(path.read_text(encoding="utf-8")).body:
-        if isinstance(node, ast.ImportFrom) and node.module is not None:
-            modules.append(node.module)
+        if isinstance(node, ast.ImportFrom):
+            base = package[: len(package) - node.level + 1] if node.level else ()
+            source = ".".join([*base, *(node.module.split(".") if node.module else [])])
+            modules += [source, *(f"{source}.{alias.name}" for alias in node.names)]
         elif isinstance(node, ast.Import):
             modules += [alias.name for alias in node.names]
     return modules
