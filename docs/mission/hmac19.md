@@ -70,4 +70,18 @@
 
 - **기존 시험 기대값 변경**: 0건입니다. `tests/unit/server/test_config.py`에는 `ENV_HMAC_SECRET` 기본값·읽기·빈 문자열·`repr` 비노출 단언만 추가했습니다.
 - **범위 밖 문서**: `docs/api/README.md`의 변환 서버 환경 변수 표에도 `DOCENGINE_HMAC_SECRET`을 실으면 일관성이 높아지지만, 이 파일은 `hwpcore19` 노드 범위와 겹쳐 이번 노드에서는 수정하지 않았습니다.
-- **확인하지 못한 것**: macOS·Windows 호스트 실기에서는 실행하지 못했습니다. 구현(`_parse_env_optional_bytes`, `field(repr=False)`)과 시험(`sys.executable`, `subprocess.Popen`, `urllib.request`)은 운영체제 전용 호출 없이 표준 라이브러리만 사용합니다.
+- **확인하지 못한 것**: macOS·Windows 호스트 실기에서는 실행하지 못했습니다. 구현(`_parse_env_optional_bytes`, `field(repr=False)`, `pool.py`의 POSIX `subprocess`·Windows `spawn` 환경 제거)과 시험(`sys.executable`, `subprocess.Popen`, `urllib.request`, `WorkerPool.call`)은 운영체제 전용 호출 없이 표준 라이브러리만 사용합니다(리눅스 전용 `/proc/<pid>/environ` 확인은 `sys.platform.startswith("linux")` 분기로 보호).
+
+## 6. 검토 1라운드 후속 수정 (`053bdab`)
+
+검토 1라운드 통과(serious 0건) 뒤 지휘자 요청에 따라 ordinary 1건(`o1`), minor 3건(`m1`·`m2`·`m3`), 기존 결함 1건(`p1`)을 같은 브랜치에 반영했습니다.
+
+- **`o1` (작업자 환경에서 `DOCENGINE_HMAC_SECRET` 제거)**: `src/docengine/server/pool.py`의 POSIX `_spawn_subprocess_worker`와 Windows `_spawn_pool_worker_main` 모두에서 `DOCENGINE_HMAC_SECRET`을 제거해 작업자 프로세스와 그 자식 `soffice`로 넘어가지 않게 했습니다. `WorkerPool.call(os.getenv, ...)`와 포트 `18202` 실서버 작업자의 `/proc/<pid>/environ` 검사(부모 프로세스 환경에는 남고 작업자 환경에는 없음 확인)를 추가했으며, `docs/ops/README.md` 6절에 「서버 부모 프로세스 환경에는 남는다」는 사실을 명시했습니다.
+- **`m1` (401 본문·로그 기대 서명값 비노출 단언)**: `tests/unit/server/test_hmac_env.py`의 비노출 시험에 401 요청 본문의 기대 HMAC-SHA256 16진(소문자·대문자)도 금지 목록에 추가해 401 응답 본문과 로그·`/v1/health`·`/metrics` 어디에도 나오지 않음을 단언했습니다.
+- **`m2` (비UTF-8 환경 변수 오류 처리)**: `_parse_env_optional_bytes`가 `UnicodeEncodeError`를 잡아 값의 바이트나 위치를 드러내지 않고 변수 이름만 알리는 `ValueError("DOCENGINE_HMAC_SECRET는 유효한 UTF-8 문자열이어야 한다") from None`을 올리도록 바꿔 `docengine serve`가 종료 코드 2로 안전하게 끝나게 했습니다.
+- **`m3` (공백만 있는 값 처리 명시)**: `_parse_env_optional_bytes`에 빈 문자열만 미설정으로 보고 공백만 있는 값도 비밀 값으로 쓰는 이유 주석을 한 줄 추가하고, `docs/ops/README.md` 2.2절 환경 변수 표와 6절에 같은 내용을 적었습니다.
+- **`p1` (비ASCII 서명 헤더 `500 → 401`)**: `src/docengine/server/__init__.py`의 `read_checked`가 `not signature.isascii()`이면 본문을 읽기 전에 `PermissionError`를 올려 `401 UNAUTHORIZED`를 돌려주게 했습니다. 고치기 전 `0af07f3` 사본에서 비ASCII 64자 헤더가 `500`을 내며 단언 실패(`assert 500 == 401`)함을 먼저 확인했습니다.
+- **검증 결과**:
+  - RED: `cd76e06`에서 `test_hmac_env.py` `5 failed, 8 passed`(`data/mission19/hmac19/before_r2_cd76e06.txt`), `0af07f3` 사본에서 `p1`·`o1` `2 failed`(`data/mission19/hmac19/before_r2_0af07f3.txt`, `p1` `assert 500 == 401`).
+  - GREEN: `test_hmac_env.py` `13 passed in 5.55s`(`data/mission19/hmac19/after_r2.txt`), `tests/unit/server` + `tests/acceptance/test_req_srv_020_server.py` `114 passed, 1 warning in 34.62s`(`data/mission19/hmac19/after_r2_server.txt`), `ruff check src tests tools`·`ruff format --check src tests tools`·`mypy src` 오류 0건.
+
