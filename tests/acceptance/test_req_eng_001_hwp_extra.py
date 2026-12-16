@@ -34,3 +34,14 @@ def test_req_eng_001_hwp_formats_are_missing_component_without_hwp_extra_module(
         [sys.executable, "-c", PROBE.format(module=module)], capture_output=True, text=True, check=False
     )
     assert completed.stdout.split() == ["MISSING_COMPONENT", "False", "True"], completed.stderr[-2000:]
+
+
+def test_req_eng_001_other_missing_module_under_hwp_import_is_raised() -> None:
+    module = "docengine.engines.hwp_layout"
+    completed = subprocess.run(
+        [sys.executable, "-c", PROBE.format(module=module)], capture_output=True, text=True, check=False
+    )
+    assert (completed.stdout.split(), completed.stderr.strip().splitlines()[-1:]) == (
+        [],
+        [f"ModuleNotFoundError: No module named {module!r}"],
+    )
