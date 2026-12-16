@@ -84,6 +84,9 @@ _DEFAULT_BACKOFF_MAX_SECONDS = 30.0
 _SUPERVISOR_POLL_SECONDS = 1.0
 _WAIT_POLL_SECONDS = 0.05
 _MIB = 1 << 20
+#: 비신뢰 문서 파서 작업자와 자식 soffice에 서버 서명 비밀 값이 넘어가지 않게 뺀다.
+_STRIPPED_WORKER_ENV_VARS: tuple[str, ...] = ("DOCENGINE_HMAC_SECRET",)
+
 _logger = logging.getLogger(__name__)
 #: 측정함(2026-12-13, d1): 미적용 시 스레드 아레나 증식으로 단일 문서 24건 중 vm_growth 26~27회 교체. 2로 고정해 0회로 유지.
 WORKER_ARENA_MAX: int | None = 2
@@ -485,6 +488,8 @@ def _subprocess_pool_worker_main(inputs: Connection, channel: Connection, lifeli
 def _spawn_pool_worker_main(
     inputs: Connection, channel: Connection, preload_ocr: bool, office_renderer: str | None = None
 ) -> None:
+    for key in _STRIPPED_WORKER_ENV_VARS:
+        os.environ.pop(key, None)
     if office_renderer is not None:
         os.environ[ENV_OFFICE_RENDERER] = office_renderer
     _pool_worker_loop(inputs, channel, preload_ocr)
@@ -601,9 +606,10 @@ def _spawn_subprocess_worker(
         opened_fds.extend((sentinel_read, sentinel_write))
         child_fds = (input_read, result_write, lifeline_read, sentinel_write)
         command = (command_factory or _default_worker_command)(child_fds)
-        worker_env = None
+        worker_env = dict(os.environ)
+        for key in _STRIPPED_WORKER_ENV_VARS:
+            worker_env.pop(key, None)
         if office_renderer is not None:
-            worker_env = dict(os.environ)
             worker_env[ENV_OFFICE_RENDERER] = office_renderer
         popen = subprocess.Popen(command, pass_fds=child_fds, env=worker_env)
     except BaseException as exc:

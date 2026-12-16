@@ -118,6 +118,7 @@ deploy/verify.sh docengine-server-bundle docengine-server:verify
 | `DOCENGINE_OCR_MODEL_DIR` | 이미지 내장 시 `/opt/docengine/ocr-models` | OCR 모델 파일 세 개(ONNX 두 개와 문자 사전)가 있는 폴더 경로(빈 문자열 `""`로 주면 런타임 OCR 비활성화 → 이미지 요청 `501 MISSING_COMPONENT`) |
 | `DOCENGINE_SOFFICE_COMMAND` | LO 내장 시 `timeout -k 5 {timeout} soffice` | LibreOffice 실행 명령 틀. LO 내장 이미지에서는 미설정·빈 문자열 모두 기본 `timeout` 감싸기를 쓰며, LibreOffice를 끄려면 `INCLUDE_LIBREOFFICE=0`으로 빌드한 이미지를 사용한다 |
 | `DOCENGINE_LOG_FORMAT` | `json` | 표준 오류 구조화 로그 형식(`json` 또는 `text`) |
+| `DOCENGINE_HMAC_SECRET` | 미설정(서명 검사 안 함) | 본문을 보내는 요청(`POST /v1/convert`, `/v1/jobs`, `/v1/render`, `/v1/locate`)의 `X-Docengine-Signature`(HMAC-SHA256 16진 소문자) 검증 비밀 값. 미설정 또는 빈 문자열 `""`이면 서명 검사를 끄고, 값이 있으면 공백만 있는 값도 포함해 앞뒤 공백을 자르지 않고 UTF-8 바이트 그대로 사용한다 |
 | `MALLOC_ARENA_MAX` | 미설정(서버 본체 `2`, 작업자 `2`) | 리눅스 glibc 할당자 아레나 상한 덮어쓰기. 설정하면 서버 본체와 작업자 모두 코드의 `mallopt(M_ARENA_MAX, 2)`를 건너뛰고 이 값을 적용한다 |
 | `MALLOC_MMAP_THRESHOLD_` | 미설정(서버 본체 `128 KiB`, 작업자 glibc 동적 문턱) | 리눅스 glibc `mmap` 문턱 덮어쓰기(끝 밑줄 `_` 포함, 바이트 단위 정수). 값의 크기와 상관없이 이 변수를 설정하면 서버 본체는 `mallopt(M_MMAP_THRESHOLD, 128 KiB)` 호출을 건너뛰고, 자식 작업자도 환경을 물려받아 glibc 동적 문턱 대신 지정한 고정 문턱을 쓴다. 큰 값으로 주면 서버 본체 RSS가 커질 수 있고 작은 값(예: `131072`)으로 주면 작업자의 큰 OCR·오피스 문서 지연이 커지므로, 평소에는 미설정(서버 `128 KiB` 고정·작업자 동적 문턱 분리 기본값)을 유지한다 |
 
@@ -317,7 +318,7 @@ groups:
 | `shared` | boolean | 진행 중 결과 공유(`InFlight`) 또는 캐시 재사용 여부 |
 | `job_id` | string \| null | 비동기 작업 ID(관련 요청·완료 로그 외에는 `null`) |
 
-- **미기록 항목**: 문서 원본 내용, 파일 이름, 암호, HMAC 서명은 로그에 쓰지 않는다.
+- **미기록 항목**: 문서 원본 내용, 파일 이름, 암호, HMAC 서명·비밀 값은 로그에 쓰지 않는다.
 - **로그 열람 권한 주의**: `GET`/`DELETE /v1/jobs/{job_id}*`는 HMAC 서명 없이 128비트 난수 `job_id`로 접근을 허용한다. `job_id`가 로그의 `path`와 `job_id` 필드에 남으므로, 로그 수집기·저장소의 열람 권한은 서비스 호출자와 같은 수준으로 제한해야 한다.
 
 ### 5.4 컨테이너 내부 프로세스(좀비·`soffice`·RSS) 점검
@@ -344,7 +345,7 @@ print(f"zombies={zombies} soffice={soffice}")
 
 ## 6. 보안
 
-- **요청 서명(HMAC-SHA256)**: `ServerConfig.hmac_secret`을 설정하면 본문을 보내는 `POST /v1/convert`, `/v1/jobs`, `/v1/render`, `/v1/locate`에서 `X-Docengine-Signature` 헤더를 검증해 맞지 않는 요청을 `401 UNAUTHORIZED`로 거절한다. 다만 현재 `docengine serve` 명령줄과 환경 변수에는 `hmac_secret` 인자가 노출돼 있지 않으므로, HMAC 서명을 켜려면 `create_app(ServerConfig(hmac_secret=...))`를 직접 띄우는 진입 스크립트를 두거나 앞단 리버스 프록시/API 게이트웨이에서 인증을 수행한다.
+- **요청 서명(HMAC-SHA256)**: 환경 변수 `DOCENGINE_HMAC_SECRET`(또는 파이썬 코드의 `ServerConfig.hmac_secret`)에 비밀 값을 주면 본문을 보내는 `POST /v1/convert`, `/v1/jobs`, `/v1/render`, `/v1/locate`에서 `X-Docengine-Signature` 헤더(요청 원본 바이트의 HMAC-SHA256 16진 소문자)를 검증해 서명이 없거나 맞지 않는 요청을 `401 UNAUTHORIZED`로 거절한다. `DOCENGINE_HMAC_SECRET`이 미설정이거나 빈 문자열(`""`)이면 서명 검사를 하지 않으며, 값이 있으면 공백만 있는 값도 포함해 앞뒤 공백을 자르지 않고 UTF-8 바이트 그대로 쓴다. 명령줄 인자(`ps` 출력 노출 방지)는 두지 않으며, 비밀 값은 시작·접근·오류 로그, `/v1/health`, `/metrics`, `ServerConfig` 문자열 표현(`repr`) 어디에도 출력하지 않는다. 작업자 프로세스와 그 자식 `soffice`를 띄울 때는 환경에서 `DOCENGINE_HMAC_SECRET`을 빼지만, 서버 부모 프로세스 환경에는 남는다. 컨테이너에서는 이미지나 저장소에 비밀 값을 넣지 말고 런타임 환경 변수(`docker run -e`, Kubernetes `Secret`)로 주입하며, 필요하면 앞단 리버스 프록시·API 게이트웨이 인증과 함께 쓴다.
 - **네트워크 격리**: docengine 컨테이너는 실행 중 외부 인터넷에 접속할 필요가 전혀 없다(OCR 모델·글꼴·LibreOffice 모두 내장, LibreOffice 프로필에 `BlockUntrustedRefererLinks=true`와 매크로 실행 금지 설정 포함). Docker 내부 전용 네트워크(`docker network create --internal`, `deploy/compose.yaml`의 `internal: true`)나 Kubernetes `NetworkPolicy`로 외부 egress를 차단하기를 권장한다.
 - **최소 권한·읽기 전용**: 기본 비루트 사용자(`10001:10001`)를 유지하고 `--read-only`, `--tmpfs /tmp:rw,nosuid,size=2g`, `--security-opt no-new-privileges:true`, `--cap-drop ALL`로 실행한다.
 - **샌드박스 런타임(선택, 확인하지 못함)**: 외부에서 들어오는 비신뢰 문서를 커널 수준에서 더 강하게 격리해야 하면 gVisor(`runsc`)나 Kata Containers 같은 샌드박스 런타임을 고려할 수 있다. 다만 이 저장소에서는 gVisor·Kata 환경에서 `RLIMIT_AS`와 LibreOffice 동작을 직접 확인하지 못했다.

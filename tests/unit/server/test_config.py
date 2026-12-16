@@ -9,6 +9,7 @@ import pytest
 from docengine import cli
 from docengine.server import (
     ENV_DRAIN_SECONDS,
+    ENV_HMAC_SECRET,
     ENV_JOB_RETENTION_SECONDS,
     ENV_JOB_STORE_MAX_BYTES,
     ENV_LOG_FORMAT,
@@ -36,6 +37,7 @@ def test_server_config_keeps_default_max_active_and_max_waiting() -> None:
     assert config.effective_max_active_jobs == 1
     assert config.log_format == "json"
     assert config.office_renderer == "libreoffice"
+    assert config.hmac_secret is None
     assert ServerConfig(max_active=4).effective_max_active_jobs == 3
     assert ServerConfig(max_active=1).effective_max_active_jobs == 1
 
@@ -55,6 +57,7 @@ def test_server_config_reads_environment_variables_and_prefers_cli_flags() -> No
         ENV_MAX_ACTIVE_JOBS: "2",
         ENV_LOG_FORMAT: "text",
         ENV_OFFICE_RENDERER: "none",
+        ENV_HMAC_SECRET: "  env-secret-값  ",
     }
     from_env = ServerConfig.from_cli_and_env(env=env)
     assert (from_env.max_active, from_env.max_waiting, from_env.timeout_seconds) == (4, 32, 120.5)
@@ -67,7 +70,10 @@ def test_server_config_reads_environment_variables_and_prefers_cli_flags() -> No
         from_env.effective_max_active_jobs,
         from_env.log_format,
         from_env.office_renderer,
-    ) == (120.0, 4194304, 16, 2, "text", "none")
+        from_env.hmac_secret,
+    ) == (120.0, 4194304, 16, 2, "text", "none", "  env-secret-값  ".encode())
+    assert "env-secret" not in repr(from_env)
+    assert ServerConfig.from_cli_and_env(env={ENV_HMAC_SECRET: ""}).hmac_secret is None
 
     overridden = ServerConfig.from_cli_and_env(
         max_active=6,
