@@ -12,7 +12,7 @@ from typing import Any
 from docengine.bench.result import failed_result
 
 #: rea-hwp를 설치한 외부 가상환경의 python. docengine은 rea-hwp를 설치하지 않으므로 이 값이 없으면 이 비교 대상을 돌리지 못한다.
-REA_HWP_PYTHON = os.environ.get("REA_HWP_PYTHON")
+REA_HWP_PYTHON = os.environ.get("REA_HWP_PYTHON") or None
 MISSING_PYTHON = (
     "REA_HWP_PYTHON에 rea-hwp를 설치한 가상환경의 python을 지정해야 한다(docengine에는 rea-hwp가 들어 있지 않다)."
 )
