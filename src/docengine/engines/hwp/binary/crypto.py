@@ -9,7 +9,7 @@ from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
 from cryptography.hazmat.primitives.ciphers import Cipher, CipherAlgorithm, algorithms, modes
 
 from .errors import CorruptEncryptedStreamError
-from .errors import HwpDecryptError as HwpDecryptError  # 예전 경로 rea_hwp.crypto.HwpDecryptError
+from .errors import HwpDecryptError as HwpDecryptError  # 예전 경로 binary.crypto.HwpDecryptError
 from .record import parse_records
 from .tags import DISTRIBUTE_DOC_DATA
 

@@ -44,7 +44,7 @@
 
 | 확장자 | 형식 코드 | 문서 구조 읽기 | 쪽 보기 | 글자 인식(OCR) | 필요한 설치·외부 프로그램 |
 |---|---|---|---|---|---|
-| `.hwp`(한글 5.0) | `hwp5` | 직접 읽음 | 있음([rea-hwp](https://github.com/honeyuheony/rea-hwp)로 조판) | 문서 안 그림 | `hwp` extras |
+| `.hwp`(한글 5.0) | `hwp5` | 직접 읽음 | 있음(내장 한글 조판 `engines/hwp_layout`으로 조판) | 문서 안 그림 | `hwp` extras |
 | `.hwpx` | `hwpx` | 직접 읽음 | 없음(조판 엔진 없음). 흐름 보기만 | 없음 | `hwp` extras |
 | `.pdf` | `pdf` | PDFium으로 글자·선을 읽고 규칙으로 제목·표·읽는 차례 복원 | 있음(PDF 자체) | 스캔 쪽과 문서 안 그림 | `pdf` extras |
 | `.docx` `.pptx` `.xlsx` | `docx` `pptx` `xlsx` | 직접 읽음. xlsx는 셀 격자도 냄 | LibreOffice로 조판(xlsx는 시트 탭 흐름 보기도 함께 담음) | 없음 | 쪽 보기에 LibreOffice |
@@ -149,7 +149,7 @@ uv sync --all-extras
 
 | extras | 들어가는 것 | 필요한 곳 |
 |---|---|---|
-| `hwp` | rea-hwp(GitHub 고정 커밋에서 설치) | hwp 5.0, hwpx, docparse 호환 계층의 hwp 경로 |
+| `hwp` | olefile, cryptography | hwp 5.0, hwpx, docparse 호환 계층의 hwp 경로. hwp 읽기·조판 코드는 docengine 안에 있고(rea-hwp 0.2.22에서 옮김) 이 묶음은 그 코드가 쓰는 PyPI 패키지만 받는다 |
 | `pdf` | pypdfium2 | pdf |
 | `image` | numpy, onnxruntime, pillow, pyyaml | 이미지, 그림 OCR |
 | `md` | markdown-it-py | md |
@@ -191,7 +191,7 @@ uv run python tools/build_offline_bundle.py --out docengine-bundle --ocr-models 
 
 | 옵션·항목 | 내용 |
 |---|---|
-| 늘 넣는 것 | docengine wheel(`--ref` 커밋, 기본 HEAD를 `git archive`로 풀어 빌드하므로 커밋하지 않은 변경은 섞이지 않음), rea-hwp wheel(고정 커밋에서 빌드), 그 의존성 |
+| 늘 넣는 것 | docengine wheel(`--ref` 커밋, 기본 HEAD를 `git archive`로 풀어 빌드하므로 커밋하지 않은 변경은 섞이지 않음)과 `hwp` extras의 PyPI wheel(olefile, cryptography와 그 의존성) |
 | `--extra` | `md`, `pdf`, `image`, `server`. 점수판 전용 `bench`는 거절한다 |
 | `--ocr-models` | OCR 모델 세 파일을 받아 `ocr-models/`에 넣고 `image` extras를 함께 넣는다. URL과 해시는 `--ref` 커밋의 `models.py` 값을 쓴다 |
 | `--glibc`(기본 2.28) | 설치할 기계의 glibc 판. hwp만 넣으면 2.17까지, `image`는 onnxruntime 때문에 2.28 이상 |
@@ -333,6 +333,7 @@ uv run ruff check src
 
 - 시험 상당수는 평가용 문서 말뭉치를 읽는다. 위치는 `REA_HWP_CORPUS`로 주고, 없으면 그 시험은 사유를 밝히고 건너뛴다. 말뭉치로 검사할 때는 `pytest -rs`로 건너뜀 수를 확인한다.
 - 실제 LibreOffice 시험은 `DOCENGINE_TEST_LO_COMMAND`·`DOCENGINE_TEST_LO_IMAGE`가 있을 때만, 뷰어·브라우저 시험은 `viewer` 빌드와 playwright chromium이 있을 때만 돈다.
+- 점수판의 비교 대상 「rea-hwp 단독」(`docengine bench --engine rea-hwp`)은 rea-hwp를 설치한 외부 가상환경의 python을 `REA_HWP_PYTHON`으로 줘야 돈다. docengine은 rea-hwp를 설치하지 않는다. 이 변수가 없으면 명령은 안내와 종료 코드 2로 멈추고, 그 경로를 끝까지 도는 시험 3건은 변수를 달라는 단언으로 실패한다.
 - 뷰어 인수 시험(`viewer`에서 `REA_HWP_CORPUS=<말뭉치> npm run test:acceptance`)은 건너뛰지 않는다. 자세한 조건은 [docs/api/README.md](docs/api/README.md) 「시험 실행 조건」에 있다.
 
 ## 지금 수준

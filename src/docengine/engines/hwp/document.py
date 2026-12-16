@@ -49,7 +49,7 @@ from docengine.model import (
     address,
 )
 
-#: 명세 표26 테두리 굵기 번호 → mm(rea-hwp render/borders.py WIDTH_MM과 같은 표).
+#: 명세 표26 테두리 굵기 번호 → mm(hwp_layout/borders.py WIDTH_MM과 같은 표).
 WIDTH_MM = (0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0)
 PT_PER_MM = 72 / 25.4
 #: 명세 표25 선 종류 번호 → 정본 테두리 style.
@@ -97,9 +97,9 @@ class DocumentTree:
     body: list[Node]
     furniture: list[Node]
     notes: list[Node]
-    #: rea-hwp 원본 위치("구역:index", 문단·표·그림·개체 컨트롤 레코드) → 요소 id.
+    #: binary 원본 위치("구역:index", 문단·표·그림·개체 컨트롤 레코드) → 요소 id.
     located: dict[str, str]
-    #: 표 칸 첫 문단의 rea-hwp 원본 위치 → 칸 요소 id.
+    #: 표 칸 첫 문단의 binary 원본 위치 → 칸 요소 id.
     cell_firsts: dict[str, str]
 
 
@@ -226,7 +226,7 @@ class TreeBuilder:
         paragraph = _without_guide_text(self.document.paragraph(section, index), records)
         styles = self.document.styles.styles
         self.located[record_id(section, index)] = paragraph_address
-        # rea-hwp 문단 글에는 문단 끝 제어 문자(13)가 글자 그대로 남는다.
+        # binary 문단 글에는 문단 끝 제어 문자(13)가 글자 그대로 남는다.
         text = paragraph.text.replace("\r", "")
         points = _control_points(paragraph.items, len(text))
         heading_level = (
@@ -320,7 +320,7 @@ class TreeBuilder:
         end = subtree_end(records, index)
         level = record.level + 1
         if ctrl_id in _ELEMENT_CONTROLS:
-            # 이 개체가 그린 쪽 항목(rea-hwp Page.item_sources)을 개체 요소에 잇는다.
+            # 이 개체가 그린 쪽 항목(hwp_layout Page.item_sources)을 개체 요소에 잇는다.
             self.located[record_id(section, index)] = control_address
         if ctrl_id == tags.TABLE_CTRL:
             return self._table(records, section, index, end, level, control_address, parent_cell)
@@ -567,7 +567,7 @@ def _list_and_numbering(
 
 
 def _without_guide_text(paragraph: Paragraph, records: list[RecordView]) -> Paragraph:
-    """수정하지 않은 누름틀에 안내문이 그대로 든 글자를 뺀다. 인쇄하지 않는 글이다(rea-hwp layout._guide_text_chars와 같은 규칙)."""
+    """수정하지 않은 누름틀에 안내문이 그대로 든 글자를 뺀다. 인쇄하지 않는 글이다(hwp_layout layout._guide_text_chars와 같은 규칙)."""
     hidden: set[int] = set()
     open_fields: list[tuple[FieldCtrl | None, list[int]]] = []
     controls = iter(paragraph.control_indices)
@@ -622,7 +622,7 @@ def _repeats(text: str, extra: str) -> bool:
 
 
 def _same_letter(paragraph_char: str, line_char: str) -> bool:
-    """rea-hwp 문단 글과 글줄 글이 같은 글자를 다르게 적는 경우: 빈칸 제어 문자, 글줄에서 유니코드로 바꾼 기호 글꼴 PUA."""
+    """binary 문단 글과 hwp_layout 글줄 글이 같은 글자를 다르게 적는 경우: 빈칸 제어 문자, 글줄에서 유니코드로 바꾼 기호 글꼴 PUA."""
     if paragraph_char.isspace():
         return line_char.isspace() or line_char in _LINE_SPACES
     return 0xE000 <= ord(paragraph_char) <= 0xF8FF or ord(paragraph_char) >= 0xF0000
@@ -780,7 +780,7 @@ def _drawn_letters(text: str, mapped: Mapping[int, tuple[str, int]]) -> int:
 def glyph_map_of(
     text: str, pieces: Sequence[LinePiece], control_points: frozenset[int] = frozenset()
 ) -> tuple[GlyphMapEntry, ...]:
-    """글줄을 rea-hwp 규칙(TextLine 독스트링)대로 이어 요소 글과 맞춘다. 정해진 차이 밖의 차이가 있으면 비운다.
+    """글줄을 hwp_layout 규칙(TextLine 독스트링)대로 이어 요소 글과 맞춘다. 정해진 차이 밖의 차이가 있으면 비운다.
 
     정해진 차이: 빈칸 제어 문자, 글줄에서 바꾼 기호 글꼴 PUA, 글줄 끝에서 자른 공백, 문단 앞 번호, 확장 컨트롤 자리(control_points,
     문단 글 번호)에 그려진 글자, 옛한글 PUA. 차이 비교로 글자를 다 맞추지 못한 문단은 그림별 글자 정렬(_mapped_by_letters)을 쓴다.

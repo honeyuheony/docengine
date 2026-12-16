@@ -32,7 +32,7 @@
 | `docparse.outline.split_note_line` | 없음 | 동작: `(text) -> (앞, 각주 줄)`. 글의 마지막 줄 하나만 본다. 마지막 줄바꿈 뒤의 줄이 `NOTE_OPEN`(「(주: 」)으로 시작하고 `NOTE_CLOSE`(「)」)로 끝나면 (그 앞 전체, 그 줄)이고, 아니면 줄바꿈이 없는 글을 포함해 `(text, "")`다 | 계약(시그니처), 규칙은 3차 대조 4절(docparse 0.4.0 소스). 보고서의 입력 4가지와 같은 규칙으로 값이 정해지는 입력 7가지를 `tests/acceptance/test_req_cmp_005_outline_rules.py`가 본다 | 없음 |
 | `docparse.outline.release_orphan_cell_pictures` | 없음 | 동작: 그림을 차례로 보며 앞선 그림들을 건너뛴 바로 앞 요소가 표가 아니면(또는 없으면) 그 그림의 `table_cell`을 비운 새 목록을 돌려준다. 받은 요소는 고치지 않는다. hwp5의 `build_document`는 docparse처럼 공용 정리 단계 끝(배치용 틀과 1열 표를 문단으로 편 뒤, 빈 문단을 빼기 직전)에 이 함수를 부른다(아래 「정리 단계의 차례」) | 계약(시그니처), 규칙과 부르는 자리는 3차 대조 부록 A 2.12 | docparse가 받은 요소를 고치는지(호환 계층은 새 목록) |
 | `docparse.outline.recompute_section_paths` | `build_document` 요소와 같은 절 경로 규칙(아래 「요소 `section_path`」 행) | 동작: 받은 목록은 고치지 않고 `section_path`를 다시 계산한 새 목록을 돌려준다. 제목 요소 자신은 자기 경로에 넣지 않으므로 `build_document` 결과에 다시 적용해도 경로가 그대로다 | 계약(시그니처), 제목 자신을 빼는 규칙은 2차 대조 보고서 4절(docparse 요소 경로) | docparse의 이 함수가 요소 경로와 같은 규칙을 쓰는지 |
-| `docparse.layout.CellLook` | 원본 칸·글자 모양 기록(rea-hwp), `CellInfo.background`, 칸 요소의 `runs` | 동작: frozen dataclass 11칸. `read_table_grid`가 채운다(아래 「표 서식(TableLook)」) | 계약(필드, frozen) | 없음 |
+| `docparse.layout.CellLook` | 원본 칸·글자 모양 기록(`engines/hwp/binary`, rea-hwp에서 옮긴 hwp 읽기), `CellInfo.background`, 칸 요소의 `runs` | 동작: frozen dataclass 11칸. `read_table_grid`가 채운다(아래 「표 서식(TableLook)」) | 계약(필드, frozen) | 없음 |
 | `docparse.layout.TableLook` | `TableInfo`와 칸마다의 `CellInfo` | 동작: frozen dataclass `(cells: dict[tuple[int, int], CellLook])`. 열쇠는 칸의 (시작 행, 시작 열)이다 | 계약(필드, frozen), 열쇠 뜻은 실측 | 없음 |
 | `docparse.layout.cell_look_for` | 없음 | 동작: `(look, row, col, text)`로 `look.cells[(row, col)]`을 찾고, 그 `CellLook.text`가 `text`와 글자 그대로 같을 때만 돌려준다. 칸이 없거나 글이 다르면 `None`이다. 호환 계층의 `read_table_grid`는 칸 글과 같은 글을 `CellLook.text`에 넣으므로 자기 결과의 칸은 모두 찾는다 | 계약(시그니처). 글이 다르면 `None`인 것은 5차 대조 실패 단언에서 추론했다(서식의 칸 글이 다른 칸에서 agent-w가 열린 변을 모름으로 기대) | docparse가 글을 그대로 비교하는지, 공백 등을 다듬어 비교하는지 |
 | `docparse.render.render_text` | 없음(docengine md는 YAML 머리와 이스케이프가 붙어 쓰지 않는다) | 동작: `(blocks: list[Element]) -> str`. 요소마다 한 줄, 표는 행마다 「\| 칸 \| 칸 \|」 한 줄이다. `list_marker`와 `list_level`이 있는 문단(개조식 항목)은 한 단계에 빈칸 두 개씩 앞에 두고, 그 문단의 둘째 줄부터는 한 단계를 더 둔다(아래 「개조식 들여쓰기」). 표 칸 글은 공백 묶음을 빈칸 하나로 접고 칸 앞뒤 공백도 빈칸 하나로 남긴다(아래 「표 행의 칸 글」). 문서를 그대로 주면 `TypeError`다 | 계약(시그니처), 줄 모양은 회사 출력 예에서 추론, 들여쓰기는 3차 대조 부록 A 2.10(회사가 docparse 소스를 읽음)과 추론 | 병합 칸 표기, 그림 요소를 어떻게 쓰는지 |
@@ -755,7 +755,7 @@ agent-w는 서식 보기와 표 구조를 넓은 `except Exception`으로 받아
 
 아래 기능은 docengine에 없다. 호환 계층에서 새로 만들지 않았다(REQ-CMP-008).
 
-- `TableLook`·`CellLook`을 채울 칸 서식 가운데 원본에 저장된 칸 폭·높이, 세로 정렬, 선 종류 코드, 글자 모양의 장평·자간·밑줄 종류, 칸 문단 모양(`ParagraphStyle`). 호환 계층은 문단 모양을 뺀 나머지를 rea-hwp로 원본 기록에서 직접 읽는다(위 「표 서식(TableLook)」). 채움은 `CellInfo.background`를 쓴다.
+- `TableLook`·`CellLook`을 채울 칸 서식 가운데 원본에 저장된 칸 폭·높이, 세로 정렬, 선 종류 코드, 글자 모양의 장평·자간·밑줄 종류, 칸 문단 모양(`ParagraphStyle`). 호환 계층은 문단 모양을 뺀 나머지를 docengine의 hwp 읽기 패키지(`engines/hwp/binary`, rea-hwp에서 옮김)로 원본 기록에서 직접 읽는다(위 「표 서식(TableLook)」). 채움은 `CellInfo.background`를 쓴다.
 - rea 서식 JSON 형식 2를 내는 공개 API. 호환 계층은 쪽 SVG·글 층·글자 조각(`docengine.view`)으로 같은 키 구조를 채운다.
 - 원본 기록 위치(rea-hwp `record_id`)를 내는 공개 API. 지금은 엔진 내부 `TreeBuilder`를 다시 돌린다.
 - 문단 스타일 이름. 정본에는 문단 스타일 이름이 없어, 호환 계층은 엔진 내부 `TreeBuilder`를 다시 돌린 트리의 스타일 이름을 요소 id로 찾는다(`HwpSource.styles`). docengine 엔진의 제목 판정은 docparse와 규칙이 다르다(`src/docengine/engines/hwp/headings.py`).

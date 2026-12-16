@@ -7,7 +7,7 @@ from __future__ import annotations
 
 
 class ReaHwpError(Exception):
-    """rea-hwp가 내는 모든 오류의 기반."""
+    """hwp 읽기·조판이 내는 모든 오류의 기반. 클래스 이름은 옮기기 전 그대로 둔다."""
 
 
 class HwpFormatError(ReaHwpError, ValueError):

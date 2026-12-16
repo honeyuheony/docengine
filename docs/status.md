@@ -16,7 +16,7 @@ README의 「지금 수준」 표를 뒷받침하는 측정 해설이다. 모두
 
 - 아래 표는 2026-12-10에 개발 기계(CPU 12개, 메모리 27GB)에서 커밋 a8b4eb0으로 측정한 값이다.
 - 0.0.2(합친 커밋 9ceee08)에서 2026-12-11에 다시 측정한 H1·오피스·ODL·parse-gold 채점 값과 호환 계층 출력은 이 값과 같다. 오피스는 실행 날짜를 글로 담는 문서 둘을 뺐다([docs/mission/release15.md](mission/release15.md)).
-- hwp 5.0은 rea-hwp 0.2.22(공개 저장소 커밋 b81523f)로 조판한다.
+- hwp 5.0은 rea-hwp 0.2.22(커밋 b81523f)로 조판한 값이다. 19차부터는 같은 코드를 docengine 안(`engines/hwp/binary`·`engines/hwp_layout`)으로 옮겨 쓰며, 옮긴 뒤 hwp5·hwpx 출력 737건이 옮기기 전과 바이트까지 같았다([docs/mission/hwpcore19.md](mission/hwpcore19.md)).
 - 자세한 표와 측정 명령은 [docs/mission/together14.md](mission/together14.md)에 있다.
 - 그 전 측정은 [docs/mission/together13.md](mission/together13.md), [docs/mission/together12.md](mission/together12.md), [docs/mission/together11.md](mission/together11.md), [docs/mission/together10.md](mission/together10.md), [docs/mission/together9.md](mission/together9.md), [docs/mission/together8.md](mission/together8.md), [docs/mission/together7.md](mission/together7.md), [docs/mission/together6.md](mission/together6.md), [docs/mission/together5.md](mission/together5.md), [docs/mission/together4.md](mission/together4.md), [docs/mission/together3.md](mission/together3.md), [docs/mission/together2.md](mission/together2.md), [docs/mission/together.md](mission/together.md), [docs/mission/baseline.md](mission/baseline.md)에 있다.
 - 오피스 pptx의 글자 원점처럼 실행할 때마다 값이 흔들리는 문서가 있는 항목은 together4.md·together5.md·together6.md·together7.md·together8.md·together9.md·together10.md·together11.md·together12.md·together13.md·together14.md에 그 사실과 함께 적었다.

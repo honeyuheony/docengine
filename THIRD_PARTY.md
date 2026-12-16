@@ -65,12 +65,12 @@ docengine 배포물(wheel)은 아래 라이브러리를 담지 않는다. 사용
 | pypdfium2 | 5.14.0 | pdf | BSD-3-Clause, Apache-2.0, dependency licenses | License |
 | python-multipart | 0.0.33 | server | Apache-2.0 | License-Expression |
 | pyyaml | 6.0.3 | bench | MIT | License |
-| rea-hwp | 0.2.21 | hwp | MIT | License-Expression |
 | starlette | 1.10.0 | server | BSD-3-Clause | License-Expression |
 | tabulate | 0.10.0 | bench | MIT | License-Expression |
 | typing-extensions | 4.16.0 | bench, server | PSF-2.0 | License-Expression |
 | uvicorn | 0.54.0 | server | BSD-3-Clause | License-Expression |
 
+- rea-hwp는 19차부터 의존 라이브러리가 아니다. 그 코드는 docengine 안에 옮겨 넣었고 위 「포함한 코드」에 적었다. `hwp` 묶음은 그 코드가 쓰는 olefile·cryptography(와 cryptography의 cffi·pycparser)만 받는다.
 - `bench` 묶음은 점수판 전용이고 배포 대상이 아니다(REQ-NFR-045). pymupdf는 AGPL-3.0과 상용 이중 라이선스다. pymupdf-layout과 pymupdf4llm은 메타데이터에 라이선스 항목이 없어 확인하지 못했다.
 - 개발 도구(`dev` 묶음의 pytest·ruff·mypy·jsonschema·httpx)는 배포물과 설치 묶음에 들어가지 않아 표에서 뺐다.
 - `viewer`의 npm 의존은 개발 의존(`devDependencies`)뿐이다(typescript 5.9.3 Apache-2.0, esbuild 0.25.12 MIT, playwright-core 1.64.1 Apache-2.0, 각 `node_modules/<이름>/package.json`의 `license` 값). 빌드한 `viewer.js`는 실행 의존이 없다(REQ-VIEW-041).

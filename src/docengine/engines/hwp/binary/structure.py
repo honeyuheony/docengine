@@ -106,9 +106,9 @@ class Paragraph:
     def text(self) -> str:
         """글자만 이은 문자열. 탭은 "\\t"로 넣고 다른 8 WCHAR 컨트롤은 뺀다. 글자는 글꼴과 상관없는 규칙으로만 바꾼다.
 
-        render.symbols.plain_text(글꼴 None): 제어 문자·짝 없는 대리 코드 지우기, 묶음·고정폭 빈칸, C1 → □, 한컴 전용
+        hwp_layout.symbols.plain_text(글꼴 None): 제어 문자·짝 없는 대리 코드 지우기, 묶음·고정폭 빈칸, C1 → □, 한컴 전용
         문자, 옛한글. 기호 글꼴 글자(기호 영역 PUA 등)는 글꼴을 알아야 해서 바꾸지 않는다. 글꼴을 아는 쪽은
-        rea_hwp.symbol_unicode(char, font)를 쓴다. 원래 글자는 items에 있다.
+        hwp_layout.symbol_unicode(char, font)를 쓴다. 원래 글자는 items에 있다.
         """
         # hwp_layout이 binary를 import하므로 binary는 모듈을 읽을 때 hwp_layout을 부르지 않는다.
         from docengine.engines.hwp_layout.symbols import plain_text

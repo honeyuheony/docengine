@@ -260,7 +260,7 @@ requirements:
   milestone: m2
 - id: REQ-ENG-010
   section: '5.2'
-  summary: hwp5 주 엔진은 rea-hwp를 확장해 정본을 만든다.
+  summary: hwp5 주 엔진은 rea-hwp(0.2.22 코드를 engines/hwp/binary·engines/hwp_layout으로 옮겨 넣음)를 확장해 정본을 만든다.
   acceptance: [TH]
   th: [TH-01, TH-10, TH-11, TH-13]
   milestone: m1
@@ -1244,7 +1244,7 @@ requirements:
   milestone: m4
 - id: REQ-VER-007
   section: '14'
-  summary: 형식 엔진 패키지(rea-hwp 등)는 범위로 의존한다. 엔진·조판 백엔드 판과 결과 판을 정본의 엔진 기록에 함께 남긴다.
+  summary: 형식 엔진이 쓰는 외부 패키지(olefile·cryptography·pypdfium2 등)는 범위로 의존한다. 엔진·조판 백엔드 판과 결과 판을 정본의 엔진 기록에 함께 남긴다.
   acceptance: [AT]
   th: []
   milestone: m4

@@ -1,4 +1,4 @@
-"""hwp5 문서를 binary로 읽고 hwp_layout으로 그려 정본 하나로 옮긴다(엔진 기록 이름은 옮기기 전과 같은 rea-hwp)."""
+"""hwp5 문서를 binary로 읽고 hwp_layout으로 그려 정본 하나로 옮긴다. 엔진 기록 이름(ENGINE_NAME)은 옮기기 전 그대로다."""
 
 from __future__ import annotations
 
@@ -83,7 +83,7 @@ def convert(
     picture_layout: bool = False,
     ocr_furniture_pictures: bool = True,
 ) -> Conversion:
-    """emit_page를 주면 rea-hwp가 끝낸 쪽부터 쪽 순서대로 넘긴다. 요소 트리는 그 쪽에 필요한 데까지만 앞서 만든다."""
+    """emit_page를 주면 hwp_layout이 끝낸 쪽부터 쪽 순서대로 넘긴다. 요소 트리는 그 쪽에 필요한 데까지만 앞서 만든다."""
     started = time.monotonic()
     try:
         document = HwpDocument.open(data, password)
@@ -149,7 +149,7 @@ def convert(
             emit_page(page)
 
     try:
-        # 쪽마다 add_page가 요소 트리를 앞서 만들므로 트리를 읽다 난 rea-hwp 오류도 여기서 나온다.
+        # 쪽마다 add_page가 요소 트리를 앞서 만들므로 트리를 읽다 난 binary 오류도 여기서 나온다.
         render_pages(document, options=RenderOptions.from_environment(), on_page=add_page)
         layout_done = time.monotonic()
         tree = builder.build()
@@ -215,7 +215,7 @@ def convert(
 
 
 def _unmapped_pua(document: Document) -> list[WarningRecord]:
-    """변환표(rea-hwp plain_text)로 바꾸지 못하고 글에 남은 PUA 글자를 요소마다 경고한다(REQ-ENG-016)."""
+    """변환표(hwp_layout plain_text)로 바꾸지 못하고 글에 남은 PUA 글자를 요소마다 경고한다(REQ-ENG-016)."""
     records = []
     for element in iter_all_elements(document):
         left = sorted({char for char in element.text or "" if _is_pua(char)})

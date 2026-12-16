@@ -21,7 +21,7 @@ from .errors import (
     UnsupportedFormatError,
     WrongPasswordError,
 )
-from .errors import HwpFormatError as HwpFormatError  # 예전 경로 rea_hwp.container.HwpFormatError
+from .errors import HwpFormatError as HwpFormatError  # 예전 경로 binary.container.HwpFormatError
 
 SIGNATURE = b"HWP Document File"
 _MB = 1 << 20
