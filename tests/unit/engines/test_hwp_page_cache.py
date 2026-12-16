@@ -3,12 +3,12 @@ import struct
 import zlib
 
 import pytest
-from rea_hwp.render.scene import Glyph as SceneGlyph
-from rea_hwp.render.scene import Image as SceneImage
-from rea_hwp.render.scene import Page as ScenePage
 
 from docengine.engines.hwp import pages
 from docengine.engines.hwp.pages import DocumentCache, convert_page
+from docengine.engines.hwp_layout.scene import Glyph as SceneGlyph
+from docengine.engines.hwp_layout.scene import Image as SceneImage
+from docengine.engines.hwp_layout.scene import Page as ScenePage
 
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="

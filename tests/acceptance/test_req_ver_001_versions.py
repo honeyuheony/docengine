@@ -119,7 +119,8 @@ def test_req_ver_006_release_gate(last: str, today: str, hotfix: str | None, cod
 
 def test_req_ver_007_format_engine_packages_use_version_range_and_log_records_versions() -> None:
     extras = tomllib.loads((REPO / "pyproject.toml").read_text("utf-8"))["project"]["optional-dependencies"]
-    assert any(re.fullmatch(r"rea-hwp\s*>=[0-9.]+(,\s*<[0-9.]+)?", dep) for dep in extras["hwp"])
+    assert sorted(extras["hwp"]) == ["cryptography>=50.0", "olefile>=0.47"]
+    assert all(re.fullmatch(r"[a-z-]+\s*>=[0-9.]+(,\s*<[0-9.]+)?", dep) for dep in extras["hwp"])
     required = SCHEMA["$defs"]["engine_info"]["required"]
     assert {"role", "name", "version"} <= set(required)
     assert "layout_backend" in SCHEMA["$defs"]["engine_info"]["properties"]["role"]["enum"]

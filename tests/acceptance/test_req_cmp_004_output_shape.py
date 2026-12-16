@@ -14,13 +14,13 @@ from itertools import pairwise
 from pathlib import Path
 
 import pytest
-from rea_hwp import HwpDocument
-from rea_hwp.models.controls import NoteCtrl
 from test_req_cmp_004_table_grid import COMPANY_SAMPLES, SAMPLES
 from test_req_cmp_004_text_once import in_cell, parent_index
 
 import docparse
 from docengine.api import chunk as engine_chunk
+from docengine.engines.hwp.binary import HwpDocument
+from docengine.engines.hwp.binary.models.controls import NoteCtrl
 from docparse.chunk.merge import _canonical, _line_cut, _uncut_chunks, plain_text
 from docparse.document import Cell, Element, ElementKind, OkfDocument, Table
 from docparse.render import render_text

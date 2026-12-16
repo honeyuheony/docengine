@@ -6,12 +6,12 @@ d01 「구분」 칸 높이는 docparse 2.82다. 기대값은 시험이 rea_hwp�
 """
 
 import pytest
-from rea_hwp import HwpDocument, tags
-from rea_hwp.models.controls import CellListHeader
-from rea_hwp.models.docinfo import CharShape
 from test_req_cmp_004_table_grid import COMPANY_SAMPLES, SAMPLES
 
 import docparse
+from docengine.engines.hwp.binary import HwpDocument, tags
+from docengine.engines.hwp.binary.models.controls import CellListHeader
+from docengine.engines.hwp.binary.models.docinfo import CharShape
 from docparse.assemble import TableGrid
 from docparse.layout import CellLook
 

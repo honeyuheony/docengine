@@ -147,7 +147,7 @@ def _register_installed_engines() -> None:
         # hwpx 읽기 코드는 hwp 패키지의 문단 글 규칙을 쓰므로 같은 [hwp] 설치 묶음이 있어야 import된다.
         from docengine.engines.hwpx import HwpxEngine
     except ModuleNotFoundError as error:
-        if error.name != "rea_hwp":
+        if error.name not in {"olefile", "cryptography"}:
             raise
         # [hwp] 설치 묶음이 없으면 hwp5·hwpx는 MISSING_COMPONENT로 남는다(REQ-ENG-001).
     else:

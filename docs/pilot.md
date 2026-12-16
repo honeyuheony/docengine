@@ -4,19 +4,19 @@
 
 docengine은 문서를 읽어 쪽 보기와 LLM·검색용 파싱 출력을 내는 파이썬 엔진이다. 같은 배포물 안에 `docparse`라는 이름으로 import되는 호환 계층(`src/docparse/`)이 들어 있다. 호환 계층은 docparse 0.4.0의 공개 이름(함수·클래스·상수 30개와 로거 1개)을 같은 import 경로와 시그니처(매개변수와 반환 형)로 제공하고, 안에서는 docengine 엔진으로 문서를 읽는다. 그래서 서비스는 의존 패키지만 바꾸면 된다. 이름마다의 대응과 근거는 [docs/compat/mapping.md](compat/mapping.md)에 있고, 이 문서는 그 가운데 운영에 필요한 것만 옮긴다.
 
-이 문서의 명령과 값은 커밋 f606b80의 코드에서 확인했다. 명령을 깨끗한 컨테이너에서 따라 한 결과는 [docs/mission/pilotdoc14.md](mission/pilotdoc14.md)에 있다. 2.5절의 엔진 프로세스 동작은 엔진 프로세스를 띄우는 방식을 바꾼 뒤의 코드(dd48bee)에서, 메모리 값과 5.2절의 처리 시간은 같은 방식의 앞선 코드(f8249e4)에서 다시 확인했고, 그 결과는 [docs/mission/daemon14.md](mission/daemon14.md)에 있다.
+이 문서의 명령과 값은 커밋 f606b80의 코드에서 확인했다. 다만 19차에서 rea-hwp 코드를 docengine 안으로 옮겨 rea-hwp 배포물을 따로 설치하지 않게 되었으므로, 의존 패키지·묶음 구성·설치·버전 확인·되돌리기에서 rea-hwp를 다루는 줄은 그 변경에 맞춰 고쳤다([docs/mission/hwpcore19.md](mission/hwpcore19.md)). 고친 명령의 `<판>`은 설치하는 docengine 판이다. 명령을 깨끗한 컨테이너에서 따라 한 결과는 [docs/mission/pilotdoc14.md](mission/pilotdoc14.md)에 있다. 2.5절의 엔진 프로세스 동작은 엔진 프로세스를 띄우는 방식을 바꾼 뒤의 코드(dd48bee)에서, 메모리 값과 5.2절의 처리 시간은 같은 방식의 앞선 코드(f8249e4)에서 다시 확인했고, 그 결과는 [docs/mission/daemon14.md](mission/daemon14.md)에 있다.
 
 ## 1. 한눈에 보기
 
 | 항목 | 지금 | 시범 운영 |
 |---|---|---|
 | `import docparse`가 가리키는 패키지 | docparse 0.4.0 배포물 | docengine 0.0.2 배포물 안의 호환 계층 |
-| hwp 조판 라이브러리 | rea-hwp 0.2.13 | rea-hwp 0.2.22 |
-| 새로 들여올 의존 패키지 | 없음 | 없음. docengine wheel(파이썬 배포 파일)은 필수 의존 패키지가 없고, rea-hwp 0.2.22의 필수 의존 패키지(`cryptography>=50.0.0`, `olefile>=0.47`)는 0.2.13과 같다 |
+| hwp 조판 라이브러리 | rea-hwp 0.2.13 | docengine 배포물 안의 hwp 읽기·조판 코드(rea-hwp 0.2.22에서 옮김, 따로 설치하지 않음) |
+| 새로 들여올 의존 패키지 | 없음 | 없음. docengine wheel(파이썬 배포 파일)은 필수 의존 패키지가 없고, `hwp` 설치 묶음의 의존 패키지(`cryptography>=50.0`, `olefile>=0.47`)는 rea-hwp 0.2.13의 필수 의존 패키지와 같다 |
 | 서비스 코드 | 그대로 | 그대로 |
 | 대상 환경 | | CPython 3.12, 리눅스 x86_64, glibc 2.28 이상 |
 
-근거는 다음과 같다. docengine wheel의 메타데이터에서 rea-hwp는 선택 설치 묶음 `hwp`에만 걸려 있고 필수 의존 줄(`Requires-Dist`에 조건이 없는 줄)이 없다. wheel 안의 최상위 패키지는 `docengine`과 `docparse` 둘이다(`pyproject.toml`의 `[tool.uv.build-backend] module-name`). rea-hwp 두 버전의 의존 패키지는 공개 저장소 github.com/honeyuheony/rea-hwp의 `pyproject.toml`(0.2.13은 커밋 ac6afc7, 0.2.22는 b81523f)에서 비교했다.
+근거는 다음과 같다. docengine wheel의 메타데이터에는 필수 의존 줄(`Requires-Dist`에 조건이 없는 줄)이 없고, olefile·cryptography는 선택 설치 묶음 `hwp`에 걸려 있다(cryptography는 `server`에도 걸려 있다). wheel 안의 최상위 패키지는 `docengine`과 `docparse` 둘이다(`pyproject.toml`의 `[tool.uv.build-backend] module-name`). rea-hwp 두 버전의 의존 패키지는 공개 저장소 github.com/honeyuheony/rea-hwp의 `pyproject.toml`(0.2.13은 커밋 ac6afc7, 0.2.22는 b81523f)에서 비교했다.
 
 ## 2. 들여오기
 
@@ -35,7 +35,7 @@ uv run python tools/build_offline_bundle.py --out docengine-bundle
 
 | 파일 | 내용 |
 |---|---|
-| `wheelhouse/` | wheel 6개: docengine 0.0.2, rea-hwp 0.2.22, cryptography, cffi, pycparser, olefile |
+| `wheelhouse/` | wheel 5개: docengine, cryptography, cffi, pycparser, olefile. rea-hwp wheel은 없다(hwp 읽기·조판 코드가 docengine wheel 안에 있다) |
 | `requirements.txt` | 모든 wheel을 버전과 SHA-256으로 고정한 설치 목록 |
 | `SHA256SUMS` | 묶음 안 모든 파일의 해시 |
 | `bundle.json` | 만든 커밋, `uv.lock`의 해시, wheel마다의 버전·해시·바이트 수·출처 |
@@ -80,22 +80,22 @@ python3.12 -m venv .venv
 
 `--no-index`는 패키지 색인에 접속하지 않게 하고, `--require-hashes`는 `requirements.txt`의 SHA-256과 다른 wheel을 거절하게 한다.
 
-**나. 서비스의 설치 묶음에 넣기.** 서비스가 자기 설치 묶음(wheel 폴더와 의존 목록)으로 배포한다면, 그 묶음에서 wheel 두 개와 의존 목록 두 줄만 바꾼다.
+**나. 서비스의 설치 묶음에 넣기.** 서비스가 자기 설치 묶음(wheel 폴더와 의존 목록)으로 배포한다면, 그 묶음에서 docparse wheel과 의존 목록 줄을 docengine으로 바꾸고 rea-hwp wheel과 그 의존 목록 줄은 뺀다.
 
 | 빼는 것 | 넣는 것 |
 |---|---|
 | `docparse-0.4.0-…whl` | `wheelhouse/docengine-0.0.2-py3-none-any.whl` |
-| `rea_hwp-0.2.13-…whl` | `wheelhouse/rea_hwp-0.2.22-py3-none-any.whl` |
+| `rea_hwp-0.2.13-…whl` | 없음(hwp 읽기·조판 코드가 docengine wheel 안에 있다) |
 | 의존 목록의 `docparse==0.4.0` | `docengine==0.0.2` |
-| 의존 목록의 `rea-hwp==0.2.13` | `rea-hwp==0.2.22` |
+| 의존 목록의 `rea-hwp==0.2.13` | 없음. rea-hwp가 끌어오던 `cryptography`·`olefile`은 의존 목록에 남기거나 `docengine[hwp]`로 적는다 |
 
-해시를 고정해 설치한다면 두 wheel의 SHA-256은 묶음의 `requirements.txt`와 `bundle.json`에 있는 값을 쓴다. 의존 목록에 `docengine[hwp]`처럼 선택 설치 묶음을 적어도 되고, rea-hwp를 따로 적으면 `docengine`만 적어도 된다.
+해시를 고정해 설치한다면 wheel의 SHA-256은 묶음의 `requirements.txt`와 `bundle.json`에 있는 값을 쓴다. 의존 목록에 `docengine[hwp]`처럼 선택 설치 묶음을 적어도 되고, `cryptography`·`olefile`을 따로 적으면 `docengine`만 적어도 된다.
 
 이미 docparse가 설치된 환경을 바꿀 때는 **docparse를 먼저 지우고** docengine을 설치한다. 아래 `pip`는 서비스 환경의 것이다.
 
 ```bash
 pip uninstall -y docparse
-pip install --no-index --find-links <wheel 폴더> docengine==0.0.2 rea-hwp==0.2.22
+pip install --no-index --find-links <wheel 폴더> "docengine[hwp]==<판>"
 ```
 
 두 배포물이 같은 `docparse` 폴더에 파일을 둔다. docparse를 지우지 않고 docengine을 설치하면 pip는 경고 없이 겹치는 파일을 덮어쓰고, docparse에만 있던 모듈 파일은 그 폴더에 남아 두 배포물의 파일이 섞인다. 그 상태에서 나중에 docengine을 지우면 docengine이 덮어쓴 파일까지 지워져 docparse도 쓸 수 없게 된다. 이 동작은 가짜 docparse wheel로 확인했다(docs/mission/pilotdoc14.md 「설치 순서」). 서비스가 컨테이너 이미지를 처음부터 다시 만든다면 이 문제는 생기지 않는다.
@@ -109,13 +109,13 @@ pip install --no-index --find-links <wheel 폴더> docengine==0.0.2 rea-hwp==0.2
 diff dev-digest.txt offline-digest.txt && echo 같음
 ```
 
-`compat_digest.py`는 문서마다 `docparse.build_document`·`read_table_grid`·`chunk_document` 출력을 `repr`로 바꾼 문자열의 SHA-256과 바이트 수를 한 줄씩 내고, 첫 줄에 docengine과 rea-hwp 버전을 적는다. 문서 글은 출력하지 않는다. 세 값이 모두 같으면 설치한 호환 계층이 개발 환경과 같은 출력을 낸다는 뜻이다. 그림 속 글을 읽는 OCR 모델 폴더(`DOCENGINE_OCR_MODEL_DIR`)를 준 환경에서는 그림이 든 문서의 출력이 기준과 달라질 수 있다. 비교 기준 해시를 이 변수 없이 냈기 때문이다.
+`compat_digest.py`는 문서마다 `docparse.build_document`·`read_table_grid`·`chunk_document` 출력을 `repr`로 바꾼 문자열의 SHA-256과 바이트 수를 한 줄씩 내고, 첫 줄에 docengine 판과 그 안에 든 hwp 엔진 판(rea-hwp 0.2.22)을 적는다. 문서 글은 출력하지 않는다. 세 값이 모두 같으면 설치한 호환 계층이 개발 환경과 같은 출력을 낸다는 뜻이다. 그림 속 글을 읽는 OCR 모델 폴더(`DOCENGINE_OCR_MODEL_DIR`)를 준 환경에서는 그림이 든 문서의 출력이 기준과 달라질 수 있다. 비교 기준 해시를 이 변수 없이 냈기 때문이다.
 
 ### 2.5 서비스를 띄우기 전 확인
 
 | 확인 | 방법 | 기대 |
 |---|---|---|
-| 버전 | `.venv/bin/python -c "import docparse, importlib.metadata as m; print(m.version('docparse'), docparse.engine_version(), m.version('rea-hwp'))"` | `0.4.0 0.0.2 0.2.22` |
+| 버전 | `.venv/bin/python -c "import docparse, importlib.metadata as m; from docengine.engines.hwp.binary import HWP_CORE_VERSION; print(m.version('docparse'), docparse.engine_version(), HWP_CORE_VERSION)"` | `0.4.0 <판> 0.2.22` |
 | import 전에 버전을 묻는 코드 | 서비스가 `importlib.metadata.version("docparse")`를 `import docparse`보다 먼저 부르는지 본다 | 호환 계층은 `import docparse` 때 메타데이터를 등록하므로, 그 전에는 `PackageNotFoundError`가 난다. `pip show docparse`에도 나오지 않는다 |
 | 엔진 프로세스 | 서비스가 문서를 읽는 방식(daemon 작업자 풀, 스크립트)과 동시에 처리하는 문서 수 | 아래 설명 |
 | 엔진 제목 선택지 | 배포 설정에 `DOCPARSE_ENGINE_HEADINGS`가 없는지 | 시범 초기에는 두지 않는다(3.3절) |
@@ -249,7 +249,7 @@ export DOCENGINE_OCR_MODEL_DIR="$(pwd)/ocr-models"
 이 절의 `pip`·`python`은 서비스 환경의 것이다.
 
 1. 서비스를 멈추거나 새 문서 처리를 막는다.
-2. docengine과 rea-hwp를 지운다: `pip uninstall -y docengine rea-hwp`. 이 명령을 실행하면 `docparse` 폴더의 호환 계층 파일도 함께 지워진다(docengine 배포물의 설치 파일 목록인 `RECORD`에 들어 있기 때문이다). 지운 뒤 `python -c "import docparse"`가 `ModuleNotFoundError`로 끝나는지 본다.
+2. docengine을 지운다: `pip uninstall -y docengine`. 이 명령을 실행하면 `docparse` 폴더의 호환 계층 파일도 함께 지워진다(docengine 배포물의 설치 파일 목록인 `RECORD`에 들어 있기 때문이다). 지운 뒤 `python -c "import docparse"`가 `ModuleNotFoundError`로 끝나는지 본다.
 3. 원래 wheel을 설치한다: 서비스의 이전 설치 묶음에서 `docparse 0.4.0`과 `rea-hwp 0.2.13`을 설치한다. 서비스 설치 묶음의 wheel 두 개와 의존 목록 두 줄을 2.3절 표의 반대로 되돌리면 된다.
 4. `python -c "import importlib.metadata as m; print(m.version('docparse'), m.version('rea-hwp'))"`가 `import docparse` 없이도 `0.4.0 0.2.13`을 내는지 본다. 진짜 docparse 배포물은 설치 도구에 등록되므로 import 전에도 답한다. `pip show docparse`에도 나온다.
 5. 배포 설정에서 `DOCPARSE_ENGINE_HEADINGS`와 `DOCENGINE_MEMORY_LIMIT_MIB`를 지운다. docparse는 이 변수를 읽지 않으므로 남겨도 동작은 바뀌지 않지만, 나중에 다시 넣을 때 헷갈리지 않게 지운다.

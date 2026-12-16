@@ -6,13 +6,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import rea_hwp
 from external_inputs import corpus_root
-from rea_hwp import HwpDocument, RenderOptions, render_pages
 
 from docengine import cli
 from docengine.bench import canonical_result, rea_hwp_runner
 from docengine.engines.hwp import Conversion, convert
+from docengine.engines.hwp.binary import HWP_CORE_VERSION, HwpDocument
+from docengine.engines.hwp_layout import RenderOptions, render_pages
 
 #: REA_HWP_CORPUS로 준 H1 말뭉치. 주지 않으면 corpus 표시가 있는 시험을 건너뛴다.
 CORPUS = corpus_root()
@@ -128,7 +128,7 @@ def test_bench_command_scores_first_h1_document_with_docengine(tmp_path: Path, m
     assert record["status"] == "pass", record
     assert record["reference_pages"] == record["pages"] == 1
     assert saved["engine"]["name"] == "docengine"
-    assert saved["engine"]["engines"] == [{"name": "rea-hwp", "role": "main", "version": rea_hwp.__version__}]
+    assert saved["engine"]["engines"] == [{"name": "rea-hwp", "role": "main", "version": HWP_CORE_VERSION}]
     assert saved["ink"]["documents"][0]["status"] == "measured"
     assert record["predicted_broken"] is False
     assert saved["thresholds"]["TH-15"]["hit_total"] == [1, 1]

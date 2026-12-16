@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 import pytest
-from external_inputs import corpus_root
+from external_inputs import corpus_root, rea_hwp_python
 
 from docengine import cli
 from docengine.bench.pipeline import run_bench
@@ -34,8 +34,20 @@ def test_bench_command_rejects_unknown_corpus_name(tmp_path: Path) -> None:
     assert code == 2
 
 
+def test_bench_command_with_rea_hwp_engine_needs_rea_hwp_python(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("REA_HWP_CORPUS", str(tmp_path))
+    monkeypatch.delenv("REA_HWP_PYTHON", raising=False)
+    code = cli.main(["bench", "--corpus", "h1", "--engine", "rea-hwp", "--out", str(tmp_path / "out"), "--limit", "1"])
+    assert code == 2
+    assert "REA_HWP_PYTHON" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
 @pytest.mark.corpus
 def test_h1_first_document_scored_end_to_end_with_rea_hwp(tmp_path: Path) -> None:
+    rea_hwp_python()
     out = tmp_path / "h1"
     code = cli.main(
         ["bench", "--corpus", "h1", "--engine", "rea-hwp", "--out", str(out), "--limit", "1", "--check-th", "TH-10"]
@@ -55,6 +67,7 @@ def test_h1_first_document_scored_end_to_end_with_rea_hwp(tmp_path: Path) -> Non
 
 @pytest.mark.corpus
 def test_h1_text_document_scores_high_ink_f1_and_origin_match(tmp_path: Path) -> None:
+    rea_hwp_python()
     root = corpus_root()
     manifest = Path(__file__).resolve().parents[2] / "corpus" / "manifest" / "h1.csv"
     with manifest.open(encoding="utf-8") as stream:

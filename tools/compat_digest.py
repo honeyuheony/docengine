@@ -6,10 +6,10 @@ import hashlib
 import os
 import sys
 from collections.abc import Sequence
-from importlib.metadata import version
 from pathlib import Path
 
 import docparse  # type: ignore[import-untyped]  # docparse 패키지에 py.typed가 없다
+from docengine.engines.hwp.binary import HWP_CORE_VERSION
 
 EXIT_OK = 0
 EXIT_BAD_INPUT = 2
@@ -36,7 +36,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not paths or missing:
         print(f"사용법: compat_digest.py <문서>... (없는 파일: {', '.join(missing) or '없음'})", file=sys.stderr)
         return EXIT_BAD_INPUT
-    print(f"docengine {docparse.engine_version()} rea-hwp {version('rea-hwp')}")
+    print(f"docengine {docparse.engine_version()} rea-hwp {HWP_CORE_VERSION}")
     for path in paths:
         for name, (digest, size) in output_digests(path).items():
             print(f"{path.name}\t{name}\t{digest}\t{size}")

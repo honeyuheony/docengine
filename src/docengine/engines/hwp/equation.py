@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from rea_hwp.render.equation.unicode import to_unicode
+from docengine.engines.hwp_layout.equation.unicode import to_unicode
 
 #: 대소문자를 구별하는 그리스 문자. 대문자 이름은 대문자 그리스 문자다.
 _GREEK = {
@@ -207,7 +207,7 @@ _ENVIRONMENTS = {
 #: 단어 앞에 붙여 쓴 글꼴·함수 이름(rmABC, sinx). 단어 전체가 이름이 아닐 때만 뗀다.
 _GLUED_PREFIXES = ("rm", "it", "bold", *sorted(_FUNCTIONS, key=len, reverse=True), "sim", "cdots")
 _TOKEN = re.compile(r'\s+|<->|<=|>=|!=|==|\+-|-\+|->|<-|<<|>>|"[^"]*"|[A-Za-z]+|\d+(?:\.\d+)?|[가-힣]+|.', re.DOTALL)
-#: 한글 수식 편집기의 두 글자 이상 연산자. rea-hwp render/equation/tables.py의 명령 표와 같은 뜻이다.
+#: 한글 수식 편집기의 두 글자 이상 연산자. hwp_layout/equation/tables.py의 명령 표와 같은 뜻이다.
 _OPERATORS = {
     "<=": "\\leq",
     ">=": "\\geq",

@@ -1,4 +1,4 @@
-"""rea-hwp 쪽(scene)을 정본 쪽 모델로 옮긴다. rea-hwp 좌표 HWPUNIT(1/7200인치)을 pt로 바꾼다."""
+"""hwp_layout 쪽(scene)을 정본 쪽 모델로 옮긴다. hwp_layout 좌표 HWPUNIT(1/7200인치)을 pt로 바꾼다."""
 
 from __future__ import annotations
 
@@ -10,15 +10,14 @@ import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from rea_hwp import Image as SceneImage
-from rea_hwp import Page as ScenePage
-from rea_hwp import TextLine, glyph_display
-from rea_hwp.render.scene import Glyph as SceneGlyph
-from rea_hwp.render.scene import Hatch as SceneHatch
-from rea_hwp.render.scene import Line as SceneLine
-from rea_hwp.render.scene import Rect as SceneRect
-from rea_hwp.render.svg import HATCH_CELL, TRANSPARENT_HATCH_CELL
-
+from docengine.engines.hwp_layout import Image as SceneImage
+from docengine.engines.hwp_layout import Page as ScenePage
+from docengine.engines.hwp_layout import TextLine, glyph_display
+from docengine.engines.hwp_layout.scene import Glyph as SceneGlyph
+from docengine.engines.hwp_layout.scene import Hatch as SceneHatch
+from docengine.engines.hwp_layout.scene import Line as SceneLine
+from docengine.engines.hwp_layout.scene import Rect as SceneRect
+from docengine.engines.hwp_layout.svg import HATCH_CELL, TRANSPARENT_HATCH_CELL
 from docengine.model import (
     DECORATION,
     Box,
@@ -45,7 +44,7 @@ ASCENT, DESCENT = 0.8, 0.2
 _HEX_COLOR = re.compile(r"#[0-9a-f]{6}(?:[0-9a-f]{2})?")
 #: 이름에 이것이 있으면 serif, 「체」로 끝나면 고정폭. 검증 안 됨: 한글 기본 글꼴 이름 관례로 정함.
 _SERIF_MARKERS = ("명조", "바탕", "궁서", "batang", "myeongjo", "times", "serif", "신명", "필기")
-#: rea-hwp Hatch.kind(SolidFill.pattern_type) → 무늬 종류. rea-hwp render/borders.py HATCH_LINES와 같은 차례다.
+#: hwp_layout Hatch.kind(SolidFill.pattern_type) → 무늬 종류. hwp_layout/borders.py HATCH_LINES와 같은 차례다.
 _HATCH_KINDS = {
     0: HatchKind.HORIZONTAL,
     1: HatchKind.VERTICAL,
@@ -97,7 +96,7 @@ class ConvertedPage:
 
 @dataclass(frozen=True)
 class LinePiece:
-    """rea-hwp 글줄 하나. end·breaks로 문단 글을 잇고, slots는 글줄 글자마다 그려진 (글자 조각 id, 조각 안 글자 번호)다."""
+    """hwp_layout 글줄 하나. end·breaks로 문단 글을 잇고, slots는 글줄 글자마다 그려진 (글자 조각 id, 조각 안 글자 번호)다."""
 
     text: str
     end: str | None
@@ -139,9 +138,9 @@ def _rect_path(box: Box) -> str:
 class DocumentCache:
     """문서 한 건 동안 쪽마다 되풀이되는 계산을 한 번만 한다. 캐시를 넘기지 않으면 쪽마다 새로 계산한다."""
 
-    #: data: 주소 → (그림 SHA-256, (바이트, media type)). data: 주소가 아니면 None. rea-hwp는 같은 그림에 같은 주소를 준다.
+    #: data: 주소 → (그림 SHA-256, (바이트, media type)). data: 주소가 아니면 None. hwp_layout은 같은 그림에 같은 주소를 준다.
     images: dict[str, tuple[str, tuple[bytes, str]] | None] = field(default_factory=dict)
-    #: (글자, 글꼴 이름) → glyph_display가 고른 그릴 글. 그릴 글은 이 둘로만 정해진다(rea-hwp render/svg.py).
+    #: (글자, 글꼴 이름) → glyph_display가 고른 그릴 글. 그릴 글은 이 둘로만 정해진다(hwp_layout/svg.py).
     shown_text: dict[tuple[str, str], str] = field(default_factory=dict)
 
 
@@ -177,7 +176,7 @@ def convert_page(
     cell_of: Callable[[str], str | None],
     cache: DocumentCache | None = None,
 ) -> ConvertedPage:
-    """element_of는 rea-hwp 원본 위치("구역:index")를 정본 요소 id로, cell_of는 칸 첫 문단 위치를 칸 요소 id로 바꾼다."""
+    """element_of는 binary 원본 위치("구역:index")를 정본 요소 id로, cell_of는 칸 첫 문단 위치를 칸 요소 id로 바꾼다."""
     if cache is None:
         cache = DocumentCache()
     owners: dict[int, str] = {}
@@ -195,7 +194,7 @@ def convert_page(
         cell = cell_of(located)
         if cell is not None:
             converted.cell_boxes.setdefault(cell, []).append(_rect_box(x, y, width, height))
-    # rea-hwp 0.2.17 전 판은 item_sources가 비어 있다.
+    # item_sources를 채우지 않은 장면(옮기기 전 0.2.17 전 판)은 항목 출처 없이 둔다.
     sources = scene.item_sources if len(scene.item_sources) == len(scene.items) else [None] * len(scene.items)
     items: list[DrawItem] = []
     run: _RunBuilder | None = None
@@ -344,13 +343,13 @@ def _rect_items(rect: SceneRect, owner: str) -> list[DrawItem]:
 def _hatch_items(
     rect: SceneRect, hatch: SceneHatch, converted: ConvertedPage, owner: str, page_height: float
 ) -> list[DrawItem]:
-    """rea-hwp page_to_svg처럼 무늬 Rect는 무늬만 긋는다(배경색·그러데이션은 따로 놓인 Rect가 칠한다)."""
+    """hwp_layout page_to_svg처럼 무늬 Rect는 무늬만 긋는다(배경색·그러데이션은 따로 놓인 Rect가 칠한다)."""
     kind = _HATCH_KINDS.get(hatch.kind)
     hatch_color = color(hatch.color)
     if kind is None or hatch_color is None:
         converted.dropped.append(("hatch", f"무늬 종류 {hatch.kind}, 색 {hatch.color}"))
         return []
-    # 무늬 칸과 격자 원점은 rea-hwp render/svg.py _hatch와 같다: 배경 없는 무늬는 상자 왼쪽 위, 그 밖은 정수 pt로 자른 쪽 높이 기준.
+    # 무늬 칸과 격자 원점은 hwp_layout/svg.py _hatch와 같다: 배경 없는 무늬는 상자 왼쪽 위, 그 밖은 정수 pt로 자른 쪽 높이 기준.
     if hatch.transparent:
         cell, origin = TRANSPARENT_HATCH_CELL, (rect.x, rect.y)
     else:
@@ -374,7 +373,7 @@ def _image_items(image: SceneImage, converted: ConvertedPage, owner: str, cache:
     if image.crop is None:
         return [Image(owner, shown, digest, media_type)]
     left, top, right, bottom = image.crop
-    # 잘라 쓴 그림은 원본 전체 상자에 그리고 보이는 영역으로 자른다(rea-hwp page_to_svg와 같은 규칙).
+    # 잘라 쓴 그림은 원본 전체 상자에 그리고 보이는 영역으로 자른다(hwp_layout page_to_svg와 같은 규칙).
     full_w = image.width / max(right - left, 1e-9)
     full_h = image.height / max(bottom - top, 1e-9)
     full = _rect_box(image.x - left * full_w, image.y - top * full_h, full_w, full_h)

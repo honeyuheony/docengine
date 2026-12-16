@@ -14,9 +14,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-import rea_hwp
-from rea_hwp import HwpDocument, Image, RenderOptions, page_to_svg, render_pages
-
 RESULT_FORMAT = "docengine.bench.result/1"
 GLYPH_FIELDS = ["char", "x", "y", "size", "x0", "y0", "x1", "y1", "line", "font"]
 #: rea-hwp 좌표 단위 HWPUNIT(1/7200인치)에서 pt로.
@@ -103,11 +100,16 @@ def page_record(page: Any, svg_name: str | None) -> dict[str, Any]:
         "svg": svg_name,
         "fonts": fonts,
         "glyphs": rows,
-        "images": [uncropped_box(item) for item in page.items if isinstance(item, Image)],
+        # 클래스 이름으로 고른다: docengine 시험은 같은 코드를 옮긴 hwp_layout 장면을 넘긴다.
+        "images": [uncropped_box(item) for item in page.items if type(item).__name__ == "Image"],
     }
 
 
 def main() -> int:
+    # rea-hwp 가상환경에서 돌 때만 있는 패키지라 실행할 때 import한다. docengine 시험은 채점 함수만 쓴다.
+    import rea_hwp  # type: ignore[import-not-found]
+    from rea_hwp import HwpDocument, RenderOptions, page_to_svg, render_pages
+
     parser = argparse.ArgumentParser()
     parser.add_argument("document", type=Path)
     parser.add_argument("output", type=Path)

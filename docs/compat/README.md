@@ -7,7 +7,7 @@
 1. 추출 JSON: docparse 0.4.0의 부록 B 이름 30개에 대한 시그니처, 데이터 클래스·enum 필드, 상수(`OUTPUT_VERSION`, `REA_LAYOUT_FORMAT`)를 담은 파일 하나.
 2. agent-w 시험 결과: agent-w backend 시험을 docparse 대신 호환 계층으로 돌린 결과(REQ-CMP-005). 맨 아래 양식으로 적는다.
 
-이 절차는 회사 기계가 GitHub(이 저장소와 rea-hwp 저장소)에 닿는다고 전제한다. 사내 문서의 글, 파일 경로, 고객 자료는 가져오지 않는다. 추출 스크립트는 허용한 모양만 내보내고, 어떤 객체의 repr·str도 JSON에 쓰지 않는다. 허용한 모양은 다음과 같다.
+이 절차는 회사 기계가 GitHub의 이 저장소와 파이썬 패키지 색인(PyPI)에 닿는다고 전제한다. 사내 문서의 글, 파일 경로, 고객 자료는 가져오지 않는다. 추출 스크립트는 허용한 모양만 내보내고, 어떤 객체의 repr·str도 JSON에 쓰지 않는다. 허용한 모양은 다음과 같다.
 
 - 형 이름과 모듈 이름: 영문자·숫자·밑줄·점·줄표만으로 된 것. 그 밖의 문자가 있으면 `<생략>`으로 적는다.
 - 값: `None`, 참·거짓, 정수, 유한한 실수, 그리고 32자 이하이면서 영문자·숫자·밑줄·점·줄표만으로 된 문자열. 그 밖의 값(긴 문자열, 경로, tuple·dict·데이터 클래스 인스턴스, 함수 등)은 `{"type": "tuple"}`처럼 형 이름만 적는다.
@@ -26,7 +26,7 @@ uv sync --all-extras
 uv run python tools/check_compat.py names
 ```
 
-- `uv sync`는 rea-hwp를 공개 저장소의 git 커밋 `b81523f`(rea-hwp 0.2.22)에서 설치한다.
+- hwp 읽기·조판 코드는 docengine 안에 있다(rea-hwp 0.2.22에서 옮김). `uv sync`는 `hwp` extras의 olefile·cryptography를 PyPI에서 받을 뿐 다른 git 저장소를 받지 않는다.
 - docengine은 Python 3.12 이상이 필요하다. 판을 정하려면 `uv sync --all-extras --python 3.12`처럼 `--python`을 준다. 그러면 uv가 그 판으로 `.venv`를 다시 만들고, 그 뒤의 `uv run`은 같은 `.venv`를 쓴다.
 - 마지막 명령은 `통과 31, 결함 0`과 종료 코드 0을 내야 한다. 호환 계층이 부록 B의 이름을 모두 제공한다는 뜻이다.
 
@@ -88,8 +88,7 @@ uv build --wheel --out-dir dist
 
 # agent-w의 backend 가상환경을 하나 복제하거나 새로 만든 뒤(원래 환경은 그대로 둔다)
 pip uninstall -y docparse
-pip install "dist/docengine-0.0.2-py3-none-any.whl[hwp]" \
-  "rea-hwp @ git+https://github.com/honeyuheony/rea-hwp@b81523fd2d6c51f16b6bff6b0c813316a518eb07"
+pip install "dist/docengine-0.0.2-py3-none-any.whl[hwp]"   # hwp extras(olefile·cryptography)는 PyPI에서 받는다
 python -c "import docparse, docengine; print(docparse.__file__)"   # 경로가 site-packages/docparse 아래여야 한다
 pip show docparse || true   # 「not found」가 나와야 한다(docparse 배포물이 남아 있지 않다는 뜻)
 python -c "import docparse, importlib.metadata as m; print(m.version('docparse'), docparse.engine_version())"   # 0.4.0과 docengine 판(docparse 판은 import 때 호환 계층이 등록한다)

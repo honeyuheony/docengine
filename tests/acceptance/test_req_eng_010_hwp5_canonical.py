@@ -13,11 +13,12 @@ from typing import Any
 import pytest
 from external_inputs import corpus_root
 from jsonschema import Draft202012Validator
-from rea_hwp import HwpDocument, RenderOptions, page_to_svg, render_pages
-from rea_hwp import Image as SceneImage
 
 from docengine.engines import REGISTRY, EngineOptions, run
 from docengine.engines.hwp import Conversion, convert
+from docengine.engines.hwp.binary import HwpDocument
+from docengine.engines.hwp_layout import Image as SceneImage
+from docengine.engines.hwp_layout import RenderOptions, page_to_svg, render_pages
 from docengine.model import (
     DECORATION,
     Fill,

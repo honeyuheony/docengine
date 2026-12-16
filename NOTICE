@@ -3,7 +3,98 @@ docengine
 본 제품은 한글과컴퓨터의 한/글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.
 
 가져온 코드의 출처와 라이선스:
-- 이 저장소에는 다른 프로젝트의 소스 코드를 복사해 넣지 않았다(2026-11-07 기준, 의존은 pyproject.toml에 적는다).
+- hwp5 읽기(src/docengine/engines/hwp/binary/), 한글 쪽 조판(src/docengine/engines/hwp_layout/)과 그 시험(tests/hwp_core/)은
+  같은 저자의 rea-hwp 0.2.22(커밋 b81523f, MIT)에서 옮겼다. 원본의 저작권과 허가 문구는 아래 rea-hwp 항목에 그대로 둔다.
+- rea-hwp에는 아래 MIT 라이선스 프로젝트 rhwp·kordoc에서 옮기거나 그 구현을 따라 다시 쓴 코드와 데이터가 들어 있어,
+  docengine으로 옮긴 뒤에도 그대로 들어 있다. 옮긴 위치는 각 소스 파일의 주석에 원본 파일 이름과 함께 적어 두었다.
+- 그 밖에는 다른 프로젝트의 소스 코드를 복사해 넣지 않았다(의존은 pyproject.toml에 적는다).
 
 의존 라이브러리:
 - 배포물에 넣지 않고 설치할 때 따로 받는다. 설치 묶음별 라이브러리와 메타데이터에서 확인한 라이선스, 확인하지 못한 모델 가중치·외부 프로그램은 THIRD_PARTY.md에 적는다.
+
+--------------------------------------------------------------------------------
+rea-hwp 0.2.22 (커밋 b81523fd2d6c51f16b6bff6b0c813316a518eb07)
+
+옮긴 부분: src/rea_hwp의 루트 모듈과 models(cli.py 빼고) → src/docengine/engines/hwp/binary/,
+src/rea_hwp/render와 render/equation·render/data → src/docengine/engines/hwp_layout/, tests → tests/hwp_core/.
+
+MIT License
+
+Copyright (c) 2026 김우헌
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+rhwp (https://github.com/edwardkim/rhwp)
+
+사용한 부분: 열기 암호 키 유도(src/parser/crypto.rs), 글꼴 폭 표(font_metrics_data.rs →
+src/docengine/engines/hwp_layout/data/font_metrics.json.gz), 글자 폭 측정·문단 배치·표·쪽 배치·테두리·
+번호 매기기·각주 구분선 계산(layout/*.rs, parser/*.rs, svg.rs). 대상 파일은 src/docengine/engines/hwp/binary 아래
+crypto.py, models/controls.py, models/docinfo.py와 src/docengine/engines/hwp_layout 아래 borders.py, common.py,
+decor.py, forms.py, heads.py, layout.py, metrics.py, notes.py, objects.py, reflow.py, tables.py.
+
+MIT License
+
+Copyright (c) 2025-2026 Edward Kim
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+kordoc (https://github.com/chrisryugj/kordoc)
+
+사용한 부분: 한글 기본 금칙 문자 표, 줄 나눔 흉내(simulateWrap·splitWrapUnits), 제목 셀 속성 읽기.
+대상 파일은 src/docengine/engines/hwp/binary/models/controls.py와 src/docengine/engines/hwp_layout 아래 reflow.py, metrics.py.
+
+MIT License
+
+Copyright (c) 2026 chrisryugj
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

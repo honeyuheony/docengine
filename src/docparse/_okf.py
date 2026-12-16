@@ -79,13 +79,13 @@ class Inline:
 class HwpSource:
     """hwp5 원본 기록에서 읽은, 정본에 없는 docparse 값. hwp5가 아닌 문서는 빈 값이다."""
 
-    #: 정본 요소 id → source_paragraph(rea-hwp record_id "구역:기록 순번").
+    #: 정본 요소 id → source_paragraph(binary record_id "구역:기록 순번").
     paragraphs: dict[str, str] = field(default_factory=dict)
     #: 문단 요소 id → (원본 기록에서 다시 이은 문단 글, 그 글 안의 컨트롤). 다시 이은 글이 정본 글과 같을 때만 자리를 쓴다.
     inlines: dict[str, tuple[str, tuple[Inline, ...]]] = field(default_factory=dict)
     #: 각주·미주 요소 id → 참조 표지(앞 장식 문자, 번호, 뒤 장식 문자. 예: 「4)」「문1）」).
     note_labels: dict[str, str] = field(default_factory=dict)
-    #: 문단 요소 id → 문단 스타일 이름(rea-hwp 스타일의 local_name). docparse 0.4.0은 이 이름으로 제목을 정한다.
+    #: 문단 요소 id → 문단 스타일 이름(hwp_layout DocStyles 스타일의 local_name). docparse 0.4.0은 이 이름으로 제목을 정한다.
     styles: dict[str, str] = field(default_factory=dict)
 
 
@@ -1048,11 +1048,10 @@ def hwp_source(data: bytes) -> HwpSource:
     """docengine hwp 엔진의 요소 트리를 한 번 더 만들어 원본 위치 대응을 뒤집고, 문단 글 안의 컨트롤 자리를 센다.
 
     문단은 PARA_HEADER 기록(회사 d01 실측과 같음), 표는 캡션 기록 뒤의 TABLE 기록(d01 0:75 실측과 같음), 그 밖의 개체는
-    컨트롤의 가장 앞 기록이다(추론). 컨트롤 자리는 엔진과 같은 규칙(rea-hwp 확장 컨트롤 문자와 CTRL_HEADER의 차례 짝)으로 센다.
+    컨트롤의 가장 앞 기록이다(추론). 컨트롤 자리는 엔진과 같은 규칙(binary 확장 컨트롤 문자와 CTRL_HEADER의 차례 짝)으로 센다.
     """
-    from rea_hwp import HwpDocument, record_id, tags
-    from rea_hwp.models.controls import AutoNumberCtrl, NoteCtrl
-
+    from docengine.engines.hwp.binary import HwpDocument, record_id, tags
+    from docengine.engines.hwp.binary.models.controls import AutoNumberCtrl, NoteCtrl
     from docengine.engines.hwp.document import TreeBuilder, _without_guide_text
     from docengine.engines.hwp.text import plain_paragraph_text
 

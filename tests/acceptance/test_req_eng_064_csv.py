@@ -156,7 +156,7 @@ def test_req_eng_064_cell_limit_follows_options() -> None:
 
 def test_req_eng_064_registered_without_rea_hwp() -> None:
     code = (
-        "import sys; sys.modules['rea_hwp'] = None; "
+        "import sys; sys.modules['olefile'] = None; "
         "from docengine.engines import REGISTRY; from docengine.model import FormatCode as F; "
         "assert F.CSV in REGISTRY.registered_formats() and F.HWP5 not in REGISTRY.registered_formats()"
     )
