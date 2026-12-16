@@ -227,7 +227,11 @@ def _parse_env_optional_bytes(env: Mapping[str, str], name: str) -> bytes | None
     raw = env.get(name)
     if raw is None or raw == "":
         return None
-    return raw.encode("utf-8")
+    # 빈 문자열만 미설정으로 보고 공백만 있는 값도 앞뒤를 자르지 않고 비밀 값으로 쓴다(다른 _parse_env_*와 구분).
+    try:
+        return raw.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(f"{name}는 유효한 UTF-8 문자열이어야 한다") from None
 
 
 @dataclass(frozen=True)
@@ -1280,7 +1284,9 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         if int(request.headers.get("content-length") or 0) > config.max_request_bytes:
             raise too_large
         signature = request.headers.get(SIGNATURE_HEADER, "")
-        if config.hmac_secret is not None and len(signature) != hashlib.sha256().digest_size * 2:
+        if config.hmac_secret is not None and (
+            len(signature) != hashlib.sha256().digest_size * 2 or not signature.isascii()
+        ):
             raise PermissionError("서명이 없거나 맞지 않는다")
         received = bytearray()
         async for piece in request.stream():
