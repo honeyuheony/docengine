@@ -72,7 +72,7 @@ def wait_until(condition: Callable[[], bool], seconds: float) -> bool:
 
 
 def template_is_serving() -> bool:
-    return CappedCall(parent_of_engine_process, (), None).result() != os.getpid()
+    return bool(CappedCall(parent_of_engine_process, (), None).result() != os.getpid())
 
 
 @pytest.fixture(params=["template", "new_interpreter"])
@@ -219,7 +219,7 @@ def process_is_gone(pid: int) -> bool:
     return state == "X"
 
 
-def test_req_nfr_004_template_ends_when_its_caller_is_killed(tmp_path: Path) -> None:
+def start_caller_with_template(tmp_path: Path) -> tuple[subprocess.Popen[bytes], int]:
     script = tmp_path / "caller.py"
     script.write_text(_CALLER_THAT_WAITS, encoding="utf-8")
     pid_file = tmp_path / "template.pid"
@@ -227,9 +227,16 @@ def test_req_nfr_004_template_ends_when_its_caller_is_killed(tmp_path: Path) -> 
         [sys.executable, str(script), str(pid_file)], cwd=tmp_path,
         env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
     )  # fmt: skip
+    if not wait_until(lambda: pid_file.exists() and pid_file.read_text() != "", 90):
+        caller.kill()
+        caller.wait()
+        raise AssertionError("템플릿 pid를 받지 못했다")
+    return caller, int(pid_file.read_text())
+
+
+def test_req_nfr_004_template_ends_when_its_caller_is_killed(tmp_path: Path) -> None:
+    caller, template_pid = start_caller_with_template(tmp_path)
     try:
-        assert wait_until(lambda: pid_file.exists() and pid_file.read_text() != "", 90), "템플릿 pid를 받지 못했다"
-        template_pid = int(pid_file.read_text())
         assert template_pid != caller.pid and not process_is_gone(template_pid)
         caller.send_signal(signal.SIGKILL)
         caller.wait(timeout=30)
@@ -238,6 +245,22 @@ def test_req_nfr_004_template_ends_when_its_caller_is_killed(tmp_path: Path) -> 
         if caller.poll() is None:
             caller.kill()
             caller.wait()
+
+
+def test_req_nfr_004_stopped_template_ends_when_its_caller_is_killed(tmp_path: Path) -> None:
+    caller, template_pid = start_caller_with_template(tmp_path)
+    try:
+        # 멈춘 템플릿은 제어 통로가 끊겨도 읽지 못하므로, 부모가 죽을 때 커널이 보내는 신호로만 끝난다.
+        os.kill(template_pid, signal.SIGSTOP)
+        caller.send_signal(signal.SIGKILL)
+        caller.wait(timeout=30)
+        assert wait_until(lambda: process_is_gone(template_pid), 10), "멈춘 템플릿이 호출자가 죽은 뒤에도 남아 있다"
+    finally:
+        if caller.poll() is None:
+            caller.kill()
+            caller.wait()
+        if not process_is_gone(template_pid):
+            os.kill(template_pid, signal.SIGKILL)
 
 
 def template_pid_in_this_process() -> int:
@@ -265,3 +288,20 @@ def test_req_nfr_004_changed_docengine_source_file_changes_the_template_key(
     assert worker._template_key(preparation) == before
     module.write_text("VALUE = 22\n", encoding="utf-8")
     assert worker._template_key(preparation) != before
+
+
+def test_req_nfr_004_template_that_stops_answering_is_replaced(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(worker.CHILD_TEMPLATE_ENV, raising=False)
+    assert wait_until(template_is_serving, TEMPLATE_READY_SECONDS), "템플릿이 자식을 fork하지 않았다"
+    stopped = int(CappedCall(parent_of_engine_process, (), None).result())
+    os.kill(stopped, signal.SIGSTOP)
+    try:
+        assert CappedCall(allocate, (3,), None).result() == 3
+        assert wait_until(
+            lambda: CappedCall(parent_of_engine_process, (), None).result() not in (os.getpid(), stopped),
+            TEMPLATE_READY_SECONDS,
+        ), "답하지 않는 템플릿을 새 템플릿으로 바꾸지 않았다"
+        assert wait_until(lambda: process_is_gone(stopped), 10), "답하지 않는 템플릿이 남아 있다"
+    finally:
+        if not process_is_gone(stopped):
+            os.kill(stopped, signal.SIGKILL)

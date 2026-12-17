@@ -562,6 +562,8 @@ class _ForkTemplate:
         self._unusable = False
         self._closed = False
         self.start_failed = False
+        #: 참이면 템플릿이 fork 요청에 답하지 않았다(멈췄거나 끝남). 다음 실행 전에 이 템플릿을 끝내고 새로 띄운다.
+        self.request_failed = False
         self._popen: subprocess.Popen[bytes] | None = None
         self._control, template_end = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         self._keeper = threading.Thread(
@@ -623,27 +625,31 @@ class _ForkTemplate:
                 reply, received, _, _ = socket.recv_fds(self._control, _EXIT_CODE.size, 1, socket.MSG_CMSG_CLOEXEC)
             except OSError as error:
                 self._unusable = True
+                self.request_failed = True
                 raise _TemplateUnavailable(f"템플릿이 fork 요청에 답하지 않았다: {error}") from error
         if len(reply) != _EXIT_CODE.size or len(received) != 1:
             for fd in received:
                 os.close(fd)
             self._unusable = True
+            self.request_failed = True
             raise _TemplateUnavailable("템플릿이 fork 요청에 답하지 않고 끝났다")
         return _EXIT_CODE.unpack(reply)[0], received[0]
 
     def close(self) -> None:
-        """제어 통로를 닫는다. 준비된 템플릿은 이미 fork한 자식을 모두 거둔 뒤, 아직 준비 중인 템플릿은 바로 끝난다."""
-        was_ready = self.ready()
-        self._closed = True
-        self._unusable = True
-        try:
-            # 다른 스레드가 recv에서 기다리고 있으면 close만으로는 깨어나지 않는다.
-            self._control.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            # 템플릿이 이미 끝나 통로가 끊겼다.
-            pass
-        self._control.close()
-        if not was_ready and self._popen is not None:
+        """제어 통로를 닫는다. 준비된 템플릿은 이미 fork한 자식을 모두 거둔 뒤, 준비 중이거나 답하지 않는 템플릿은 바로 끝난다."""
+        # 진행 중인 fork 요청과 겹치지 않게 한다. 겹치면 템플릿은 fork한 자식의 pid를 보내지 못한다.
+        with self._lock:
+            was_ready = self.ready()
+            self._closed = True
+            self._unusable = True
+            try:
+                # 다른 스레드(keeper)가 준비 신호를 recv로 기다리고 있으면 close만으로는 깨어나지 않는다.
+                self._control.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                # 템플릿이 이미 끝나 통로가 끊겼다.
+                pass
+            self._control.close()
+        if (not was_ready or self.request_failed) and self._popen is not None:
             self._popen.kill()
 
     def join(self, timeout: float) -> None:
@@ -664,7 +670,7 @@ def _template_for(preparation: dict[str, Any]) -> _ForkTemplate | None:
     key = _template_key(preparation)
     with _template_lock:
         template = _templates.pop(key, None)
-        if template is not None and (template.start_failed or template.ended()):
+        if template is not None and (template.start_failed or template.request_failed or template.ended()):
             template.close()
             template = None
         if template is None and key not in _failed_template_keys:
@@ -789,10 +795,12 @@ def _start_template_child(payload: memoryview) -> tuple[_Child, Connection, thre
     stdio, opened = _caller_stdio()
     try:
         pid, pidfd = template.fork_child((*child_fds, *stdio))
-    except _TemplateUnavailable:
+    except BaseException as error:
         for fd in (input_write, result_read, lifeline_write, sentinel_read):
             os.close(fd)
-        return None
+        if isinstance(error, _TemplateUnavailable):
+            return None
+        raise
     finally:
         # 템플릿과 자식이 자기 사본을 가졌으므로 부모 쪽의 자식 끝은 닫는다(자식이 죽으면 입력 쓰기는 EPIPE, 결과 읽기는 EOF).
         for fd in (*child_fds, *opened):
@@ -803,6 +811,14 @@ def _start_template_child(payload: memoryview) -> tuple[_Child, Connection, thre
     sender.start()
     child = _TemplateChild(pid, pidfd, lifeline_write, sentinel_read)
     return child, Connection(result_read, writable=False), sender
+
+
+def _thread_count() -> int:
+    """이 프로세스의 스레드 수(파이썬 밖에서 띄운 스레드 포함, /proc/self/status의 Threads)."""
+    for line in Path("/proc/self/status").read_text(encoding="ascii").splitlines():
+        if line.startswith("Threads:"):
+            return int(line.split()[1])
+    raise RuntimeError("/proc/self/status에 Threads가 없다")
 
 
 def _caller_stdio() -> tuple[tuple[int, int, int], tuple[int, ...]]:
@@ -826,6 +842,9 @@ def _template_main(control_fd: int) -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     gc.collect()
     gc.freeze()
+    if _thread_count() != 1:
+        # 스레드가 있으면 fork한 자식이 그 스레드가 쥔 잠금을 물려받아 멈출 수 있다(sitecustomize 등이 띄운 경우). 준비 신호 없이 끝나 새 인터프리터 경로를 쓰게 한다.
+        return
     with open(os.devnull, "rb+") as devnull:
         for target in (0, 1, 2):
             os.dup2(devnull.fileno(), target)
@@ -857,9 +876,15 @@ def _template_main(control_fd: int) -> None:
                 for fd in fds:
                     if fd != sentinel_copy:
                         os.close(fd)
-                socket.send_fds(control, [_EXIT_CODE.pack(pid)], [pidfd])
                 selector.register(pidfd, selectors.EVENT_READ)
                 children[pidfd] = (pid, sentinel_copy)
+                try:
+                    socket.send_fds(control, [_EXIT_CODE.pack(pid)], [pidfd])
+                except OSError:
+                    # 부모가 통로를 닫았다. 이 자식은 입력 EOF·생명선으로 곧 끝나고, 이미 fork한 자식은 계속 거둬 종료 코드를 전한다.
+                    selector.unregister(control)
+                    control.close()
+                    accepting = False
             else:
                 pidfd = key.fd
                 pid, sentinel_copy = children.pop(pidfd)

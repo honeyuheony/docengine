@@ -1085,6 +1085,18 @@ def _detect_server_ocr_tag() -> str | None:
         return None
 
 
+_startup_objects_frozen = False
+
+
+def _freeze_startup_objects_once() -> None:
+    """프로세스에서 처음 시작하는 앱에서만 gc.freeze한다. 한 프로세스가 앱을 여러 번 만들어도 고정 객체가 쌓이지 않게 한다."""
+    global _startup_objects_frozen
+    if not _startup_objects_frozen:
+        _startup_objects_frozen = True
+        gc.collect()
+        gc.freeze()
+
+
 def create_app(config: ServerConfig | None = None) -> Starlette:
     config = config or ServerConfig()
     configured_office_renderer = (
@@ -1182,8 +1194,7 @@ def create_app(config: ServerConfig | None = None) -> Starlette:
         prev_access_disabled = uvicorn_access.disabled
         uvicorn_access.disabled = True
         # 앱을 다 만든 뒤의 객체를 gc 순회에서 빼, 요청 사이 힙 정리(gc.collect)가 GIL을 쥐는 시간을 줄인다. 측정함(2026-12-17): 7ms → 0ms.
-        gc.collect()
-        gc.freeze()
+        _freeze_startup_objects_once()
         pool.start()
         jobs.start()
         readiness.start()
