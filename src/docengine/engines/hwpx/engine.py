@@ -1,33 +1,104 @@
-"""hwpx 주 엔진(REQ-ENG-013). hwpx 조판 엔진이 없어 쪽 모델 없이 문서 모델과 흐름 보기만 낸다."""
+"""hwpx 주 엔진(REQ-ENG-013). 문서 모델은 XML에서 읽고, 쪽 모델은 hwp5 레코드로 옮겨 한글 쪽 조판으로 만든다."""
 
-from dataclasses import replace
+import zipfile
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 
 from docengine.engines.base import Engine, EngineContext, EngineOptions
 from docengine.engines.flow_document import flow_canonical, flow_element
-from docengine.engines.hwpx.document import HwpxNode, read_tree
-from docengine.errors import WarningCode
-from docengine.model import Canonical, Element, FormatCode, HeadingInfo, WarningRecord
+from docengine.engines.hwp.binary import HWP_CORE_VERSION
+from docengine.engines.hwp.document import anchors_of, glyph_map_of
+from docengine.engines.hwp.engine import ENGINE_NAME as LAYOUT_ENGINE_NAME
+from docengine.engines.hwp.pages import LinePiece, PageCollector, with_text_loss
+from docengine.engines.hwp_layout import Page as ScenePage
+from docengine.engines.hwp_layout import RenderOptions, render_pages
+from docengine.engines.hwpx.document import HwpxNode, HwpxSource, open_hwpx, read_source
+from docengine.engines.hwpx.hwp_document import synthesize
+from docengine.errors import ParseError, WarningCode
+from docengine.model import (
+    Anchor,
+    Canonical,
+    Element,
+    EngineInfo,
+    EngineRole,
+    FormatCode,
+    HeadingInfo,
+    WarningRecord,
+)
+from docengine.view.breakage import page_signals
 
 ENGINE_NAME = "docengine-hwpx"
 ENGINE_VERSION = "1"
 #: 조판 백엔드가 모두 실패한 오피스 문서와 같은 경고 코드를 쓴다. 쪽 보기가 없다는 뜻이 같기 때문이다.
-NO_PAGES = WarningRecord(WarningCode.RENDER_DEGRADED, "hwpx 조판 엔진이 없어 쪽 모델 없이 흐름 보기만 낸다")
+_NO_PAGES = "hwpx를 조판하지 못해 쪽 모델 없이 흐름 보기만 낸다"
+_NO_PAGE_DEFINITION = "구역에 쪽 정의(hp:pagePr)가 없어 쪽 크기를 알 수 없다"
 
 
-def _element(node: HwpxNode) -> Element:
+@dataclass
+class _Layout:
+    """조판 결과. collected가 None이면 쪽을 만들지 못했고 reason이 그 이유다."""
+
+    collected: PageCollector | None
+    reason: str = ""
+    #: 대응 레코드가 없어 쪽에 그리지 않은 개체의 (요소 이름, 수).
+    unsupported: tuple[tuple[str, int], ...] = ()
+
+
+def _lay_out(archive: zipfile.ZipFile, source: HwpxSource, ctx: EngineContext) -> _Layout:
+    """hwp5 레코드로 옮겨 조판한다. 쪽은 끝까지 조판한 뒤에만 돌려주므로 중간에 실패하면 흐름 보기로 돌아갈 수 있다."""
+    try:
+        synthesized = synthesize(archive, ctx.guard, source)
+        if not synthesized.has_page_definition:
+            return _Layout(None, _NO_PAGE_DEFINITION)
+        node_ids = source.node_ids
+
+        def element_of(located: str) -> str | None:
+            element = synthesized.located.get(located)
+            return node_ids.get(id(element)) if element is not None else None
+
+        def cell_of(located: str) -> str | None:
+            cell = synthesized.cell_firsts.get(located)
+            return node_ids.get(id(cell)) if cell is not None else None
+
+        collected = PageCollector(element_of, cell_of)
+
+        def add_page(scene: ScenePage) -> None:
+            ctx.guard.check_time()
+            converted = collected.convert(scene)
+            collected.keep(scene, converted, converted.page)
+            ctx.guard.check_pages(len(collected.pages))
+
+        render_pages(synthesized.document, options=RenderOptions.from_environment(), on_page=add_page)
+    except (ParseError, MemoryError):
+        # 상한·시간 초과와 메모리 부족은 문서 전체의 실패다.
+        raise
+    except Exception as error:  # noqa: BLE001 - 조판만 못 한 문서는 읽은 문서 모델을 버리지 않고 흐름 보기로 낸다(경고에 이유를 남김).
+        return _Layout(None, f"{type(error).__name__}: {error}")
+    return _Layout(collected, unsupported=tuple(sorted(synthesized.unsupported.items())))
+
+
+def _element(
+    node: HwpxNode, anchors: Mapping[str, Sequence[Anchor]], lines: Mapping[str, Sequence[LinePiece]]
+) -> Element:
     heading = (
         HeadingInfo(node.heading_level, node.heading_source) if node.heading_level and node.heading_source else None
     )
-    return flow_element(
+    element = flow_element(
         node.id,
         node.kind,
         node.text,
-        children=tuple(_element(child) for child in node.children),
+        children=tuple(_element(child, anchors, lines) for child in node.children),
         heading=heading,
         table=node.table,
         cell=node.cell,
         image_ref=node.image_ref,
     )
+    placed = tuple(anchors.get(node.id, ()))
+    pieces = lines.get(node.id)
+    if not placed and not pieces:
+        return element
+    glyph_map = glyph_map_of(node.text, pieces, node.control_points) if node.text and pieces else ()
+    return replace(element, anchors=placed, glyph_map=glyph_map)
 
 
 class HwpxEngine(Engine):
@@ -36,11 +107,59 @@ class HwpxEngine(Engine):
     formats = frozenset({FormatCode.HWPX})
 
     def parse(self, data: bytes, options: EngineOptions, ctx: EngineContext) -> Canonical:
-        tree = read_tree(data, ctx.guard, ctx.emit_image)
-        canonical = flow_canonical(data, FormatCode.HWPX, self.name, self.version, tuple(map(_element, tree.body)))
+        emitted: set[str] = set()
+
+        def emit_image(ref: str, image: bytes, media_type: str) -> None:
+            if ref not in emitted:
+                emitted.add(ref)
+                ctx.emit_image(ref, image, media_type)
+
+        with open_hwpx(data, ctx.guard) as archive:
+            source = read_source(archive, ctx.guard, emit_image)
+            layout = _lay_out(archive, source, ctx)
+        tree = source.tree
+        collected = layout.collected
+        anchors: dict[str, list[Anchor]] = {}
+        lines: Mapping[str, Sequence[LinePiece]] = {}
+        if collected is not None:
+            roots = [*tree.body, *tree.furniture, *tree.notes]
+            anchors = anchors_of(roots, collected.line_boxes, collected.cell_boxes, collected.drawn_boxes)
+            lines = collected.line_pieces
+        canonical = flow_canonical(
+            data, FormatCode.HWPX, self.name, self.version, tuple(_element(node, anchors, lines) for node in tree.body)
+        )
         document = replace(
             canonical.document,
-            furniture=tuple(map(_element, tree.furniture)),
-            notes=tuple(map(_element, tree.notes)),
+            furniture=tuple(_element(node, anchors, lines) for node in tree.furniture),
+            notes=tuple(_element(node, anchors, lines) for node in tree.notes),
         )
-        return replace(canonical, document=document, warnings=(NO_PAGES,))
+        if collected is None:
+            warning = WarningRecord(WarningCode.RENDER_DEGRADED, f"{_NO_PAGES}: {layout.reason}")
+            return replace(canonical, document=document, warnings=(warning,))
+        # 쪽 SVG의 href가 그림의 media type을 쓰므로 그림이 쪽보다 먼저 넘어가야 한다.
+        for ref, (image, media_type) in collected.images.items():
+            emit_image(ref, image, media_type)
+        for page in collected.pages:
+            ctx.emit_page(page)
+        warnings = [
+            *collected.warnings,
+            *(
+                WarningRecord(WarningCode.UNSUPPORTED_CONTROL, f"쪽에 그리지 못한 개체 {name} {count}개")
+                for name, count in layout.unsupported
+            ),
+        ]
+        paged = replace(
+            canonical,
+            metadata=replace(canonical.metadata, page_count=len(collected.pages)),
+            document=with_text_loss(document, collected.drawn_chars),
+            warnings=tuple(warnings),
+            engine_log=replace(
+                canonical.engine_log,
+                engines=(
+                    *canonical.engine_log.engines,
+                    EngineInfo(EngineRole.LAYOUT_BACKEND, LAYOUT_ENGINE_NAME, HWP_CORE_VERSION),
+                ),
+            ),
+            pages=tuple(collected.pages),
+        )
+        return replace(paged, breakage=page_signals(paged, collected.missing_images))

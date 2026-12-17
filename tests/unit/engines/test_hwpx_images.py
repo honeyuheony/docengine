@@ -323,7 +323,15 @@ def test_hwpx_corpus_picture_samples_populate_image_ref_matching_images(
     pics = [e for e in iter_all_elements(canonical.document) if e.kind is Kind.PICTURE]
     assert len(pics) == expected_pics
     assert all(p.image_ref is not None and p.image_ref in images for p in pics)
-    assert len(images) == expected_unique_images
+    # images에는 image_ref가 가리키는 원본과 쪽이 쓰는 그림이 함께 있다(BMP 원본은 조판이 PNG로 바꿔 쪽에 싣는다).
+    assert len({p.image_ref for p in pics}) == expected_unique_images
+    hwp5_images: dict[str, tuple[bytes, str]] = {}
+    hwp5 = api.parse(path.with_suffix(".hwp"), images=hwp5_images)
+    package_images = sorted(name for name, _ in api.build_package(canonical, images) if name.startswith("images/"))
+    assert package_images == sorted(
+        name for name, _ in api.build_package(hwp5, hwp5_images) if name.startswith("images/")
+    )
+    assert len(package_images) == expected_unique_images
     for ref, (raw, media_type) in images.items():
         assert hashlib.sha256(raw).hexdigest() == ref
         assert media_type in {"image/png", "image/jpeg", "image/bmp", "image/gif", "image/tiff", "image/webp"}

@@ -656,14 +656,15 @@ def test_req_srv_041_corpus_noori_hwpx_and_hwp5_paged_package() -> None:
 
         opened = dict(api.open_package(conv.content))
         complete = json.loads(opened["complete.json"])
-        flow_html_text = opened["flow.html"].decode("utf-8")
-        assert "[그림]" not in flow_html_text
-        assert len(complete["flow_images"]) == 4
-        assert IMG_SRC_RE.findall(flow_html_text) == complete["flow_images"]
-        # noori.hwpx의 BMP 2장은 WebP로 축소된다.
-        assert sum(1 for name in complete["flow_images"] if name.endswith(".webp")) >= 2
-        for name in complete["flow_images"]:
-            assert name in opened and name in complete["files"] and name in complete["entries"]
+        # hwpx는 쪽 보기를 내므로 hwp5처럼 흐름 보기와 flow_images가 없다(REQ-ENG-013).
+        assert "flow.html" not in opened and "flow_images" not in complete
+        assert complete["page_count"] == 3 and {"pages/0001.svg", "pages/0003.svg"} <= set(opened)
+        assert json.loads(opened["head.json"])["view_signature"] == "pm1:vo1"
+        # noori.hwpx의 그림 4장(BMP 2장은 조판이 PNG로 바꿔 쪽에 싣는다)이 모두 WebP로 축소된다.
+        page_images = [name for name in opened if name.startswith("images/")]
+        assert len(page_images) == 4 and all(name.endswith(".webp") for name in page_images)
+        for name in page_images:
+            assert name in complete["files"] and name in complete["entries"]
 
         hwp_resp = client.post(
             "/v1/convert", files={"file": (hwp5.name, hwp5.read_bytes())}, data={"outputs": "package"}
