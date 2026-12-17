@@ -1088,3 +1088,59 @@ def test_req_eng_024_split_cell_text_is_not_counted_as_a_value_of_its_new_column
     assert (table.table.rows, table.table.cols) == (4, 3)
     first_row = [(cell.cell.col, text_of(cell)) for cell in table.children if cell.cell and cell.cell.row == 0]
     assert first_row == [(0, ""), (1, "Header"), (2, "total")]
+
+
+def _grid_with_a_strip_pdf(
+    strip_x: float, columns: tuple[float, ...] = COLUMNS, strip_text: str | None = None
+) -> bytes:
+    """가운데 행에만 strip_x에 세로선을 하나 더 그어, 그 행에 글 없는 좁은 칸(띠)이 생기게 한 표."""
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    for y in ROWS:
+        page.draw_line((columns[0], y), (columns[-1], y))
+    for x in columns:
+        page.draw_line((x, ROWS[0]), (x, ROWS[-1]))
+    page.draw_line((strip_x, ROWS[1]), (strip_x, ROWS[2]))
+    for row in range(3):
+        for col in range(len(columns) - 1):
+            page.insert_text((columns[col] + 12, ROWS[row] + 20), f"cell{row}{col}", fontsize=10)
+    if strip_text:
+        left = min(strip_x, min(columns, key=lambda x: abs(x - strip_x)))
+        page.insert_text((left + 1, ROWS[1] + 20), strip_text, fontsize=10)
+    return document.tobytes()
+
+
+def _shape_and_box(data: bytes, row: int, col: int) -> tuple[tuple[int, int], tuple[float, ...]]:
+    tables = tables_of(convert(data).canonical)
+    assert len(tables) == 1
+    assert tables[0].table is not None
+    return (tables[0].table.rows, tables[0].table.cols), cell_at(tables[0], row, col).anchors[0].boxes[0]
+
+
+def test_req_eng_024_narrow_empty_strip_right_of_a_full_line_joins_the_column_on_its_right() -> None:
+    # 200에는 표 높이만큼, 205에는 가운데 행에만 선이 있다. 선이 적은 205 경계를 지운다.
+    shape, box = _shape_and_box(_grid_with_a_strip_pdf(COLUMNS[1] + 5), 1, 1)
+    assert shape == (3, 3)
+    assert box == pytest.approx((200.0, 130.0, 300.0, 160.0), abs=1.0)
+
+
+def test_req_eng_024_narrow_empty_strip_left_of_a_full_line_joins_the_column_on_its_left() -> None:
+    shape, box = _shape_and_box(_grid_with_a_strip_pdf(COLUMNS[2] - 5), 1, 1)
+    assert shape == (3, 3)
+    assert box == pytest.approx((200.0, 130.0, 300.0, 160.0), abs=1.0)
+
+
+def test_req_eng_024_narrow_empty_strip_at_the_left_edge_joins_the_first_column() -> None:
+    shape, box = _shape_and_box(_grid_with_a_strip_pdf(COLUMNS[0] + 5), 1, 0)
+    assert shape == (3, 3)
+    assert box == pytest.approx((100.0, 130.0, 200.0, 160.0), abs=1.0)
+
+
+def test_req_eng_024_narrow_strip_with_text_stays_a_column() -> None:
+    shape, _ = _shape_and_box(_grid_with_a_strip_pdf(COLUMNS[1] + 5, strip_text="i"), 1, 1)
+    assert shape == (3, 4)
+
+
+def test_req_eng_024_narrow_empty_strip_of_a_two_column_table_is_not_joined() -> None:
+    shape, _ = _shape_and_box(_grid_with_a_strip_pdf(COLUMNS[0] + 5, columns=(100.0, 300.0)), 1, 1)
+    assert shape == (3, 2)

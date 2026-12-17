@@ -1033,13 +1033,61 @@ def _column_merged_into_left_cells(
     return [*xs[:col], *xs[col + 1 :]], shifted
 
 
+def _drawn_height(cells: Sequence[GridCell], col: int) -> float:
+    """열 경계 col에서 시작하는 칸 가운데 왼쪽 변이 그린 선인 칸의 높이 합."""
+    return sum(cell.box[3] - cell.box[1] for cell in cells if cell.col == col and cell.borders.left.style != "none")
+
+
+def _strip_given_to_a_neighbour(
+    xs: Sequence[float], cells: Sequence[GridCell], col: int, points: Sequence[tuple[float, float]]
+) -> tuple[list[float], list[GridCell]] | None:
+    """글이 없는 좁은 col 열(띠)을 이웃 열에 넘긴 (열 경계, 칸)을 돌려준다. 띠의 두 경계 가운데 그린 선이 적은 쪽을 지운다.
+
+    띠만 차지한 칸은 없어지고, 띠에서 끝나거나 시작해 이웃 열로 이어진 칸은 띠를 내준다. 없어지거나 띠를 내주는 칸의 띠 안에 글이 있으면 넘기지 않는다.
+    """
+    if col == 0:
+        to_left = False
+    elif col == len(xs) - 2:
+        to_left = True
+    else:
+        to_left = _drawn_height(cells, col) <= _drawn_height(cells, col + 1)
+    gone = col if to_left else col + 1
+    strip = (xs[col], xs[col + 1])
+    moved: list[GridCell] = []
+    for cell in cells:
+        first, end = cell.col, cell.col + cell.col_span
+        box = cell.box
+        only_strip = (first, end) == (col, col + 1)
+        loses_strip = (first == col and end > col + 1) if to_left else (end == col + 1 and first < col)
+        if (only_strip or loses_strip) and _has_point((strip[0], box[1], strip[1], box[3]), points):
+            return None
+        if only_strip:
+            continue
+        if to_left and first == col:
+            first, box = col + 1, (round(strip[1], 3), box[1], box[2], box[3])
+        elif to_left and end == col:
+            end, box = col + 1, (box[0], box[1], round(strip[1], 3), box[3])
+        elif not to_left and end == col + 1:
+            end, box = col, (box[0], box[1], round(strip[0], 3), box[3])
+        elif not to_left and first == col + 1:
+            first, box = col, (round(strip[0], 3), box[1], box[2], box[3])
+        first, end = first - (first > gone), end - (end > gone)
+        moved.append(replace(cell, col=first, col_span=end - first, box=box))
+    return [*xs[:gone], *xs[gone + 1 :]], moved
+
+
 def _empty_narrow_columns_merged(grid: Grid, points: Sequence[tuple[float, float]]) -> Grid:
-    """글이 없는 좁은 열을 왼쪽 열에 합친다. 그 열만 차지한 칸이 모두 비었고 왼쪽 칸과 행 나눔이 같을 때만 합친다."""
+    """글이 없는 좁은 열을 이웃 열에 합친다.
+
+    그 열만 차지한 칸이 모두 비었고 왼쪽 칸과 행 나눔이 같으면 왼쪽 칸에 합치고, 아니면 열이 셋 이상일 때 띠를 이웃 열에 넘긴다(칸 면 안에 겹쳐 칠한 문단 면의 여백).
+    """
     xs, cells = list(grid.xs), list(grid.cells)
-    for col in range(len(xs) - 2, 0, -1):
+    for col in range(len(xs) - 2, -1, -1):
         if xs[col + 1] - xs[col] >= _MAX_EMPTY_COLUMN_PT:
             continue
-        merged = _column_merged_into_left_cells(xs, cells, col, points)
+        merged = _column_merged_into_left_cells(xs, cells, col, points) if col else None
+        if merged is None and len(xs) > 3:
+            merged = _strip_given_to_a_neighbour(xs, cells, col, points)
         if merged is not None:
             xs, cells = merged
     if len(xs) == len(grid.xs):
