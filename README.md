@@ -7,7 +7,7 @@
 
 한글(hwp 5.0·hwpx), 오피스(docx·pptx·xlsx와 옛 doc·ppt·xls, ODF), PDF, 이미지, html·md·txt·csv를 읽는다. 파이썬 라이브러리, 명령줄 도구, 저장하지 않는 HTTP 변환 서버로 쓸 수 있고, 사내 라이브러리 docparse 0.4.0을 코드 수정 없이 갈아 끼우는 호환 계층(`docparse`)이 함께 들어 있다.
 
-지금 판은 0.0.5이고 개발 중이다. 이 문서의 측정값은 개발 기계에서 측정한 값이며 합격 판정이 아니다.
+지금 판은 0.0.6이고 개발 중이다. 이 문서의 측정값은 개발 기계에서 측정한 값이며 합격 판정이 아니다.
 
 ## 목차
 
@@ -259,11 +259,11 @@ uv run docengine --help
 | `GET /v1/health`, `GET /v1/ready` | 살아 있음과 파싱·뷰 서명(`parse_signature`·`view_signature`), 오피스 조판기 상태(`office_renderer`·`libreoffice_version`·`flow_view_version`), 형식별 실제 변환으로 확인한 준비 상태 |
 | `GET /metrics` | 운영 지표(Prometheus 텍스트) |
 
-- **요청 옵션(`/v1/convert`·`/v1/jobs`)**: 선택 폼 필드로 그림 OCR(`ocr_images`·`ocr_furniture_pictures`·`picture_layout`), 청크(`chunk_ceiling`·`chunk_context_header`·`chunk_table_format`, `chunks` 요청 시 적용), 패키지(`package_encoding`·`include_index`·`image_format`·`image_max_side`·`image_quality`, `package` 요청 시 적용)를 지정할 수 있다. 허용 범위나 정수 자릿수 상한(4,300자리)을 넘는 값은 `400 BAD_REQUEST`로 거절하며, WebP 축소는 주 프로세스 동시 상한 안에서 대기하다 시간 초과·연결 끊김·작업 취소 시 바로 빠져나간다. 환경 변수 `DOCENGINE_OFFICE_RENDERER=none`으로 서버의 LibreOffice 조판기를 끌 수 있다. 자세한 규칙은 [docs/spec/openapi.yaml](docs/spec/openapi.yaml)과 [docs/release/0.0.4.md](docs/release/0.0.4.md)·[docs/release/0.0.5.md](docs/release/0.0.5.md)에 있다.
+- **요청 옵션(`/v1/convert`·`/v1/jobs`)**: 선택 폼 필드로 그림 OCR(`ocr_images`·`ocr_furniture_pictures`·`picture_layout`), 청크(`chunk_ceiling`·`chunk_context_header`·`chunk_table_format`, `chunks` 요청 시 적용), 패키지(`package_encoding`·`include_index`·`image_format`·`image_max_side`·`image_quality`, `package` 요청 시 적용)를 지정할 수 있다. 허용 범위나 정수 자릿수 상한(4,300자리)을 넘는 값은 `400 BAD_REQUEST`로 거절하며, WebP 축소는 주 프로세스 동시 상한 안에서 대기하다 시간 초과·연결 끊김·작업 취소 시 바로 빠져나간다. 환경 변수 `DOCENGINE_OFFICE_RENDERER=none`으로 서버의 LibreOffice 조판기를 끌 수 있다. 자세한 규칙은 [docs/spec/openapi.yaml](docs/spec/openapi.yaml)과 [docs/release/0.0.4.md](docs/release/0.0.4.md)·[docs/release/0.0.5.md](docs/release/0.0.5.md)·[docs/release/0.0.6.md](docs/release/0.0.6.md)에 있다.
 
 - **작업자 풀**: `max_active`개의 엔진 작업자를 미리 띄워 두고(OCR 모델 사전 적재), 처리 건수·상한 초과·비정상 종료 뒤에는 새로 바꾼다. 대화형 요청이 비동기 작업보다 먼저 작업자를 받는다.
 - **넘침 처리**: 동시 수와 대기 수를 넘는 요청은 `503 BUSY`와 `Retry-After`로 거절한다. 처리 시간 상한을 넘으면 `504 TIMEOUT`이다.
-- **보안**: 서명 비밀값을 주면 본문을 보내는 요청의 HMAC 서명을 확인한다. 요청 크기 상한은 길이를 알리지 않은 본문에도 걸린다.
+- **보안**: 환경 변수 `DOCENGINE_HMAC_SECRET`으로 서명 비밀값을 주면 본문을 보내는 요청의 HMAC 서명을 확인한다. 비밀값은 로그·응답·작업자 프로세스 환경에 나오지 않는다. 요청 크기 상한은 길이를 알리지 않은 본문에도 걸린다.
 - **정상 종료**: SIGTERM을 받으면 새 요청을 503으로 거절하고 진행 중인 변환을 끝까지 보낸 뒤 끝난다.
 - **관측**: 오류 코드별 실패 수, 지연 히스토그램, 작업자 교체 수를 지표로 내고, 요청 id가 붙은 JSON 한 줄 로그를 쓴다. 원본 내용·파일 이름·암호는 로그에 남기지 않는다.
 
@@ -283,7 +283,7 @@ uv run --python 3.12 python tools/build_offline_bundle.py --out docengine-server
 # (나) 빌드: 인터넷이 막힌 기계(python:3.12-slim 사전 반입)
 (cd docengine-server-bundle && sha256sum -c SHA256SUMS)
 docker build --network none --build-arg INCLUDE_LIBREOFFICE=1 --build-arg INCLUDE_OCR_MODELS=1 \
-  -t docengine-server:0.0.5 docengine-server-bundle
+  -t docengine-server:0.0.6 docengine-server-bundle
 ```
 
 - 묶음에는 wheel, `tini`, LibreOffice 26.2.6.3(SHA-256 고정), 글꼴 6종, 선택 OCR 모델, `deploy/` 빌드 파일이 들어간다.

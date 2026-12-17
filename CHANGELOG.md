@@ -2,6 +2,15 @@
 
 판마다 바뀐 판 종류, 영향받는 형식·요소 종류, 점수판 차이를 적는다(REQ-VER-005).
 
+## 0.0.6 / 스키마 1.2 그대로
+
+- hwp 읽기·조판 코드 흡수: 외부 git 의존성이던 rea-hwp 0.2.22의 HWP 5.0 읽기 코드를 `docengine.engines.hwp.binary`로, 한글 조판·SVG·수식 코드와 수치 표 8개를 `docengine.engines.hwp_layout`으로 옮겼다. `[hwp]` extra는 PyPI 패키지 `cryptography>=50.0`·`olefile>=0.47`만 받고, `pyproject.toml`·`uv.lock`에 git 주소가 남지 않는다. 옮긴 코드의 출처와 MIT 고지는 `NOTICE`·`THIRD_PARTY.md`에 있다.
+- 출력과 판 값: 엔진 판 표기(`engine_log`의 `rea-hwp 0.2.22`, docparse 호환 출력의 `rea_hwp_version`)와 `parse_signature`·`view_signature`는 그대로다. 0.0.5 서버와 바꾼 서버로 받은 `hwp5`·`hwpx` 말뭉치 737건의 패키지 tar가 바이트까지 같았고, h1 점수판 무결 비율도 536/548로 같다. `GET /v1/health`의 `engine_version`만 `0.0.6`으로 바뀐다.
+- `[hwp]` extra가 없을 때: 예전처럼 `hwp5`·`hwpx`는 `MISSING_COMPONENT`로 남는다. 판정 기준이 rea-hwp 대신 `olefile`·`cryptography` 누락으로 바뀌었다.
+- 점수판 비교 대상 「rea-hwp 단독」(`docengine bench --engine rea-hwp`): rea-hwp를 설치한 외부 가상환경의 python을 `REA_HWP_PYTHON`으로 줘야 돈다. 없거나 빈 값이면 안내와 종료 코드 2로 멈춘다.
+- 요청 서명 비밀 값 환경 변수: `docengine serve`가 `DOCENGINE_HMAC_SECRET`을 읽어 `ServerConfig.hmac_secret`에 넣는다(없거나 빈 문자열이면 서명 검사 안 함, 값은 공백을 자르지 않은 UTF-8 바이트). 비밀 값은 로그·`/v1/health`·`/metrics`·오류 응답·`repr`에 나오지 않고 작업자 프로세스 환경에서 빠진다. `X-Docengine-Signature`에 비ASCII 문자가 오면 `500` 대신 `401 UNAUTHORIZED`를 낸다.
+- 서버 컨테이너 이미지의 perl-base 제거: `deploy/Dockerfile`이 `.deb` 설치를 마친 뒤 `perl-base`를 지우고, `deploy/verify.sh`는 이미지에 `perl`이 남아 있으면 실패한다. perl을 미리 뺀 기반 이미지로는 LibreOffice `.deb` 설치 스크립트(debconf)가 실패하므로 기반 이미지는 원본 `python:3.12-slim`을 쓴다. 상세 설명과 검증 기록 경로는 `docs/release/0.0.6.md`에 있다.
+
 ## 0.0.5 / 스키마 1.2
 
 - 흐름 보기 그림과 `Element.image_ref`: 정본 스키마를 `1.2`로 올리고 `Element`에 선택 필드 `image_ref`(원본 그림 바이트의 64자리 소문자 SHA-256)를 추가했다(결과 판 `document_model 1`·`page_model 1`, 뷰 출력 판 `1`은 유지). `hwpx`(`BinData/*` 래스터 그림 새로 추출)·`docx`·`pptx`·`odt`·`odp` 및 변환 뒤 같은 엔진으로 읽는 `doc`·`ppt`의 `Kind.PICTURE` 요소에 `image_ref`를 채우고, 흐름 보기(`flow.html`)가 그림을 `<figure data-eid="…"><img src="images/<ref>.<ext>" alt="…"></figure>`로 낸다. 패키지에 해당 그림(WebP 축소 규칙 포함)과 `complete.json`의 `flow_images`(흐름 보기가 있는 패키지에만 수록, 쪽 전용 패키지는 생략)를 담으며, 1.0·1.1 정본 JSON을 그대로 읽는다.
