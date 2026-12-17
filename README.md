@@ -274,7 +274,7 @@ curl -F file=@문서.hwp -F outputs=markdown http://127.0.0.1:8000/v1/convert
 
 ### 오프라인 컨테이너 이미지
 
-인터넷이 막힌 리눅스 기계에서는 묶음 폴더와 기반 이미지 `python:3.12-slim`만으로 서버 이미지를 빌드한다.
+인터넷이 막힌 리눅스 기계에서는 묶음 폴더와 기반 이미지(`python:3.12-slim` 또는 perl을 지운 Debian 13 기반 이미지)만으로 서버 이미지를 빌드한다.
 
 ```bash
 # (가) 준비: 인터넷이 되는 기계
@@ -284,13 +284,15 @@ uv run --python 3.12 python tools/build_offline_bundle.py --out docengine-server
 (cd docengine-server-bundle && sha256sum -c SHA256SUMS)
 docker build --network none --build-arg INCLUDE_LIBREOFFICE=1 --build-arg INCLUDE_OCR_MODELS=1 \
   -t docengine-server:0.0.6 docengine-server-bundle
+# perl을 지운 기반 이미지를 쓰면 --build-arg BASE_IMAGE=<이미지>를 더한다
 ```
 
-- 묶음에는 wheel, `tini`, LibreOffice 26.2.6.3(SHA-256 고정), 글꼴 6종, 선택 OCR 모델, `deploy/` 빌드 파일이 들어간다.
+- 묶음에는 wheel, `tini`, `perl-base`(버전과 SHA-256은 `bundle.json`의 `server_image.perl_base`), LibreOffice 26.2.6.3(SHA-256 고정), 글꼴 6종, 선택 OCR 모델, `deploy/` 빌드 파일이 들어간다.
 - 컨테이너는 비루트로 돌고, PID 1이 `tini`이며, `HEALTHCHECK`는 `/v1/ready`를 쓴다. 읽기 전용 루트(`--read-only` + `/tmp` tmpfs)로도 돈다.
-- 빌드는 `.deb` 설치를 마친 뒤 `perl-base`를 지우므로 완성된 이미지에는 perl이 없다. 기반 이미지는 원본 `python:3.12-slim`을 쓴다(perl을 미리 뺀 기반 이미지로는 LibreOffice `.deb` 설치 스크립트가 실패한다).
+- 기반에 perl이 없으면 묶음의 `perl-base`를 먼저 깔고, `.deb` 설치와 `perl-base` 제거를 한 `RUN` 안에서 끝낸 뒤 최종 단계가 파일 시스템을 한 층으로 편다. 그래서 두 기반 모두 완성 이미지의 최종 파일 시스템과 모든 층에 perl이 없다. 기반 층을 나눠 쓰지 못하므로 이미지마다 기반 층(약 178 MB)을 더 받는다.
+- 사내 반입 검사가 묶음 안의 `perl-base` `.deb`를 막으면 perl을 지운 기반 이미지로 빌드하는 방식은 쓸 수 없다. 그때는 원본 `python:3.12-slim`을 반입해 빌드하거나 완성 이미지를 반입한다.
 - `INCLUDE_LIBREOFFICE=0`으로 빌드하면 LibreOffice·글꼴 층이 빠지고 오피스 쪽 보기가 `RENDER_DEGRADED`로 동작한다.
-- 한 명령 검증은 `deploy/verify.sh`다. 인스턴스당 메모리 산정식, 여러 인스턴스 운영 조건, 경보와 로그, 업그레이드·되돌리기는 [docs/ops/README.md](docs/ops/README.md)에 있다.
+- 한 명령 검증은 `deploy/verify.sh`다(`BASE_IMAGE` 환경 변수로 기반을 바꾸고, `docker save`로 모든 층 tar의 perl-base 파일을 검사한다). 인스턴스당 메모리 산정식, 여러 인스턴스 운영 조건, 경보와 로그, 업그레이드·되돌리기는 [docs/ops/README.md](docs/ops/README.md)에 있다.
 
 ## docparse 0.4.0 호환 계층
 
