@@ -123,7 +123,7 @@ def includes_flow_view(
     has_grids: bool = False,
     raster: bool = False,
 ) -> bool:
-    """패키지에 flow.html·flow.css를 담는지 판정한다(쪽 없음 또는 비래스터 xlsx·ods 격자)."""
+    """패키지에 flow.html·flow.css를 담는지 판정한다(쪽 없음 또는 비래스터 xlsx·ods·csv 격자)."""
     if not has_pages:
         return True
     if raster:

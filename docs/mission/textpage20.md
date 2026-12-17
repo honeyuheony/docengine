@@ -7,7 +7,11 @@
 | d95ef46 | feat | 네 형식을 조판 경로에 잇고, csv 패키지에 시트 흐름 보기를 함께 담는다. 조판 백엔드가 없을 때와 실패할 때의 규칙을 넣는다 |
 | 9c46c21 | fix | html·md의 링크 요소가 부모 문단과 같은 단어를 다퉈 `LINK_UNRESOLVED`로 남던 문제 |
 | f45a720 | fix | 서버 준비 점검(`/v1/ready`)이 네 형식 표본마다 LibreOffice를 부르던 문제 |
-| (이 커밋) | docs | 이 기록, README 형식 표·「LibreOffice가 없거나 끈 경우」 절, `docs/api/README.md`의 해당 문장 |
+| 89d5606, 44c522e | docs | 이 기록, README 형식 표·「LibreOffice가 없거나 끈 경우」 절, `docs/api/README.md`의 해당 문장 |
+| 460b682 | fix | 쪽 보기 시험이 조판 결과(쪽에 그려진 글자)가 아니라 정본 글로 만든 글 층을 보던 문제(검토 지적) |
+| 0033fff, bb34d78 | fix | 링크 요소의 쪽 위치(anchors)가 비던 문제와, 그 고침이 링크에 glyph_map을 넣어 정본 불변식을 깨던 문제(검토 지적) |
+| 21ada58 | fix | 링크 위치 시험이 기준 커밋에서 단언이 아닌 `IndexError`로 끝나던 문제 |
+| (이 커밋) | docs | 이 기록의 검토 반영, `docs/spec/package.md`·`docs/ops/README.md`의 서명 예, 두 독스트링 |
 
 결론은 다음과 같다. LibreOffice가 있으면 네 형식 모두 쪽 SVG·글 층을 내고 csv는 시트 흐름 보기도 함께 담는다. html의 스크립트·외부 주소는 변환 중 실행되거나 요청되지 않는다. LibreOffice가 없거나 `DOCENGINE_OFFICE_RENDERER=none`이면 표본 29건 모두 0.0.6과 패키지 바이트가 같다. LibreOffice가 있을 때도 정본 요소 글·청크 글·markdown 본문은 29건 모두 0.0.6과 같고, 바뀐 필드는 4절의 목록이다(지휘자 승인 letter-1469).
 
@@ -22,7 +26,7 @@
 | md | markdown-it 렌더링(원본 html은 `<pre>` 글로, 그림은 대체 글로, 인라인 html 태그는 버림)을 html과 같은 허용 태그로 다시 쓴 바이트. 확장자 `.html`로 보낸다 | `HTML (StarWriter)` | 빠짐 | `pm1:vo1:lo26.2` |
 | csv | 읽은 레코드를 모든 필드를 따옴표로 감싼 쉼표 구분 UTF-8로 다시 쓴 바이트. 인쇄 보기(`print_view=True`)로 만든다 | `CSV:44,34,76,1,,0,true,false` | 함께 담음 | `pm1:vo1:fl2:lo26.2` |
 
-- txt는 cp949 표본에서 인코딩이 LibreOffice까지 이어지는 것을 시험으로 본다. 필터를 주지 않으면 LibreOffice가 인코딩을 스스로 추측한다.
+- txt는 cp949 표본에서 인코딩이 LibreOffice까지 이어지는 것을 시험으로 본다. 시험은 쪽 모델에 실제로 그려진 글자(`GlyphRun`)에 한글 문구가 있는지 본다. 엔진이 원본 cp949 바이트를 그대로 넘기면 LibreOffice가 글자를 깨뜨려 그리고 시험이 실패한다(변이로 확인함). 글 층(`text/*.json`)은 정본 글로 만들어지므로 조판 결과 확인에 쓰지 않는다.
 - csv 필터의 마지막 두 값(`true,false`)은 따옴표 필드를 글로 두고 수·날짜로 바꾸지 않는다는 뜻이다. LibreOffice 26.2.6에서 `007`·`=1+1`·`2024-01-02`가 원문 그대로 찍히는 것을 측정했다. 값으로 읽으면 각각 `7`·`2`·날짜 서식이 되어 원문 칸과 이을 수 없다.
 - md 표현을 정본에 맞춘 이유는 쪽 글자와 정본 글을 단어 차례로 맞추기 때문이다. 정본은 md의 원본 html 블록을 포함 개체 글 그대로, 그림은 대체 글로 가진다.
 - 흐름 보기 수록과 `view_signature`는 `package.includes_flow_view`가 정한다. 쪽이 있으면 흐름 보기를 빼고, 예외 형식 집합 `_FLOW_WITH_PAGES_FORMATS`(xlsx·ods)에 csv를 더했다(지휘자 승인 letter-1454). txt·html·md는 docx와 같은 규칙을 따른다.
@@ -55,7 +59,7 @@ LibreOffice 프로필의 기존 차단 설정(매크로 실행 금지, `BlockUnt
 
 ## 4. 0.0.6 대비 비교(계약 C2-3)
 
-표본은 형식마다 6~9건, 모두 29건이다. 저장소 `tests/acceptance`의 내장 표본 문자열을 파일로 옮긴 것, 저장소 공개 파일, 공개 말뭉치(CommonMark 명세, csv-spectrum, docling html 시험 자료, 한국어 위키백과 html 한 건, OmniDocBench README), 이 노드에서 만든 합성 파일(cp949 txt, 세미콜론·탭 csv, 스크립트가 든 html)이다. 측정은 `git archive`로 푼 사본 서버(포트 18212, LibreOffice는 `docengine-lo:26.2.6` 컨테이너 `--network none`)에 `outputs=package,chunks,markdown`으로 보냈다. 원자료와 스크립트는 저장소 밖 측정 폴더 `data/mission20/textpage20/`(`sample-list.tsv`, `fetch_packages.py`, `compare.py`, `compare-new-f45a720-{lo,none}.json`)에 있다.
+표본은 형식마다 6~9건, 모두 29건이다. 저장소 `tests/acceptance`의 내장 표본 문자열을 파일로 옮긴 것, 저장소 공개 파일, 공개 말뭉치(CommonMark 명세, csv-spectrum, docling html 시험 자료, 한국어 위키백과 html 한 건, OmniDocBench README), 이 노드에서 만든 합성 파일(cp949 txt, 세미콜론·탭 csv, 스크립트가 든 html)이다. 측정은 `git archive`로 푼 사본 서버(포트 18212, LibreOffice는 `docengine-lo:26.2.6` 컨테이너 `--network none`)에 `outputs=package,chunks,markdown`으로 보냈다. 원자료와 스크립트는 저장소 밖 측정 폴더 `data/mission20/textpage20/`(`sample-list.tsv`, `fetch_packages.py`, `compare.py`, `compare-new-bb34d78-{lo,none}.json`)에 있다. 마지막 측정은 bb34d78 사본이고, 경고 목록과 markdown은 f45a720 사본과 29건 모두 같다.
 
 | 조건 | 문서 | tar 바이트 같음 | 정본 요소 글(id·kind·text) 같음 | 청크 글 같음 | markdown 같음 |
 |---|---|---|---|---|---|
@@ -70,7 +74,7 @@ LibreOffice가 있을 때 바뀐 필드(승인 letter-1469):
 - `head.json`: `page_sizes`, `view_signature`(`pm1:vo1:fl2` → txt·html·md `pm1:vo1:lo26.2`, csv `pm1:vo1:fl2:lo26.2`).
 - 패키지 항목: `pages/*.svg`·`text/*.json`이 더해진다. txt·html·md는 `flow.html`·`flow.css`가 빠지고 csv는 남는다.
 
-문서별 쪽 수, 변환 시간(서버 응답까지 초, 95ad725 → f45a720), 새 경고는 다음과 같다. 0.0.6에서는 29건 모두 경고가 없었다.
+문서별 쪽 수, 변환 시간(서버 응답까지 초, 95ad725 → f45a720 측정), 새 경고는 다음과 같다. 0.0.6에서는 29건 모두 경고가 없었다.
 
 | 문서 | 쪽 | 시간(초) | 새 경고 |
 |---|---|---|---|
@@ -117,11 +121,13 @@ LibreOffice가 있을 때 바뀐 필드(승인 letter-1469):
 
 monospace 경고는 대체표에 항목을 더하면 없어지는지 한 번만 확인했다(코드는 바꾸지 않았다). 사본의 `fonts/substitution.json`에 `monospace`(분류 monospace, 일반 대체 Noto Sans Mono CJK KR)를 더하고 표본 세 건(tests-063-sample.md, docengine-CHANGELOG.md, html_code_snippets.html)을 변환했다. 폭 동일 대체(`metric_compatible`)를 Liberation Mono로 두면 두 경고가 모두 없어지고 글꼴 사용 기록이 `metric_compatible`이 된다. DejaVu Sans Mono로 두면 FONT_UNMAPPED만 없어지고 FONT_SUBSTITUTED는 남는다. LibreOffice가 실제로 쓴 글꼴이 Liberation Mono이기 때문이다.
 
-## 5. 링크 요소 고침(9c46c21)
+## 5. 링크 요소(9c46c21·0033fff·bb34d78)
 
 d95ef46으로 받은 표본에서 `LINK_UNRESOLVED`가 460건 나왔고, 그 가운데 390건이 링크 요소(`Kind.LINK`)였다(kowiki html 한 건에서 303건). 링크 요소 글은 부모 문단·목록 항목 글의 일부인데, 쪽 글 맞추기(`render/pages.py`의 `_Linker`)가 부모와 링크를 둘 다 글 묶음에 넣었다. 부모가 글자를 가져가면 링크는 남거나 먼 곳의 같은 단어에 붙었다. 고친 뒤에는 링크 요소를 글 묶음에 넣지 않고 글자는 부모가 잇는다. 표본의 `LINK_UNRESOLVED`는 460건에서 33건(그림 25, 표 칸 8)으로 줄었다. 시험은 목록 항목 전체가 링크인 html·md 두 건(`test_req_eng_065_link_inside_list_item_does_not_leave_link_unresolved`)이며 d95ef46에서 단언 실패, 9c46c21에서 통과한다.
 
-`Kind.LINK`는 html·md 엔진만 만든다(저장소 전체 검색). 오피스 경로가 바뀌지 않는다는 것을 표본 14건(링크 관계가 든 docx 6건, 링크 없는 docx 2건, pptx 3건, xlsx 2건, odt 1건, 목록은 측정 폴더 `office-list.tsv`)을 95ad725와 9c46c21 사본 서버로 받아 확인했다. 13건은 tar 바이트가 같다. xlsx/customIndexedColors.xlsx 한 건은 LibreOffice 기본 머리글이 변환 날짜·시각을 찍어 달랐고, `canonical.json` 차이는 그 머리글 글 한 줄(`01:38:10` → `01:38:32`)뿐이다. 같은 95ad725 코드로 1분 간격으로 두 번 변환해도 그 글이 `01:39:10`·`01:40:13`으로 달라지는 것을 확인했다. 링크가 든 odt는 측정 폴더 표본(500KB 아래)에서 찾지 못해 넣지 못했다.
+링크 요소를 글 묶음에서 빼기만 하면 링크의 `anchors`가 비어 `locate(링크 id)`가 빈 목록을 돌려준다. 그래서 쪽 글 맞추기가 부모 글 안의 링크 위치(앞 링크 끝부터 찾는다)로 부모 `glyph_map` 구간을 잘라 링크의 글줄별 상자를 만든다. 링크에는 `glyph_map`을 두지 않는다. 정본 불변식은 `glyph_map`이 가리키는 글자 조각의 소유 요소가 그 요소 자신이어야 한다고 정하는데, 글자 조각의 소유 요소는 부모 문단 하나이기 때문이다. `locate`는 `glyph_map`이 없으면 `anchors`를 돌려준다. 표본 29건에서 글이 있는 링크 631개가 모두 위치를 얻었고(hyperlink_03 7/7, kowiki 501/501, docengine README 52/52), 불변식 문제는 0건이다. 시험 `test_req_eng_065_link_element_is_located_inside_its_paragraph`(html·md)는 링크 상자가 부모 문단 상자 안에서 더 좁은지, 링크 `glyph_map`이 비었는지, 불변식 문제가 없는지 본다.
+
+`Kind.LINK`는 html·md 엔진만 만든다(저장소 전체 검색). 오피스 경로가 바뀌지 않는다는 것을 표본 14건(링크 관계가 든 docx 6건, 링크 없는 docx 2건, pptx 3건, xlsx 2건, odt 1건, 목록은 측정 폴더 `office-list.tsv`)을 95ad725와 9c46c21·bb34d78 사본 서버로 받아 확인했다. 두 번 모두 13건은 tar 바이트가 같다. xlsx/customIndexedColors.xlsx 한 건은 LibreOffice 기본 머리글이 변환 날짜·시각을 찍어 달랐고, `canonical.json` 차이는 그 머리글 글 한 줄(9c46c21은 `01:38:10` → `01:38:32`, bb34d78은 `01:38:10` → `03:15:08`)뿐이다. 같은 95ad725 코드로 1분 간격으로 두 번 변환해도 그 글이 `01:39:10`·`01:40:13`으로 달라지는 것을 확인했다. 링크가 든 odt는 측정 폴더 표본(500KB 아래)에서 찾지 못해 넣지 못했다.
 
 ## 6. 서버 준비 점검(f45a720)
 
@@ -135,15 +141,17 @@ d95ef46으로 받은 표본에서 `LINK_UNRESOLVED`가 460건 나왔고, 그 가
 | 9c46c21 | 7.23 | 1103·1014·1054·944·1004 | csv·txt·html·md·docx 5회 |
 | f45a720 | 3.07, 2.56, 2.56, 2.56(평균 2.69) | 10·11·11·12·864 | docx 1회 |
 
-f45a720의 첫 점검 평균은 95ad725의 1.01배다. 시험은 `tests/unit/server/test_readiness.py`의 두 건이다. `test_readiness_calls_libreoffice_only_for_docx_among_probe_samples`는 9c46c21에서 단언 실패(호출 파일 `input.csv`·`input.txt`·`input.html`·`input.html`·`input.docx`), f45a720에서 통과한다. `test_readiness_text_format_probe_still_runs_its_engine`은 txt 표본이 여전히 엔진을 돌려 엔진 실패(`CORRUPT`)를 잡는다는 것을 본다.
+f45a720의 첫 점검 평균은 95ad725의 1.01배다. 시험은 `tests/unit/server/test_readiness.py`의 두 건이다. `test_readiness_calls_libreoffice_only_for_docx_among_probe_samples`는 9c46c21에서 단언 실패(호출 파일 `input.csv`·`input.txt`·`input.html`·`input.html`·`input.docx`), f45a720에서 통과한다. `test_readiness_text_format_probe_still_runs_its_engine`은 txt·md 표본이 여전히 엔진을 돌려 엔진 실패(`CORRUPT`)를 잡는다는 것을 본다.
 
 ## 7. 시험
 
-- 새 시험 파일 `tests/acceptance/test_req_eng_065_text_pages.py`(26건). REQ-ENG-065는 `docs/spec/requirements.yaml`에 없어서 파일 이름은 지휘자 brief대로 두고, 모듈 설명에 가장 가까운 REQ-ENG-041·044·046·047·062를 적었다. 실제 LibreOffice가 필요한 시험은 `test_req_eng_041`과 같이 `DOCENGINE_TEST_LO_COMMAND`가 없으면 건너뛴다(지휘자 승인 letter-1456). 쪽 SVG 구조 시험은 그 값이 없으면 고정 PDF를 쓰는 가짜 soffice로 돈다.
-- 95ad725 사본(`PYTHONPATH`)에서 24건 가운데 15건이 단언 실패(쪽 없음, 이은 글 없음, `RENDER_DEGRADED` 없음)하고 9건(백엔드 없음 8건, 대조군 1건)이 통과했다. 이 9건은 0.0.6에서도 맞아야 하는 동작이다. 링크 시험 2건은 d95ef46에서 단언 실패했다. 지금은 26건이 `DOCENGINE_TEST_LO_COMMAND`를 준 환경에서 건너뜀 0건으로 통과한다.
+- 새 시험 파일 `tests/acceptance/test_req_eng_065_text_pages.py`(28건). REQ-ENG-065는 `docs/spec/requirements.yaml`에 없어서 파일 이름은 지휘자 brief대로 두고, 모듈 설명에 가장 가까운 REQ-ENG-041·044·046·047·062를 적었다. 실제 LibreOffice가 필요한 시험은 `test_req_eng_041`과 같이 `DOCENGINE_TEST_LO_COMMAND`가 없으면 건너뛴다(지휘자 승인 letter-1456). 쪽 SVG 구조 시험은 그 값이 없으면 고정 PDF를 쓰는 가짜 soffice로 돈다.
+- 쪽에 그려졌는지는 쪽 모델의 글자 조각(`GlyphRun`) 글을 공백 없이 이어 본다. 글 층(`text/*.json`)은 정본 글로 만들어 조판 결과를 보지 못하므로 글 층이 비지 않았다는 확인에만 쓴다. 쪽 SVG는 글자마다 `<text>`를 따로 내므로 글을 찾는 데 쓰지 않는다. 실제 LibreOffice로 도는 시험은 모두 `invariant_problems(canonical) == []`도 단언한다.
+- 95ad725 사본(`PYTHONPATH`)에서 28건 가운데 19건이 단언 실패(쪽 없음, 그려진 글 없음, 이은 위치 없음, `RENDER_DEGRADED` 없음)하고 9건(백엔드 없음 8건, 대조군 1건)이 통과했다. 이 9건은 0.0.6에서도 맞아야 하는 동작이다. 목록 항목 링크 시험 2건은 d95ef46에서, 링크 위치 시험 2건은 44c522e·0033fff에서 단언 실패했다. 지금은 28건이 `DOCENGINE_TEST_LO_COMMAND`를 준 환경에서 건너뜀 0건으로 통과한다.
+- 변이 확인: txt 엔진이 원본 cp949 바이트를 넘기게 바꾸면 cp949 시험이 깨진 그려진 글로 실패하고, 다시 쓴 html에 `SCRIPT-RAN` 문단을 그리게 바꾸면 외부 주소 시험 2건이 실패한다. 다시 쓰기를 빼면 외부 주소 시험이 요청 6건으로 실패한다(3절). 셋 다 되돌린 뒤 통과한다.
 - 바꾼 기존 시험 기대값은 하나다. `test_req_srv_043_office_renderer_signature.py`의 LibreOffice 켜짐 서버에서 md는 이제 쪽을 내므로, hwpx와 함께 묶여 있던 반복문에서 md를 떼어 docx와 같은 단언(쪽 있음, `flow.html` 없음, `pm1:vo1:lo26.2`)으로 바꿨다(지휘자 승인 letter-1458). hwpx 단언은 그대로 두었다.
 
-- 노드 끝 전체 pytest(89d5606, 시험 환경 변수와 실제 LibreOffice 명령을 줌)는 4546건 통과, 30건 건너뜀이다. 건너뛴 30건은 모두 이 노드 전부터 있던 조건(사용자 hwp 말뭉치 변수 없음, 한글 2022 설치 없음, 정의서 평문 파일 없음)이다. 계획의 공통 확인 명령 184건과 `ruff check`·`ruff format --check`·`mypy src`도 통과했다.
+- 검토 반영 전 전체 pytest(89d5606, 시험 환경 변수와 실제 LibreOffice 명령을 줌)는 4546건 통과, 30건 건너뜀이다. 건너뛴 30건은 모두 이 노드 전부터 있던 조건(사용자 hwp 말뭉치 변수 없음, 한글 2022 설치 없음, 정의서 평문 파일 없음)이다. 계획의 공통 확인 명령 184건과 `ruff check`·`ruff format --check`·`mypy src`도 통과했다.
 
 ## 8. 한계와 확인하지 못한 것
 
@@ -151,4 +159,5 @@ f45a720의 첫 점검 평균은 95ad725의 1.01배다. 시험은 `tests/unit/ser
 - Calc 인쇄 쪽에는 LibreOffice 기본 머리글·바닥글(시트 이름 `input`, `Page 1`)이 찍힌다. 인쇄 보기라 이 글은 정본 요소와 잇지 않는다.
 - html은 CSS를 버리고 그리므로 브라우저 모양과 다르다. 그림은 그리지 않는다. 줄을 나눌 수 없는 긴 글이 든 표는 쪽 폭을 넘어 오른쪽 열이 잘린다(4절).
 - 네트워크 요청 시험은 docker의 `--network host`(Linux) 또는 docker 없이 직접 띄운 soffice를 가정한다. 다른 운영체제의 docker에서 host 네트워크가 꺼져 있으면 대조군 시험이 실패해 그 사실을 알린다. Linux에서만 실행했다.
-- 표본의 가장 큰 txt는 216KB(160쪽)다. 수 MB 크기 txt·csv의 조판 시간과 메모리는 측정하지 않았다. 조판은 `with_rendered_pages`의 기존 시간 예산 안에서 돌고, 넘기면 문서 모델만 내고 `RENDER_DEGRADED`를 남긴다.
+- 링크가 블록을 감싸 문단의 형제로 붙는 경우(`<a href><p>…</p></a>`)는 부모 글 안에서 찾지 않으므로 그 링크는 위치를 얻지 못한다(경고는 남기지 않는다). 링크에는 `glyph_map`이 없어 `locate(링크 id, start, end)`의 글자 범위는 무시되고 링크 전체의 글줄 상자를 돌려준다.
+- 표본의 가장 큰 txt는 216KB(160쪽)다. 검토자 측정으로 5,000행×5열 csv(198KB, 95쪽)는 LibreOffice 있음 13.95초, 20,000행×5열(818KB, 378쪽)은 57.48초였다(경고·불변식 문제 0건). 이 노드는 수 MB 크기 txt·csv의 조판 시간과 메모리를 측정하지 않았다. 조판은 `with_rendered_pages`의 기존 시간 예산 안에서 돌고, 넘기면 문서 모델만 내고 `RENDER_DEGRADED`를 남긴다.

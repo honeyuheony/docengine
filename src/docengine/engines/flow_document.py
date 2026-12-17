@@ -1,4 +1,4 @@
-"""쪽 없이 흐름 보기만 있는 형식(md·txt)의 정본 공통 부분(REQ-ENG-063)."""
+"""흐름 보기가 본래 보기인 형식(md·txt·html)의 정본 공통 부분(REQ-ENG-063). 조판 백엔드가 있으면 쪽 보기도 더한다."""
 
 import hashlib
 from dataclasses import replace
