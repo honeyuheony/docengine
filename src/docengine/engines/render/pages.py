@@ -231,6 +231,9 @@ class _Linker:
         self._next_picture = 0
         self.drawn: list[Element] = []
         for element in _drawn_elements((*document.body, *document.notes)):
+            # 링크 글은 부모 요소 글의 일부라 부모가 그 글자를 잇는다. 따로 넣으면 같은 단어가 두 번 들어가 한쪽이 남는다.
+            if element.kind is Kind.LINK:
+                continue
             self.drawn.append(element)
             if element.text and element.kind is not Kind.PICTURE:
                 self.body.add(element)

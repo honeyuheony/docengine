@@ -184,6 +184,32 @@ def test_req_eng_065_html_and_md_blocks_link_to_page_text(fmt: str, real_libreof
 
 
 @needs_real_libreoffice
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        (
+            "a.html",
+            "<ul><li><a href='https://example.com/a'>첫 항목 링크</a></li><li>둘째 <a href='https://example.com/b'>항목</a></li></ul>",
+        ),
+        ("a.md", "- [첫 항목 링크](https://example.com/a)\n- 둘째 [항목](https://example.com/b)\n"),
+    ],
+)
+def test_req_eng_065_link_inside_list_item_does_not_leave_link_unresolved(
+    name: str, source: str, real_libreoffice: pytest.MonkeyPatch
+) -> None:
+    canonical, files = _parse_with_package(name, source.encode("utf-8"))
+    items = [
+        element
+        for element in iter_all_elements(canonical.document)
+        if element.kind in (Kind.LIST_ITEM, Kind.PARAGRAPH) and element.text
+    ]
+    assert [element.text for element in items] == ["첫 항목 링크", "둘째 항목"]
+    assert all(element.anchors for element in items)
+    assert set(_span_texts(files)) == {"첫 항목 링크", "둘째 항목"}
+    assert _warning_codes(canonical) == []
+
+
+@needs_real_libreoffice
 def test_req_eng_065_csv_print_page_shows_original_strings_and_keeps_sheet_flow(
     real_libreoffice: pytest.MonkeyPatch,
 ) -> None:
