@@ -5,6 +5,7 @@ EngineOptions.ocr_images로 끌 수 있다. 글이 나온 그림만 요소가 �
 
 from __future__ import annotations
 
+import math
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -209,12 +210,19 @@ def _tables_in_pictures(number: int, whole: Any, scale: PageScale, read: Sequenc
     import numpy as np
     from PIL import Image as Pillow
 
-    # read_tables는 쪽 그림 화소 좌표를 받으므로 쪽 크기 흰 바탕에 그림 자리만 옮긴다. 쪽의 벡터 선 표는 글자층 경로가 이미 찾았다.
-    # 표 찾기는 회색조만 보므로(find_rules) 처음부터 회색조로 만들어 쪽 크기 그림의 색 변환을 한 번으로 줄인다.
-    alone = Pillow.new("L", whole.size, 255)
+    lines = [line for item in read for line in item.table_lines]
+    # read_tables는 쪽 그림 화소 좌표를 받으므로 흰 바탕에 그림 자리만 옮긴다. 쪽의 벡터 선 표는 글자층 경로가 이미 찾았다.
+    # 표 찾기는 회색조만 보고(find_rules), 그림 자리·줄 상자와 그 오른쪽 줄 높이 안(선 없는 표의 그림 띠 검사)의 화소만 읽는다.
+    # 그래서 바탕을 그 오른쪽·아래 끝까지만 만든다. 왼쪽 위 원점이 같아 좌표와 결과는 쪽 크기 바탕과 같다.
+    tallest = max((line.box[3] - line.box[1] for line in lines), default=0.0)
+    right = max(
+        max(item.crop[2] for item in read),
+        max((math.ceil(line.box[2] + max(tallest, 0.0)) + 2 for line in lines), default=0),
+    )
+    bottom = max(max(item.crop[3] for item in read), max((math.ceil(line.box[3]) + 2 for line in lines), default=0))
+    alone = Pillow.new("L", (min(whole.width, right), min(whole.height, bottom)), 255)
     for item in read:
         alone.paste(whole.crop(item.crop).convert("L"), item.crop[:2])
-    lines = [line for item in read for line in item.table_lines]
     ink = figure_ink(np.asarray(alone, dtype=np.int16), lines)
 
     def aligned_grids(outside: Sequence[OcrLine], scale: PageScale) -> list[Grid]:
