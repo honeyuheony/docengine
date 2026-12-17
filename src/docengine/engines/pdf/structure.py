@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 import statistics
 import unicodedata
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -53,6 +54,35 @@ _SAME_ROW_PT = 3.0
 #: 쪽 머리말로 보는 맨 위 행의 윗변 상한(pt). 측정함: ODL에서 머리말 행은 42pt 안, ODL 밖 한국어 PDF에서 제목을 잘못 뺀 행은 71pt 아래였다.
 _RUNNING_HEADER_MAX_TOP_PT = 54.0
 _MAX_HEADING_LEVEL = 6
+#: 굵지 않은 글은 본문보다 이 배수 넘게 커야 제목이다. 측정함: ODL 200건에서 굵지 않고 1.08~1.15배인 제목 6개가 모두 틀렸고(본문 문장·저자 소속·쪽 머리말) 맞은 제목은 1.19배부터였다.
+_PLAIN_HEADING_SIZE_RATIO = 1.15
+#: 굵지 않은 긴 글은 본문보다 이 배수 넘게 커야 제목이다. 측정함: ODL 200건에서 80자 넘는 굵지 않은 제목은 1.37배 이하 4개가 모두 틀렸고 맞은 1개는 2.44배였다. 검증 안 됨: 1.5는 그 사이에서 골랐다.
+_PLAIN_SENTENCE_MIN_CHARS = 80
+_PLAIN_SENTENCE_SIZE_RATIO = 1.5
+#: 나란한 후보를 같은 꼴로 묶는 크기 비. 표 머리글과 저자 줄은 크기가 같고, 크기가 크게 다른 글이 같은 높이에 놓인 것은 우연이다. 검증 안 됨: ODL 163의 두 글은 3.3배였고 다른 값과 비교하지 않았다.
+_SAME_ROW_STYLE_SIZE_RATIO = 1.2
+#: 나란한 단 제목으로 보는 한 행의 후보 수와 본문 대비 크기. 측정함: ODL 200건에서 나란한 정답 제목은 세 개까지(181·183)이고 1.18배부터였다. 네 개인 행은 표 머리글이었다(200).
+_MAX_COLUMN_HEADINGS = 3
+_COLUMN_HEADING_SIZE_RATIO = 1.15
+#: 단 제목 아래 글이 이어진다고 보는 틈(제목 줄 높이 배수). 측정함: ODL 200건의 나란한 정답 제목은 아래 글까지 0.4~1.7배였다. 검증 안 됨: 3은 넉넉히 잡았다.
+_COLUMN_CONTENT_GAP_RATIO = 3.0
+#: 단 제목 아래 글을 찾을 때 보는 상자 수의 상한. 한 쪽에 줄이 수만 개여도 후보마다 이만큼만 본다.
+_MAX_BOXES_SCANNED_BELOW = 64
+#: 한 쪽에 같은 크기·굵기의 큰 후보가 이만큼 있으면 도표·양식의 이름표다. 측정함: ODL 200건에서 맞은 제목은 한 쪽에 같은 크기 6개까지(103)였고 표 행 이름표는 16개(200)였다. 검증 안 됨: 10은 그 사이에서 골랐다.
+_MIN_LABEL_CROWD = 10
+#: 쪽 맨 위 꼬리표로 보는 조건: 바로 아래 제목이 이 배수 이상 크고, 틈이 꼬리표 높이의 이 배수 안이다. 측정함: ODL 200건의 꼬리표 6개(103·182·183·184·199·200)는 제목이 1.36~2.68배, 틈이 0.4~1.4배였다.
+_KICKER_TITLE_SIZE_RATIO = 1.3
+_KICKER_GAP_RATIO = 1.5
+#: 장·부 번호 줄(「Chapter 4」「제2장」)은 표제 위에 작게 놓여도 제목이다.
+_DIVISION_LABEL = re.compile(
+    r"\s*(?:(?:chapter|part|section|unit|lesson|module|appendix|book|volume)\s+\S{1,6}|제\s*\d{1,3}\s*[장절편부과])\s*\.?\s*",
+    re.IGNORECASE,
+)
+#: 달 이름과 해만 적힌 글(「June 2023」「30 June 2023」)은 표지·머리말의 날짜다. 숫자와 「년·월·일」만 있는 날짜는 can_be_heading이 숫자 위주 글로 거른다.
+_DATE_ONLY = re.compile(
+    r"\s*(?:\d{1,2}\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(?:\d{1,2},?\s+)?\d{4}\s*",
+    re.IGNORECASE,
+)
 #: 이 글자로 끝나는 굵은 줄은 다음 줄과 상관없이 머리말이다.
 _LABEL_ENDINGS = frozenset(":：")
 #: 목차 쪽 번호로 보는 글: 아라비아 숫자 네 자리까지 또는 로마 숫자.
@@ -216,6 +246,130 @@ def _side_by_side_ids(elements: Sequence[Element], candidates: set[str]) -> set[
             top = element.anchors[0].boxes[0][1]
             rows.setdefault((element.anchors[0].page, round(top / _SAME_ROW_PT)), []).append(element.id)
     return {element_id for ids in rows.values() if len(ids) > 1 for element_id in ids}
+
+
+def _side_by_side_rows(elements: Sequence[Element], sizes: dict[str, float]) -> list[list[Element]]:
+    """같은 쪽 같은 높이에 놓인 후보를 크기가 비슷한 것끼리 묶어, 둘 이상인 묶음을 위에서 아래 차례로 돌려준다."""
+    placed = sorted(
+        (
+            (element.anchors[0].page, element.anchors[0].boxes[0][1], sizes[element.id], element.id, element)
+            for element in elements
+            if element.id in sizes and element.anchors and element.anchors[0].boxes
+        ),
+        key=lambda item: item[:4],
+    )
+    rows: list[list[Element]] = []
+    start = 0
+    for end in range(1, len(placed) + 1):
+        if (
+            end < len(placed)
+            and placed[end][0] == placed[start][0]
+            and placed[end][1] - placed[start][1] <= _SAME_ROW_PT
+        ):
+            continue
+        by_size = sorted(placed[start:end], key=lambda item: item[2:4])
+        group_start = 0
+        for index in range(1, len(by_size) + 1):
+            if index < len(by_size) and by_size[index][2] <= by_size[group_start][2] * _SAME_ROW_STYLE_SIZE_RATIO:
+                continue
+            if index - group_start > 1:
+                rows.append([item[4] for item in by_size[group_start:index]])
+            group_start = index
+        start = end
+    return rows
+
+
+def _side_by_side_ids_on_drawn_pages(
+    elements: Sequence[Element], enlarged: dict[str, float], emphasized: set[str], body: float
+) -> set[str]:
+    """나란한 후보 가운데 단 제목이 아닌 것. 본문보다 뚜렷이 큰 글 두세 개가 나란하면 단마다 붙은 제목이다.
+
+    바로 위 단 제목 행과 왼쪽 끝이 맞고 그 행보다 작지 않은 행은 제목 아래 크게 쓴 본문이다.
+    """
+    rows = _side_by_side_rows(elements, {**dict.fromkeys(emphasized, body), **enlarged})
+    boxes_of_page = _boxes_by_top(elements) if rows else {}
+    excluded: set[str] = set()
+    heading_row_above: list[Element] = []
+    for row in rows:
+        is_heading_row = (
+            len(row) <= _MAX_COLUMN_HEADINGS
+            and all(enlarged.get(element.id, 0.0) >= body * _COLUMN_HEADING_SIZE_RATIO for element in row)
+            and all(_has_text_right_below(element, *boxes_of_page[element.anchors[0].page]) for element in row)
+        )
+        if is_heading_row and not _large_text_under_headings(row, heading_row_above, enlarged):
+            heading_row_above = row
+        else:
+            excluded.update(element.id for element in row)
+    return excluded
+
+
+def _boxes_by_top(elements: Sequence[Element]) -> dict[int, tuple[list[float], list[Box]]]:
+    """쪽마다 요소의 줄 상자(표는 표 상자)를 위 끝 차례로 둔다. (위 끝 목록, 상자 목록)이다."""
+    boxes: dict[int, list[Box]] = {}
+    for element in elements:
+        for anchor in element.anchors:
+            boxes.setdefault(anchor.page, []).extend(anchor.boxes)
+    ordered = {page: sorted(found, key=lambda box: box[1]) for page, found in boxes.items()}
+    return {page: ([box[1] for box in found], found) for page, found in ordered.items()}
+
+
+def _has_text_right_below(element: Element, tops: Sequence[float], boxes: Sequence[Box]) -> bool:
+    """제목은 아래 글을 이끈다. 끝 줄 아래 가까이에 가로로 겹치는 글이 없으면 따로 떠 있는 이름표다."""
+    first, last = element.anchors[0].boxes[0], element.anchors[0].boxes[-1]
+    reach = last[3] + _COLUMN_CONTENT_GAP_RATIO * (first[3] - first[1])
+    start = bisect_right(tops, last[1] + _SAME_ROW_PT)
+    for index in range(start, min(start + _MAX_BOXES_SCANNED_BELOW, len(boxes))):
+        if tops[index] > reach:
+            return False
+        if boxes[index][0] < last[2] and last[0] < boxes[index][2]:
+            return True
+    return False
+
+
+def _large_text_under_headings(row: Sequence[Element], above: Sequence[Element], sizes: dict[str, float]) -> bool:
+    if not above or above[0].anchors[0].page != row[0].anchors[0].page:
+        return False
+    lefts = [element.anchors[0].boxes[0][0] for element in above]
+    aligned = sum(any(abs(element.anchors[0].boxes[0][0] - left) <= _SAME_ROW_PT for left in lefts) for element in row)
+    return aligned >= 2 and sizes[row[0].id] >= sizes[above[0].id]
+
+
+def _crowded_label_ids(elements: Sequence[Element], styles: dict[str, tuple[float, bool]]) -> set[str]:
+    """한 쪽에 같은 크기·굵기로 많이 흩어진 큰 후보는 제목이 아니라 도표·양식의 이름표다."""
+    groups: dict[tuple[int, float, bool], list[str]] = {}
+    for element in elements:
+        if element.id in styles and element.anchors:
+            groups.setdefault((element.anchors[0].page, *styles[element.id]), []).append(element.id)
+    return {element_id for ids in groups.values() if len(ids) >= _MIN_LABEL_CROWD for element_id in ids}
+
+
+def _kicker_ids(elements: Sequence[Element], enlarged: dict[str, float]) -> set[str]:
+    """쪽의 맨 위 글이 한 줄짜리 후보이고 바로 아래에 훨씬 큰 후보가 붙어 있으면 표제 위에 작게 쓴 꼬리표다(슬라이드의 묶음 이름)."""
+    top_of_page: dict[int, tuple[float, Element]] = {}
+    larger: dict[int, list[tuple[Box, float]]] = {}
+    for element in elements:
+        if not element.anchors or not element.anchors[0].boxes or not (element.text or "").strip():
+            continue
+        page, first = element.anchors[0].page, element.anchors[0].boxes[0]
+        if page not in top_of_page or first[1] < top_of_page[page][0]:
+            top_of_page[page] = (first[1], element)
+        if element.id in enlarged:
+            larger.setdefault(page, []).append((first, enlarged[element.id]))
+    found: set[str] = set()
+    for page, (_, element) in top_of_page.items():
+        boxes = element.anchors[0].boxes
+        if element.id not in enlarged or len(boxes) != 1 or _DIVISION_LABEL.fullmatch(element.text or ""):
+            continue
+        label, size = boxes[0], enlarged[element.id]
+        if any(
+            other_size >= size * _KICKER_TITLE_SIZE_RATIO
+            and 0 <= title[1] - label[3] <= _KICKER_GAP_RATIO * (label[3] - label[1])
+            and title[0] < label[2]
+            and label[0] < title[2]
+            for title, other_size in larger[page]
+        ):
+            found.add(element.id)
+    return found
 
 
 def _top_row_side_by_side_ids(elements: Sequence[Element], candidates: set[str]) -> set[str]:
@@ -398,6 +552,13 @@ def _without_emphasized_blocks(elements: Sequence[Element], emphasized: set[str]
     return kept
 
 
+def _plain_text_too_small_for_a_heading(text: str, size_ratio: float) -> bool:
+    """굵지 않은 글이 본문보다 조금만 크면 큰 글씨로 쓴 본문이나 꼬리표다. 긴 글은 더 커야 제목으로 본다."""
+    if size_ratio < _PLAIN_HEADING_SIZE_RATIO:
+        return True
+    return len(text) >= _PLAIN_SENTENCE_MIN_CHARS and size_ratio < _PLAIN_SENTENCE_SIZE_RATIO
+
+
 def mark_headings(elements: Sequence[Element]) -> list[Element]:
     """문서 전체의 글자 크기로 제목과 등급을 정한다. 요소 id와 글은 그대로 두고 종류와 등급만 바꾼다."""
     candidates = [e for e in elements if e.method == Method.RULE and e.kind == Kind.PARAGRAPH and e.runs]
@@ -405,20 +566,33 @@ def mark_headings(elements: Sequence[Element]) -> list[Element]:
     if body is None:
         return list(elements)
     enlarged: dict[str, float] = {}
+    enlarged_styles: dict[str, tuple[float, bool]] = {}
     emphasized: set[str] = set()
     for element in candidates:
         text = element.text or ""
         # 쪽을 넘어 이어 붙인 요소는 문단이다.
-        if not can_be_heading(text) or len(element.anchors) > 1:
+        if not can_be_heading(text) or len(element.anchors) > 1 or _DATE_ONLY.fullmatch(text):
             continue
         (size, bold), _ = min(_style_chars(element).items(), key=lambda item: (-item[1], item[0]))
         if size > body * _HEADING_SIZE_RATIO and len(text) < _HEADING_MAX_CHARS:
-            enlarged[element.id] = size
+            if bold or not _plain_text_too_small_for_a_heading(text, size / body):
+                enlarged[element.id] = size
+                enlarged_styles[element.id] = (size, bold)
         elif abs(size - body) <= _BODY_SIZE_ROUNDING_PT and (
             (bold and len(text) < _BOLD_HEADING_MAX_CHARS) or _CHAPTER_LABEL.fullmatch(text)
         ):
             emphasized.add(element.id)
-    return headings_from_candidates(elements, enlarged, emphasized)
+    for element_id in _crowded_label_ids(elements, enlarged_styles):
+        del enlarged[element_id]
+    emphasized = _without_emphasized_blocks(elements, emphasized)
+    found = {*enlarged, *emphasized}
+    excluded = _side_by_side_ids_on_drawn_pages(elements, enlarged, emphasized, body) | _ids_that_are_not_headings(
+        elements, found
+    )
+    # 꼬리표는 남은 제목 위에 놓인 것만 뺀다. 빠진 후보(단 제목 아래 큰 본문)는 표제가 아니다.
+    titles = {element_id: size for element_id, size in enlarged.items() if element_id not in excluded}
+    excluded |= _kicker_ids(elements, titles)
+    return _with_heading_levels(elements, enlarged, emphasized, excluded)
 
 
 def headings_from_candidates(

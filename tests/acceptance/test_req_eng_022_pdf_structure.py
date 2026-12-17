@@ -542,6 +542,107 @@ def test_req_eng_022_side_by_side_labels_are_not_headings() -> None:
     assert [element.text for element in body if element.heading] == ["Alone On Its Line"]
 
 
+def test_req_eng_022_plain_line_slightly_larger_than_the_body_is_not_a_heading() -> None:
+    assert _headings_of((100, "Institute of Applied Research", 11.2, "helv")) == []
+
+
+def test_req_eng_022_bold_line_slightly_larger_than_the_body_stays_a_heading() -> None:
+    assert _headings_of((100, "Institute of Applied Research", 11.2, "hebo")) == ["Institute of Applied Research"]
+
+
+_LONG_LINES = ("Regional offices report strong results across", "every product line in the past fiscal year")
+
+
+def test_req_eng_022_long_plain_sentence_in_somewhat_larger_type_is_not_a_heading() -> None:
+    assert len(" ".join(_LONG_LINES)) >= 80
+    assert _headings_of((100, _LONG_LINES[0], 13, "helv"), (116, _LONG_LINES[1], 13, "helv")) == []
+
+
+def test_req_eng_022_long_plain_line_in_much_larger_type_stays_a_heading() -> None:
+    assert _headings_of((100, _LONG_LINES[0], 16, "helv"), (119, _LONG_LINES[1], 16, "helv")) == [" ".join(_LONG_LINES)]
+
+
+def test_req_eng_022_date_alone_in_large_type_is_not_a_heading() -> None:
+    dates = [(100, "June 2023", 15, "helv"), (200, "30 June 2023", 15, "helv"), (300, "Sept. 5, 2023", 15, "helv")]
+    assert _headings_of(*dates) == []
+
+
+def test_req_eng_022_heading_that_starts_with_a_date_stays_a_heading() -> None:
+    assert _headings_of((100, "June 2023 Results", 15, "helv")) == ["June 2023 Results"]
+
+
+def _row_of(
+    y: float, size: float, texts: tuple[str, ...], pitch: float = 180
+) -> list[tuple[float, float, str, float, str]]:
+    return [(60 + pitch * column, y, text, size, "helv") for column, text in enumerate(texts)]
+
+
+_COLUMN_LABELS = ("Our Purpose", "Our Mission", "What We Do")
+_COLUMN_NOTES = ("note under the first", "note under the second", "note under the third")
+
+
+def test_req_eng_022_large_labels_side_by_side_above_their_own_text_are_column_headings() -> None:
+    lines = [*_row_of(200, 13, _COLUMN_LABELS), *_row_of(222, 10, _COLUMN_NOTES)]
+    assert _page_headings(*lines) == list(_COLUMN_LABELS)
+
+
+def test_req_eng_022_four_large_labels_side_by_side_are_a_table_header() -> None:
+    labels = ("Stage", "Name", "Detail", "Benefit")
+    notes = ("first cell", "second cell", "third cell", "fourth cell")
+    assert _page_headings(*_row_of(200, 13, labels, pitch=130), *_row_of(222, 10, notes, pitch=130)) == []
+
+
+def test_req_eng_022_larger_text_under_column_headings_is_not_a_heading() -> None:
+    statements = ("Making Tools", "Easy To Apply", "For Everyone")
+    assert _page_headings(*_row_of(200, 13, _COLUMN_LABELS), *_row_of(230, 18, statements)) == list(_COLUMN_LABELS)
+
+
+def test_req_eng_022_smaller_headings_under_column_headings_stay_headings() -> None:
+    large, small = ("Faster", "Simpler", "Safer"), ("Higher Return", "Less Waiting", "Fewer Errors")
+    lines = [*_row_of(200, 23, large), *_row_of(226, 13, small), *_row_of(246, 10, _COLUMN_NOTES)]
+    assert sorted(_page_headings(*lines)) == sorted([*large, *small])
+
+
+def test_req_eng_022_headings_of_very_different_sizes_at_the_same_height_are_not_a_row() -> None:
+    label = (60, 200, "As a visitor:", 10, "hebo")
+    banner = (300, 218.4, "SEAGRASS", 33, "hebo")
+    assert sorted(_page_headings(label, banner)) == ["As a visitor:", "SEAGRASS"]
+
+
+_KICKER = (60, 50, "Product Overview", 13, "helv")
+_TITLE_UNDER_KICKER = (60, 76, "Annual performance summary", 22, "helv")
+
+
+def test_req_eng_022_small_label_right_above_the_title_at_the_top_of_a_page_is_not_a_heading() -> None:
+    assert _page_headings(_KICKER, _TITLE_UNDER_KICKER) == ["Annual performance summary"]
+
+
+def test_req_eng_022_chapter_label_right_above_the_title_stays_a_heading() -> None:
+    label = (60, 50, "Chapter 4", 13, "helv")
+    assert _page_headings(label, _TITLE_UNDER_KICKER) == ["Chapter 4", "Annual performance summary"]
+
+
+def test_req_eng_022_small_heading_above_a_larger_one_below_other_text_stays_a_heading() -> None:
+    lines = [
+        (60, 40, "plain text at the top of the page", 10, "helv"),
+        (60, 100, "Product Overview", 13, "helv"),
+        (60, 126, "Annual performance summary", 22, "helv"),
+    ]
+    assert _page_headings(*lines) == ["Product Overview", "Annual performance summary"]
+
+
+def _labels_down_the_page(count: int) -> list[tuple[float, float, str, float, str]]:
+    return [(60, 40 + 40 * row, f"Label number {row}", 12, "hebo") for row in range(count)]
+
+
+def test_req_eng_022_ten_large_labels_of_one_style_on_a_page_are_not_headings() -> None:
+    assert _page_headings(*_labels_down_the_page(10)) == []
+
+
+def test_req_eng_022_nine_large_headings_of_one_style_on_a_page_stay_headings() -> None:
+    assert _page_headings(*_labels_down_the_page(9)) == [f"Label number {row}" for row in range(9)]
+
+
 def test_req_eng_022_section_number_and_title_with_a_wide_gap_stay_one_line() -> None:
     document = pymupdf.open()
     page = document.new_page(width=600, height=800)
