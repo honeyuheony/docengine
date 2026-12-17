@@ -9,8 +9,8 @@ import itertools
 import math
 import re
 import statistics
-from bisect import bisect_right
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from bisect import bisect_left, bisect_right
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 from docengine.model import (
@@ -961,31 +961,82 @@ def _row_pieces(glyphs: Sequence[PlacedGlyph]) -> list[tuple[float, float]]:
     return pieces
 
 
+def _gap_between(ends: Sequence[float], left: int, starts: Sequence[float], right: int) -> float | None:
+    """ends[left - 1](왼쪽 값의 오른쪽 끝)과 starts[right](오른쪽 값의 왼쪽 끝) 사이 틈. 한쪽에 값이 없으면 None이다."""
+    if left == 0 or right == len(starts):
+        return None
+    return starts[right] - ends[left - 1]
+
+
+def _row_states(
+    pieces: Sequence[tuple[float, float]], middles: Sequence[float]
+) -> Iterator[tuple[int, int, bool, float | None]]:
+    """오름차순 middles에서 한 행이 같은 상태인 구간을 (first, last, 건너는가, 양쪽 값 사이 틈)으로 낸다. 상태는 행의 조각 끝점에서만 바뀐다."""
+    starts = sorted(a for a, _ in pieces)
+    ends = sorted(b for _, b in pieces)
+    # 건널 수 있는 조각은 a < b인 것뿐이다. 그런 조각만 세면 b <= 자리인 조각은 모두 a < 자리라 두 수의 차가 건너는 수다.
+    wide_starts = sorted(a for a, b in pieces if a < b)
+    wide_ends = sorted(b for a, b in pieces if a < b)
+    values = sorted({*starts, *ends})
+    # 끝점마다 자리 == 끝점과, 다음 끝점까지의 열린 구간을 낸다. 첫 끝점 앞은 왼쪽 값이 없어 세지 않는다.
+    # 1ulp 떨어진 두 끝점의 가운데는 끝점으로 반올림되므로 자리 == 끝점도 a < 자리 < b, b <= 자리, a >= 자리로 따진다.
+    for at, value in enumerate(values):
+        left = bisect_right(ends, value)
+        right = bisect_left(starts, value)
+        crosses = bisect_left(wide_starts, value) > bisect_right(wide_ends, value)
+        yield (
+            bisect_left(middles, value),
+            bisect_right(middles, value),
+            crosses,
+            _gap_between(ends, left, starts, right),
+        )
+        # value < 자리 < 다음 끝점: a <= value < b인 조각이 건너고, 오른쪽 값은 value보다 큰 첫 a다.
+        last = bisect_left(middles, values[at + 1]) if at + 1 < len(values) else len(middles)
+        right = bisect_right(starts, value)
+        crosses = bisect_right(wide_starts, value) > bisect_right(wide_ends, value)
+        yield bisect_right(middles, value), last, crosses, _gap_between(ends, left, starts, right)
+
+
 def _cut_between_values(pieces_of_row: Mapping[int, Sequence[tuple[float, float]]]) -> tuple[float, set[int]] | None:
     """열 안에서 행 대부분이 값을 띄워 둔 자리와 그 자리를 건너는 글이 있는 행들을 돌려준다.
 
     _MIN_BLANK_COLUMN_ROWS개 이상의 행이 그 자리 양쪽 값을 _MIN_COLUMN_GAP_PT 넘게 띄웠고, 건너는 행(여러 열에 걸친 머리글)이
     행의 _MAX_SPANNING_ROW_SHARE 이하일 때만 고른다. 후보가 여럿이면 건너는 행이 적고 양쪽에 값이 갈린 행이 많은 자리다.
+    후보 자리는 이웃한 조각 끝점의 가운데다. 행마다 상태가 같은 자리 구간에 더하고 빼서, 조각 P개에 O(P log P)로 센다.
     """
     allowed = int(len(pieces_of_row) * _MAX_SPANNING_ROW_SHARE)
     edges = sorted({edge for pieces in pieces_of_row.values() for piece in pieces for edge in piece})
-    best: tuple[tuple[int, int, float], float, set[int]] | None = None
-    for start, end in itertools.pairwise(edges):
-        middle = (start + end) / 2
-        crossing = {row for row, pieces in pieces_of_row.items() if any(a < middle < b for a, b in pieces)}
-        if len(crossing) > allowed:
+    middles = [(start + end) / 2 for start, end in itertools.pairwise(edges)]
+    # 자리마다 건너는 행, 양쪽에 값이 있는 행, 그 가운데 틈이 _MIN_COLUMN_GAP_PT 이상인 행의 수를 차분으로 쌓는다.
+    crossing, two_sided, wide = [0] * (len(middles) + 1), [0] * (len(middles) + 1), [0] * (len(middles) + 1)
+    for pieces in pieces_of_row.values():
+        for first, last, crosses, gap in _row_states(pieces, middles):
+            counted: list[list[int]] = []
+            if crosses:
+                counted = [crossing]
+            elif gap is not None:
+                counted = [two_sided, wide] if gap >= _MIN_COLUMN_GAP_PT else [two_sided]
+            for counts in counted:
+                counts[first] += 1
+                counts[last] -= 1
+    best: tuple[tuple[int, int, float], int] | None = None
+    places = zip(
+        itertools.pairwise(edges),
+        itertools.accumulate(crossing),
+        itertools.accumulate(two_sided),
+        itertools.accumulate(wide),
+        strict=False,
+    )
+    for index, ((start, end), crossing_rows, two_sided_rows, wide_rows) in enumerate(places):
+        if crossing_rows > allowed or wide_rows < _MIN_BLANK_COLUMN_ROWS:
             continue
-        gaps = [
-            min(a for a, _ in pieces if a >= middle) - max(b for _, b in pieces if b <= middle)
-            for row, pieces in pieces_of_row.items()
-            if row not in crossing and any(b <= middle for _, b in pieces) and any(a >= middle for a, _ in pieces)
-        ]
-        if sum(gap >= _MIN_COLUMN_GAP_PT for gap in gaps) < _MIN_BLANK_COLUMN_ROWS:
-            continue
-        score = (-len(crossing), len(gaps), end - start)
+        score = (-crossing_rows, two_sided_rows, end - start)
         if best is None or score > best[0]:
-            best = (score, middle, crossing)
-    return None if best is None else (best[1], best[2])
+            best = (score, index)
+    if best is None:
+        return None
+    middle = middles[best[1]]
+    return middle, {row for row, pieces in pieces_of_row.items() if any(a < middle < b for a, b in pieces)}
 
 
 def _with_value_columns_parted(grid: Grid, glyphs: Sequence[PlacedGlyph]) -> Grid:
@@ -995,13 +1046,17 @@ def _with_value_columns_parted(grid: Grid, glyphs: Sequence[PlacedGlyph]) -> Gri
     """
     xs, cells = list(grid.xs), list(grid.cells)
     in_rows = [glyph for glyph in glyphs if grid.ys[0] <= glyph.y <= grid.ys[-1]]
+    row_of = [min(bisect_right(grid.ys, glyph.y) - 1, len(grid.ys) - 2) for glyph in in_rows]
+    # 열마다 글자 전체를 다시 보지 않게 중심 x 차례로 두고 열 범위만 이분 탐색한다. NaN 중심은 어느 열에도 들지 않는다.
+    by_x = sorted((glyph.x, order) for order, glyph in enumerate(in_rows) if not math.isnan(glyph.x))
+    centres = [x for x, _ in by_x]
     col = 0
     while col < len(xs) - 1:
         glyphs_of_row: dict[int, list[PlacedGlyph]] = {}
-        for glyph in in_rows:
-            if xs[col] <= glyph.x < xs[col + 1]:
-                row = min(bisect_right(grid.ys, glyph.y) - 1, len(grid.ys) - 2)
-                glyphs_of_row.setdefault(row, []).append(glyph)
+        # 행에는 글자를 받은 차례대로 넣는다. 같은 자리의 글자는 그 차례로 조각이 된다.
+        in_column = by_x[bisect_left(centres, xs[col]) : bisect_left(centres, xs[col + 1])]
+        for order in sorted(order for _, order in in_column):
+            glyphs_of_row.setdefault(row_of[order], []).append(in_rows[order])
         cut = _cut_between_values({row: _row_pieces(found) for row, found in glyphs_of_row.items()})
         if cut is None:
             col += 1
