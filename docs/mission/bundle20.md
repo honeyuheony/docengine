@@ -1,6 +1,6 @@
 # mission-16 bundle20 노드: 사내 반입 검사에 맞춘 오프라인 서버 묶음 구성
 
-이 문서는 mission-16의 `bundle20` 노드(출발 커밋 `develop` `047b8bb`, 브랜치 `mission/bundle20`)에서 한 일과 실측 결과를 정리합니다. 서버 이미지용 오프라인 묶음(`tools/build_offline_bundle.py --server-image`)이 사내 반입 검사를 통과하도록 묶음 구성 세 곳을 고치고, 새 묶음으로 두 기반 이미지에서 서버 이미지를 다시 검증했습니다.
+이 문서는 mission-16의 `bundle20` 노드(출발 커밋 `develop` `047b8bb`, 브랜치 `mission/bundle20`)에서 한 일과 실측 결과를 정리합니다. 작업 중 develop에 txt·html·md·csv 쪽 보기(textpage20, `ae7322c`)가 병합되어 병합 커밋 `a76151b`로 받았고, 최종 검증은 그 커밋으로 만든 묶음으로 했습니다(7절). 서버 이미지용 오프라인 묶음(`tools/build_offline_bundle.py --server-image`)이 사내 반입 검사를 통과하도록 묶음 구성 세 곳을 고치고, 새 묶음으로 두 기반 이미지에서 서버 이미지를 다시 검증했습니다.
 
 ## 1. 배경: 사내 반입 검사 결과와 요구 세 가지
 
@@ -26,7 +26,7 @@ perlb20 노드는 perl을 지운 기반 이미지로도 빌드할 수 있도록 
 | 끝선 | 결과 | 근거 |
 |---|---|---|
 | `c1`: 계약 C6-1·C6-2·C6-3: bundle에서 libxml2가 빠지고 체크섬 파일이 SHA256SUMS.txt이며 LibreOffice는 해시 확인한 DEBS/*.deb만 libreoffice/DEBS/에 담기고, 완성 bundle 폴더의 확장자 없는 파일이 Dockerfile 하나뿐이라는 시험이 통과한다 | 통과 | 3절, 4절(전후 목록), 8절(시험 81건 통과) |
-| `c2`: 계약 C6-4: 새 bundle로 perl 없는 기반과 python:3.12-slim 두 경우 --network none --no-cache 빌드, verify.sh(hwp5·hwpx·docx·txt 변환), 모든 층 perl 검사가 통과하고 이미지 안 시스템 libxml2.so.2를 쓰는 파일이 0개다 | 통과 | 5절(ldd 전수 0개), 7절(두 기반 빌드·verify.sh·층 검사) |
+| `c2`: 계약 C6-4: 새 bundle로 perl 없는 기반과 python:3.12-slim 두 경우 --network none --no-cache 빌드, verify.sh(hwp5·hwpx·docx·txt 변환), 모든 층 perl 검사가 통과하고 이미지 안 시스템 libxml2.so.2를 쓰는 파일이 0개다 | 통과 | 5절(ldd 전수 0개), 7절(두 기반 빌드·verify.sh·층 검사, `a76151b` 묶음) |
 
 ## 3. 바꾼 것
 
@@ -66,7 +66,7 @@ perlb20 노드는 perl을 지운 기반 이미지로도 빌드할 수 있도록 
 ### 3.5 verify.sh의 hwpx·txt 변환 확인(커밋 `ef9ea04`)
 
 - hwpx: 서버의 준비 확인용 최소 hwpx(`readiness._minimal_hwpx`)는 쪽 정의(`hp:pagePr`)가 없어 쪽 보기 대신 `RENDER_DEGRADED`와 흐름 보기로 끝납니다. 그래서 verify.sh 안에서 A4 쪽 정의와 한 문단을 가진 hwpx를 만들고, 패키지 변환이 쪽 1개 이상이며 `RENDER_DEGRADED`가 없는지 봅니다.
-- txt: 패키지 변환이 완성(`complete.json`)되는지와 markdown 출력에 본문 둘째 줄이 있는지 봅니다. 이 브랜치에는 txt 쪽 보기(textpage20)가 아직 병합되지 않아 쪽 수는 검사하지 않고 출력에만 적습니다.
+- txt: 패키지 변환이 완성(`complete.json`)되고 `RENDER_DEGRADED`가 없는지, markdown 출력에 본문 둘째 줄이 있는지 봅니다. develop에서 받은 txt 쪽 보기 규칙에 따라 LibreOffice를 넣은 이미지는 쪽 1개 이상, 뺀 이미지는 경고 없는 흐름 보기(쪽 0개)여야 합니다(커밋 `fa8a9b3`). 처음 넣은 확인(`ef9ea04`)은 txt 쪽 보기가 병합되기 전이라 쪽 수를 보지 않았습니다.
 - 동시 부하 표본에 hwpx를 더해 14건으로 늘렸습니다.
 
 ### 3.6 perlb20 검토 minor 세 건
@@ -117,13 +117,32 @@ perlb20 노드는 perl을 지운 기반 이미지로도 빌드할 수 있도록 
 | md | rc 0, 28,147바이트, 1쪽 | 0쪽(흐름 보기) | 같음 |
 | csv | rc 0, 15,704바이트, 1쪽 | 0쪽(흐름 보기) | 같음 |
 
-txt·html·md·csv의 쪽 보기는 textpage20이 병합되기 전이라 이 브랜치에는 없습니다. xlsx 표본의 0쪽도 perlb20 이미지와 같은 결과입니다. 두 결과 모두 libxml2 제거와 관계없습니다.
+위 표는 textpage20을 받기 전 묶음(`bundle-df7fbb9`)으로 만든 이미지의 결과라 txt·html·md·csv가 흐름 보기입니다. xlsx 표본의 0쪽도 perlb20 이미지와 같은 결과입니다. 두 결과 모두 libxml2 제거와 관계없습니다.
+
+develop을 받은 뒤의 묶음(`bundle-a76151b`)으로 만든 두 이미지(`bundle20m-noperl-lo1`, `bundle20m-slim-lo1`)에서 같은 8종을 다시 돌렸습니다(원자료 `lo-convert-bundle20m-*`, `lo-convert-compare-m.txt`). `soffice` 직접 변환은 8종 모두 rc 0이고, `docengine package`는 txt·md·csv 1쪽, html 19쪽(그림을 그리지 않은 `LINK_UNRESOLVED` 22건), docx·pptx·odt 1쪽, xlsx 0쪽이며 `RENDER_DEGRADED`는 없습니다. 두 기반의 `canonical.json`·쪽 SVG 해시는 서로 같고, docx·pptx·odt·xlsx의 `canonical.json`은 앞 이미지와도 같습니다.
 
 처음에는 `soffice`를 `-env:UserInstallation` 없이 불렀고, 세 이미지 모두(perlb20 이미지 포함) 「User installation could not be completed」로 rc 77이 나왔습니다. docengine처럼 프로필 폴더를 지정하면 정상입니다. 원인은 확인하지 못했지만 libxml2를 빼기 전 이미지에서도 같으므로 이번 변경과 관계없습니다.
 
 ## 7. 두 기반의 빌드·verify.sh·층 검사
 
-같은 묶음 `bundle-df7fbb9`로 이 기계(Linux 7.0.0 x86_64, Docker Engine 29.10.1)에서 빌드했습니다. 묶음의 `Dockerfile`·`entrypoint.sh`·`healthcheck.py`는 마지막 커밋의 `deploy/` 파일과 바이트가 같습니다. 묶음을 만든 뒤의 커밋(`5dd42f1`, `ef9ea04`)은 저장소에서 돌리는 `deploy/check_image_layers.py`·`deploy/verify.sh`와 문서만 바꿨습니다. 검증 포트는 18218입니다.
+최종 검증은 develop을 받은 병합 커밋 `a76151b`로 만든 묶음 `bundle-a76151b`(파일 129개, 확장자 없는 파일 `Dockerfile` 하나, `libxml2` `.deb` 없음)로 이 기계(Linux 7.0.0 x86_64, Docker Engine 29.10.1)에서 했습니다. 묶음의 `Dockerfile`·`entrypoint.sh`·`healthcheck.py`는 마지막 커밋의 `deploy/` 파일과 바이트가 같고, `a76151b` 뒤의 커밋은 저장소에서 돌리는 `deploy/verify.sh`와 문서만 바꿨습니다. verify.sh는 커밋 `fa8a9b3`과 같은 내용으로 돌렸습니다(실행 전 SHA-256 기록 `verify-m-script-sha256.txt`). 검증 포트는 18218입니다.
+
+| 항목 | perl 없는 기반 | 원본 `python:3.12-slim` |
+|---|---|---|
+| 완성 이미지 태그 | `docengine-server:bundle20m-noperl-lo1` | `docengine-server:bundle20m-slim-lo1` |
+| `--network none --no-cache` 빌드 | rc 0, 61초 | rc 0, 58초 |
+| 캐시를 쓴 단계 | 기반 이미지 `FROM`뿐 | 기반 이미지 `FROM`뿐 |
+| perl-base 설치·제거 | `Setting up perl-base` 뒤 같은 `RUN`에서 `Removing perl-base` | 설치 건너뜀, 같은 `RUN`에서 `Removing perl-base` |
+| `deploy/verify.sh` | rc 0 | rc 0 |
+| 모든 층 perl 검사 | 층 2/2개, perl-base 경로 625개와 dpkg 기록 경로 모두 없음 | 같음 |
+| 변환 확인 | hwp5 1쪽, docx 1쪽(`degraded=False`), hwpx 1쪽, txt 1쪽(경고 없음) | 같음 |
+| 동시 부하·작업·정지 | 14/14 성공, `/v1/jobs` 왕복, `/metrics`, `OOMKilled=false`, `ExitCode=0` | 같음 |
+| ELF `ldd` 전수 | 1,129개, 시스템 `libxml2.so.2`를 찾는 파일 0개 | 같음 |
+| 이미지 크기(`.Size`) | 1,851,915,568바이트 | 1,851,922,161바이트 |
+
+원자료: `bundle-a76151b`, `build-m-*-lo1.log`, `verify-m-*-lo1.log`, `ldd/ldd-bundle20m-*.json`, `image-sizes.txt`.
+
+아래 표는 develop을 받기 전 묶음 `bundle-df7fbb9`(커밋 `df7fbb9`)로 같은 순서를 돌린 앞선 결과입니다. 4·5·6·9절의 전후 비교는 이 묶음과 이미지로 했습니다.
 
 | 항목 | perl 없는 기반 | 원본 `python:3.12-slim` |
 |---|---|---|
@@ -136,13 +155,13 @@ txt·html·md·csv의 쪽 보기는 textpage20이 병합되기 전이라 이 브
 | 해시 목록 대조 | `SHA256SUMS.txt` 통과 | 같음 |
 | 컨테이너 안 `perl`·`perl-base` | 없음 | 없음 |
 | 모든 층 perl 검사 | 층 2/2개, perl-base 경로 625개와 dpkg 기록 경로 모두 없음 | 같음 |
-| 변환 확인 | hwp5 1쪽, docx 1쪽(`degraded=False`), hwpx 1쪽, txt 0쪽(경고 없음) | 같음 |
+| 변환 확인 | hwp5 1쪽, docx 1쪽(`degraded=False`), hwpx 1쪽, txt 0쪽(경고 없음, txt 쪽 보기 병합 전) | 같음 |
 | 동시 부하·작업·정지 | 14/14 성공, `/v1/jobs` 왕복, `/metrics`, `OOMKilled=false`, `ExitCode=0` | 같음 |
 | 이미지 크기(`.Size`) | 1,851,898,408바이트(perlb20 1,854,213,479) | 1,851,896,369바이트(perlb20 1,854,208,856) |
 
 원자료: `build-noperl-lo1.log`, `build-slim-lo1.log`, `verify-noperl-lo1.log`, `verify-slim-lo1.log`, `image-sizes.txt`. 이미지는 libxml2를 빼서 약 2.3 MB 줄었습니다.
 
-verify.sh는 두 번 잘못 돌렸습니다. 첫 실행은 verify.sh 안 파이썬에 `import zipfile`이 빠져 hwpx 단계에서 멈췄고(고친 뒤 커밋), 둘째 실행은 verify.sh 사본을 다른 폴더에서 돌려 옆에 있어야 할 `check_image_layers.py`를 찾지 못했습니다(rc 2). 위 표는 저장소의 `deploy/verify.sh`(커밋 `ef9ea04`와 같은 내용, 실행 전 SHA-256 기록)로 돌린 셋째 실행입니다. 앞의 두 로그도 `verify-*-try1-zipfile.log`, `verify-*-try2-copy.log`로 남겼습니다.
+verify.sh는 두 번 잘못 돌렸습니다. 첫 실행은 verify.sh 안 파이썬에 `import zipfile`이 빠져 hwpx 단계에서 멈췄고(고친 뒤 커밋), 둘째 실행은 verify.sh 사본을 다른 폴더에서 돌려 옆에 있어야 할 `check_image_layers.py`를 찾지 못했습니다(rc 2). 앞선 결과 표는 저장소의 `deploy/verify.sh`(커밋 `ef9ea04`와 같은 내용, 실행 전 SHA-256 기록)로 돌린 셋째 실행입니다. 앞의 두 로그도 `verify-*-try1-zipfile.log`, `verify-*-try2-copy.log`로 남겼습니다.
 
 `INCLUDE_LIBREOFFICE=0` 이미지는 이번에 다시 빌드하지 않았습니다. 바뀐 곳(LibreOffice `.deb` 담기·설치, 런타임 `.deb` 목록)이 모두 `INCLUDE_LIBREOFFICE=1` 분기 안에 있기 때문입니다.
 
@@ -183,7 +202,6 @@ verify.sh는 두 번 잘못 돌렸습니다. 첫 실행은 verify.sh 안 파이�
 
 - **사내 재검사**: 새 묶음(libxml2 제외, `SHA256SUMS.txt`, `.deb`만 담기)과 완성 이미지가 사내 반입 검사 전체를 통과하는지는 확인하지 못했습니다. 운영자가 사내에서 확인해야 합니다.
 - **tarball 받기 경로**: 실제 묶음은 이미 받아 둔 tarball을 `--libreoffice-tarball`로 넘겨 만들었습니다. 공식 보관소에서 받는 경로는 시험(로컬 `file://` 주소)으로만 확인했습니다.
-- **txt 쪽 보기**: verify.sh는 txt 변환의 완성과 본문만 봅니다. textpage20이 병합되면 txt 쪽 수 검사를 더할지 정해야 합니다.
 - **`INCLUDE_LIBREOFFICE=0`**: 이번에 다시 빌드하지 않았습니다(7절).
 - **빌드 때 해시 대조의 한계**: Dockerfile은 `.deb`를 묶음 안 `SHA256SUMS.txt`와 대조하므로, 해시 목록까지 함께 바꾼 묶음은 잡지 못합니다(3.3절).
 
