@@ -114,7 +114,7 @@ def test_req_eng_022_three_text_columns_with_one_short_column_are_read_one_after
 
 
 def test_req_eng_022_one_line_header_above_text_columns_is_read_before_both_columns() -> None:
-    header = [(50, 40, "74", 10, "helv"), (480, 40, "BAIRD", 10, "helv")]
+    header = [(50, 40, "74", 10, "helv"), (360, 40, "BAIRD", 10, "helv")]
     texts = body_of(convert(pdf_of([*header, *_two_columns_with_paragraph_gaps_at_the_same_height()])).canonical)
     assert texts[:3] == ["74", "BAIRD", _paragraph_text("left first", 6)]
 
@@ -126,6 +126,23 @@ def test_req_eng_022_rows_of_labels_and_values_are_read_row_by_row() -> None:
         for line in ((50, 100 + 30 * row, label, 10, "helv"), (320, 100 + 30 * row, value, 10, "helv"))
     ]
     assert body_of(convert(pdf_of(rows)).canonical) == ["Name", "Kim", "Role", "Editor", "City", "Busan"]
+
+
+def test_req_eng_022_rows_of_two_line_cells_are_read_row_by_row() -> None:
+    rows = [
+        line
+        for row, (label, value) in enumerate((("Name", "Kim"), ("Role", "Editor"), ("City", "Busan")))
+        for line in (
+            *_paragraph_lines(50, 100 + 50 * row, label, 2),
+            *_paragraph_lines(320, 100 + 50 * row, value, 2),
+        )
+    ]
+    texts = body_of(convert(pdf_of(rows)).canonical)
+    assert texts == [
+        _paragraph_text(cell, 2)
+        for label, value in (("Name", "Kim"), ("Role", "Editor"), ("City", "Busan"))
+        for cell in (label, value)
+    ]
 
 
 def test_req_eng_022_wide_column_beside_a_narrow_one_keeps_reading_block_by_block() -> None:
