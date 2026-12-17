@@ -21,6 +21,7 @@ from docengine.engines.hwp.binary import (
 )
 from docengine.engines.hwp.document import TreeBuilder, anchors_of, freeze
 from docengine.engines.hwp.figures import collect_figures
+from docengine.engines.hwp.layout_cost import layout_cost_excess
 from docengine.engines.hwp.pages import PageCollector, with_text_loss
 from docengine.engines.hwp.picture_ocr import OcrLoader, PictureReader, load_onnx_ocr, with_picture_text
 from docengine.engines.hwp_layout import Page as ScenePage
@@ -87,8 +88,11 @@ def convert(
         document = HwpDocument.open(data, password)
         if guard is not None:
             guard.add_records(sum(len(stream.stream.records) for stream in document.record_streams))
+        cost_excess = layout_cost_excess(document)
     except ReaHwpError as error:
         raise _parse_error(error) from error
+    if cost_excess:
+        raise ParseError(ErrorCode.LIMIT_EXCEEDED, f"hwp5 문서를 조판하지 않는다: {cost_excess}")
     read_done = time.monotonic()
     builder = TreeBuilder(document)
     collected = PageCollector(builder.element_of, builder.cell_of)

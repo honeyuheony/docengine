@@ -361,7 +361,8 @@ def test_hwp5_cell_span_past_the_table_is_limit_exceeded_at_parse(tmp_path: Path
 
     message = limit_exceeded(lambda: api.parse(path))
 
-    assert "칸 40개" in message
+    # 조판 전 행 병합 비용 검사(engines/hwp/layout_cost.py)가 조판 뒤 표 격자 검사보다 먼저 걸린다.
+    assert "행 병합 비용(3,599,940,723)" in message
 
 
 @pytest.mark.corpus
