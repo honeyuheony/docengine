@@ -1,6 +1,7 @@
 """REQ-ENG-024의 규칙 부분과 REQ-MOD-008: 쪽에 그린 선과 글줄 배치에서 표를 복원한다. 표 구조 모델은 다루지 않는다."""
 
 import itertools
+import time
 
 import pytest
 
@@ -9,7 +10,20 @@ pymupdf = pytest.importorskip("pymupdf")
 
 from docengine import api
 from docengine.engines.pdf import convert
-from docengine.engines.pdf.tables import TextLine, find_text_grids, grids_from_rules, grids_with_text
+from docengine.engines.pdf.tables import (
+    _MAX_PARTED_TABLE_GLYPHS,
+    _MAX_RULED_COLUMNS,
+    _NO_BORDERS,
+    Grid,
+    GridCell,
+    PlacedGlyph,
+    TextLine,
+    _cut_between_values,
+    _with_value_columns_parted,
+    find_text_grids,
+    grids_from_rules,
+    grids_with_text,
+)
 from docengine.model import (
     Canonical,
     Element,
@@ -1363,3 +1377,97 @@ def test_req_eng_024_header_of_an_earlier_borderless_table_over_a_single_row_mak
 def test_req_eng_024_new_bold_line_over_a_single_row_after_a_borderless_table_makes_no_table() -> None:
     # 두 글자만 자리를 바꿔 단어 폭과 뒤 단어의 자리가 앞 표 머리 행과 같다. 글이 달라 되풀이된 머리 행이 아니다.
     assert _two_borderless_tables(_BORDERLESS_HEADER.replace("number", "numbre")) == [(4, 4)]
+
+
+def _value_grid(rows: int, value_columns: int) -> tuple[Grid, list[PlacedGlyph]]:
+    """한 열짜리 가로선 표 격자와, 행마다 22pt 간격으로 늘어놓은 한 글자 값 value_columns개(값 사이 틈 16pt)."""
+    right = 120.0 + 22.0 * value_columns
+    ys = tuple(100.0 + 20.0 * row for row in range(rows + 1))
+    cells = tuple(GridCell(row, 0, 1, 1, (100.0, ys[row], right, ys[row + 1]), _NO_BORDERS) for row in range(rows))
+    glyphs = [
+        PlacedGlyph(110.0 + 22.0 * col, 116.0 + 22.0 * col, 113.0 + 22.0 * col, ys[row] + 10.0, 6.0, "1", row)
+        for row in range(rows)
+        for col in range(value_columns)
+    ]
+    return Grid((100.0, right), ys, cells, {(row, 0): row for row in range(rows)}), glyphs
+
+
+def test_req_eng_024_value_columns_are_parted_up_to_the_ruled_column_limit() -> None:
+    grid, glyphs = _value_grid(3, _MAX_RULED_COLUMNS)
+    assert len(_with_value_columns_parted(grid, glyphs).xs) - 1 == _MAX_RULED_COLUMNS
+
+
+def test_req_eng_024_value_columns_are_not_parted_past_the_ruled_column_limit() -> None:
+    grid, glyphs = _value_grid(3, _MAX_RULED_COLUMNS + 1)
+    assert _with_value_columns_parted(grid, glyphs) is grid
+
+
+def test_req_eng_024_value_columns_are_parted_in_a_table_at_the_glyph_limit() -> None:
+    grid, glyphs = _value_grid(_MAX_PARTED_TABLE_GLYPHS // 2, 2)
+    assert len(glyphs) <= _MAX_PARTED_TABLE_GLYPHS
+    assert len(_with_value_columns_parted(grid, glyphs).xs) == 3
+
+
+def test_req_eng_024_value_columns_are_not_parted_in_a_table_over_the_glyph_limit() -> None:
+    grid, glyphs = _value_grid(_MAX_PARTED_TABLE_GLYPHS // 2 + 1, 2)
+    assert _with_value_columns_parted(grid, glyphs) is grid
+
+
+def test_req_eng_024_cut_rounding_onto_a_column_edge_leaves_that_column_and_parts_the_next() -> None:
+    # 첫 열에서 고른 자리(199.9997)가 소수 셋째 자리로 반올림되면 열 경계 200과 같아진다. 둘째 열은 260에서 나뉜다.
+    ys = (100.0, 120.0, 140.0, 160.0)
+    cells = tuple(
+        GridCell(row, col, 1, 1, (left, ys[row], right, ys[row + 1]), _NO_BORDERS)
+        for row in range(3)
+        for col, (left, right) in enumerate(((100.0, 200.0), (200.0, 400.0)))
+    )
+    grid = Grid((100.0, 200.0, 400.0), ys, cells, {(cell.row, cell.col): index for index, cell in enumerate(cells)})
+    glyphs = [
+        PlacedGlyph(105.0, 110.0, 107.5, 110.0, 10.0, "a", 0),
+        PlacedGlyph(199.9998, 200.0, 199.9999, 110.0, 10.0, "b", 1),
+        PlacedGlyph(105.0, 110.0, 107.5, 130.0, 10.0, "c", 2),
+        PlacedGlyph(199.9998, 200.0, 199.9999, 130.0, 10.0, "d", 3),
+        PlacedGlyph(104.0, 199.9996, 151.8, 150.0, 10.0, "e", 4),
+        *(PlacedGlyph(x, x + 10.0, x + 5.0, y, 10.0, "v", 5) for x in (210.0, 300.0) for y in (110.0, 130.0, 150.0)),
+    ]
+    assert _with_value_columns_parted(grid, glyphs).xs == (100.0, 200.0, 260.0, 400.0)
+
+
+def test_req_eng_024_finding_the_cut_between_thousands_of_staggered_values_takes_well_under_a_second() -> None:
+    # 행마다 값 자리를 조금씩 밀어 끝점이 모두 다르다. 끝점 쌍마다 행 전체를 다시 보면 조각 수의 제곱으로 늘어 수 초가 걸린다.
+    pieces = {
+        row: [(150.0 + 22.0 * col + (row * 1.73) % 21.0, 153.0 + 22.0 * col + (row * 1.73) % 21.0) for col in range(33)]
+        for row in range(_MAX_PARTED_TABLE_GLYPHS // 33)
+    }
+    started = time.monotonic()
+    _cut_between_values(pieces)
+    assert time.monotonic() - started < 1.0
+
+
+def _staggered_ruled_table_pdf(rows: int, values: int) -> bytes:
+    """가로선 셋 사이에 첫 열 이름표와, 넓은 머리글 한 줄 아래 행마다 자리를 조금씩 민 한 글자 값을 둔 쪽."""
+    document = pymupdf.open()
+    page = document.new_page(width=2000, height=180.0 + rows * 16.0)
+    for y in (100.0, 122.0, 140.0 + rows * 16.0):
+        page.draw_line((50.0, y), (1950.0, y), width=0.5)
+    writer = pymupdf.TextWriter(page.rect)
+    font = pymupdf.Font("helv")
+    writer.append((60.0, 115.0), "ID", font=font, fontsize=6)
+    writer.append((150.0, 115.0), "H" * 400, font=font, fontsize=6)
+    for row in range(rows):
+        y = 138.0 + row * 16.0
+        writer.append((60.0, y), f"r{row}", font=font, fontsize=5)
+        for col in range(values):
+            writer.append((150.0 + col * 22.0 + (row * 1.73) % 21.0, y), "a", font=font, fontsize=5)
+    writer.write_text(page)
+    return document.tobytes()
+
+
+def test_req_eng_024_ruled_table_with_thousands_of_staggered_values_converts_in_seconds() -> None:
+    # 검토에서 쓴 입력(한 쪽 9,600개 값)이다. 0.0.7은 개발 기계에서 2.4초에 끝났다.
+    data = _staggered_ruled_table_pdf(120, 80)
+    started = time.monotonic()
+    tables = tables_of(convert(data).canonical)
+    elapsed = time.monotonic() - started
+    assert [(table.table.rows, table.table.cols) for table in tables if table.table] == [(121, 2)]
+    assert elapsed < 15.0

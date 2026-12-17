@@ -96,6 +96,9 @@ _MAX_VALUES_PER_SIDE = 3
 #: 가로선 표의 열을 값 사이 틈에서 나눌 때, 그 틈을 건너는 글(여러 열에 걸친 머리글)이 있어도 되는 행의 비율.
 #: 측정함: ODL 187은 여섯 행 가운데 한 행(17%), ODL 170은 아홉 행 가운데 한 행(11%)이 건넌다. 검증 안 됨: 0.25는 이미지 엔진 선 없는 표의 같은 문턱(aligned_tables._SPANNING_ROW_SHARE)을 따랐다.
 _MAX_SPANNING_ROW_SHARE = 0.25
+#: 가로선 표 열 나누기의 비용 상한: 격자 안 글자 수(조각은 글자를 이어 만들어 조각 수도 이 아래다)와 나눈 뒤 열 수(_MAX_RULED_COLUMNS).
+#: 측정함: 글자 수 최대 ODL 200건 884자·ODL 밖 PDF 940건 1,219자(그 약 3배로 정함), 나눈 뒤 열 수 최대 11열·15열.
+_MAX_PARTED_TABLE_GLYPHS = 4000
 #: 글줄 상자의 기준선 위·아래 높이(em). text.ASCENT·DESCENT와 같다.
 _TEXT_ASCENT, _TEXT_DESCENT = 0.8, 0.2
 #: 단어 사이 빈칸으로 보는 최소 틈(글자 크기 배수). 글자 사이 작은 틈(글자 폭 반올림)을 빈칸으로 보지 않으려는 값이다. 검증 안 됨: 보통 빈칸 폭(0.25em 안팎)보다 작게 정했다.
@@ -1042,7 +1045,8 @@ def _cut_between_values(pieces_of_row: Mapping[int, Sequence[tuple[float, float]
 def _with_value_columns_parted(grid: Grid, glyphs: Sequence[PlacedGlyph]) -> Grid:
     """가로선 표: 여러 열에 걸친 머리글이 열 사이 틈을 메워 한 열로 합쳐진 값들을, 행 대부분이 띄워 둔 자리에서 다시 나눈다.
 
-    그 자리를 건너는 글이 있는 행의 칸은 두 열에 걸친 칸으로 둔다.
+    그 자리를 건너는 글이 있는 행의 칸은 두 열에 걸친 칸으로 둔다. 격자 안 글자가 _MAX_PARTED_TABLE_GLYPHS를 넘거나 나눈 열이
+    _MAX_RULED_COLUMNS를 넘으면 나누지 않은 격자를 돌려준다.
     """
     xs, cells = list(grid.xs), list(grid.cells)
     in_rows = [glyph for glyph in glyphs if grid.ys[0] <= glyph.y <= grid.ys[-1]]
@@ -1050,6 +1054,8 @@ def _with_value_columns_parted(grid: Grid, glyphs: Sequence[PlacedGlyph]) -> Gri
     # 열마다 글자 전체를 다시 보지 않게 중심 x 차례로 두고 열 범위만 이분 탐색한다. NaN 중심은 어느 열에도 들지 않는다.
     by_x = sorted((glyph.x, order) for order, glyph in enumerate(in_rows) if not math.isnan(glyph.x))
     centres = [x for x, _ in by_x]
+    if bisect_left(centres, xs[-1]) - bisect_left(centres, xs[0]) > _MAX_PARTED_TABLE_GLYPHS:
+        return grid
     col = 0
     while col < len(xs) - 1:
         glyphs_of_row: dict[int, list[PlacedGlyph]] = {}
@@ -1062,6 +1068,13 @@ def _with_value_columns_parted(grid: Grid, glyphs: Sequence[PlacedGlyph]) -> Gri
             col += 1
             continue
         x, crossing_rows = cut
+        edge = round(x, 3)
+        # 고른 자리가 열 경계와 1/1000pt 안이면 반올림한 경계가 열 양끝 사이에 없다. 나누면 같은 열을 끝없이 다시 나눈다.
+        if not xs[col] < edge < xs[col + 1]:
+            col += 1
+            continue
+        if len(xs) - 1 == _MAX_RULED_COLUMNS:
+            return grid
         parted: list[GridCell] = []
         for cell in cells:
             if cell.col > col:
@@ -1072,10 +1085,10 @@ def _with_value_columns_parted(grid: Grid, glyphs: Sequence[PlacedGlyph]) -> Gri
                 parted.append(replace(cell, col_span=cell.col_span + 1))
             else:
                 x0, y0, x1, y1 = cell.box
-                parted.append(replace(cell, box=(x0, y0, round(x, 3), y1)))
-                parted.append(replace(cell, col=col + 1, box=(round(x, 3), y0, x1, y1)))
+                parted.append(replace(cell, box=(x0, y0, edge, y1)))
+                parted.append(replace(cell, col=col + 1, box=(edge, y0, x1, y1)))
         cells = parted
-        xs.insert(col + 1, round(x, 3))
+        xs.insert(col + 1, edge)
     if len(xs) == len(grid.xs):
         return grid
     return _grid_of_cells(tuple(xs), grid.ys, cells)
