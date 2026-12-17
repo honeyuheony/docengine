@@ -154,6 +154,7 @@ BASE_IMAGE=<perl 없는 기반 이미지> deploy/verify.sh docengine-server-bund
 | `DOCENGINE_SERVER_JOB_STORE_MAX_BYTES` | `1073741824` (1 GiB) | `/v1/jobs` 업로드·결과 메모리 보관 총량 상한(바이트) |
 | `DOCENGINE_SERVER_MAX_QUEUED_JOBS` | `64` | `/v1/jobs` 대기 작업 수 상한 |
 | `DOCENGINE_SERVER_MAX_ACTIVE_JOBS` | `max_active - 1` (`1`이면 `1`) | 동시에 실행하는 `/v1/jobs` 작업 수 상한 |
+| `DOCENGINE_CHILD_TEMPLATE` | 미설정(켬) | `0`이면 명령줄·파이썬 API가 엔진 프로세스를 문서마다 새 파이썬 인터프리터로 띄운다(0.0.7까지의 방식). 그 밖의 값이나 미설정이면 리눅스에서 import만 끝낸 템플릿 프로세스에서 문서마다 엔진 프로세스를 fork한다(3.1절 끝의 설명). 변환 서버는 엔진을 미리 띄운 작업자 풀에서 돌리므로 이 값과 상관없다 |
 | `DOCENGINE_MEMORY_LIMIT_MIB` | 미설정(형식별 기본값) | 양의 정수(MiB)를 주면 모든 형식의 작업자 `RLIMIT_AS` 상한을 이 값으로 통일 |
 | `DOCENGINE_OCR_MODEL_DIR` | 이미지 내장 시 `/opt/docengine/ocr-models` | OCR 모델 파일 세 개(ONNX 두 개와 문자 사전)가 있는 폴더 경로(빈 문자열 `""`로 주면 런타임 OCR 비활성화 → 이미지 요청 `501 MISSING_COMPONENT`) |
 | `DOCENGINE_SOFFICE_COMMAND` | LO 내장 시 `timeout -k 5 {timeout} soffice` | LibreOffice 실행 명령 틀. LO 내장 이미지에서는 미설정·빈 문자열 모두 기본 `timeout` 감싸기를 쓰며, LibreOffice를 끄려면 `INCLUDE_LIBREOFFICE=0`으로 빌드한 이미지를 사용한다 |
@@ -213,6 +214,7 @@ docker stop -t 330 docengine-server
   1. **작업자와 자식 `soffice`의 별도 `RLIMIT_AS`**: `soffice`는 작업자의 `RLIMIT_AS`를 상속받지만 별도 프로세스이므로, 엔진 작업자와 `soffice`가 동시에 살아 있는 동안 이론상 각자 상한까지 쓸 수 있다. 위 식은 실측 작업자+`soffice` 합산 최대치가 단일 상한 아래에 드는 점을 바탕으로 작업자 1개당 상한 1배를 기준 예산으로 잡은 것이며, 절대 상계(hard upper bound)는 아니다.
   2. **`/tmp` `tmpfs`의 cgroup 메모리 포함**: `--tmpfs /tmp:rw,nosuid,size=2g`(Kubernetes `emptyDir` `medium: Memory` `sizeLimit: 2Gi`)에 쓰는 LibreOffice 임시 파일·출력 PDF는 커널 cgroup 메모리(`shmem`)로 함께 잡힌다(1,867쪽 `govuk__UKGT_1.27.docx` 단독 실측 `shmem` 최대 `129.77 MiB`).
   3. **업로드 대기분 최악치와 운영 예산의 차이**: 서버 기본 요청 본문 상한이 `100 MB`이므로 `max_waiting=32`에 100 MB 파일이 가득 차면 이론상 대기 본문만 약 `3.1 GiB`가 된다. 3.4절 표의 `512 MiB`~`1,024 MiB`는 일반 평균 크기 기준 운영 예산이며, 수십~100 MB 파일이 동시에 몰리는 환경에서는 `max_waiting`을 낮추거나 대용량 문서를 `/v1/jobs`(`job_store_max_bytes`로 총량 제어)로 분리하고 컨테이너 메모리에 여유를 더한다.
+- **엔진 템플릿 프로세스**: 명령줄과 파이썬 API는 같은 환경에서 엔진 프로세스를 두 번째로 띄울 때부터, `docengine.engines`만 import하고 문서를 받지 않는 템플릿 프로세스를 하나 띄워 두고 문서마다 거기서 새 엔진 프로세스를 fork한다(`DOCENGINE_CHILD_TEMPLATE=0`이면 끈다). 템플릿은 띄운 프로세스가 죽으면 함께 끝난다. 개발 기계 측정(2026-12-17, `/proc/<pid>/smaps_rollup`)에서 템플릿은 RSS `47 MiB`·PSS `34 MiB`였고, fork한 엔진 프로세스는 템플릿과 페이지를 나눠 빈 작업 기준 PSS `17.5 MiB`였다. 변환 서버는 작업자가 엔진을 직접 돌려 템플릿을 띄우지 않으므로(측정: 서버 주 프로세스와 작업자만 있음) 위 산정식은 바뀌지 않는다.
 - **서버 본체(512 MiB) 근거**: `pool16` 2시간 연속 처리(동시 4, 10,833건)에서 서버 본체 RSS는 유휴 `131.8 MiB`, 최대 `431.5 MiB`였다(`docs/mission/pool16.md` 4.2절). 이번 컨테이너 5분 동시 4 부하(`load`·`jobs`)에서도 서버 본체 RSS(`/metrics` `docengine_server_rss_bytes`)는 시작 `62.0 MiB`, 최대 `269.5 MiB`, 유휴 `123.4~126.3 MiB`였다. `512 MiB`는 이 최댓값에 여유를 둔 값이다.
 - **형식별 작업자 `RLIMIT_AS` 상한 근거(`src/docengine/engines/limits.py`)**:
 
