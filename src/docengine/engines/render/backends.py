@@ -10,7 +10,6 @@
 - DOCENGINE_RENDER_TIMEOUT: 백엔드 한 번의 시간 상한(초). DOCENGINE_FONT_DIR: 원본 글꼴 폴더.
 """
 
-import hashlib
 import logging
 import os
 import re
@@ -177,74 +176,52 @@ def _read_output(path: Path) -> bytes:
     return path.read_bytes()
 
 
-#: 변환 서버 프로세스가 자기 사용자 id와 pid를 붙여 만드는 프로필 템플릿 폴더 이름 앞부분. 풀 작업자는 부모 pid로 찾는다.
-_PROFILE_TEMPLATE_PREFIX = "docengine-lo-profile-"
 #: 프로필 템플릿을 만드는 LibreOffice 한 번의 시간 상한. 측정함(2026-12-17): 시험 환경 docker run 포함 약 0.8초.
 _PROFILE_TEMPLATE_SECONDS = 60.0
-#: 이 프로세스가 쓰는 프로필 템플릿 폴더. 풀 작업자에서만 정한다(문서마다 프로세스가 바뀌는 경로에서는 템플릿이 오히려 LibreOffice를 한 번 더 부른다).
-_profile_template_root: Path | None = None
-#: 이 프로세스에서 템플릿을 만들지 못한 실행 명령 틀. 문서마다 다시 만들려다 LibreOffice를 한 번 더 부르지 않게 한다.
-_failed_profile_templates: set[str] = set()
-#: 이 프로세스가 만든 템플릿 폴더와 그 폴더를 쓰는 풀 수. 마지막 풀이 닫힐 때 지운다.
-_owned_root: list[Path] = []
-_owned_root_users = 0
-_owned_root_lock = threading.Lock()
+#: 참이면 이 프로세스는 LibreOffice 첫 시작 프로필 템플릿을 메모리에 두고 쓴다. 변환 서버 작업자만 켠다(문서마다 프로세스가 바뀌는 경로에서는 LibreOffice를 한 번 더 부르게 될 뿐이다).
+_keep_profile_templates = False
+#: 실행 명령 틀 → 템플릿 항목((프로필 기준 상대 경로, 파일 바이트 또는 폴더면 None, 권한) 목록). 만들지 못했으면 None.
+_profile_templates: dict[str, tuple[tuple[str, bytes | None, int], ...] | None] = {}
+#: 실행 명령 틀별 이 프로세스의 LibreOffice 변환 수. 두 번째 변환부터 템플릿을 쓴다(한 번만 변환하는 작업자는 템플릿 때문에 LibreOffice를 더 부르지 않는다).
+_libreoffice_conversions: dict[str, int] = {}
+_profile_template_lock = threading.Lock()
 _logger = logging.getLogger(__name__)
 
 
-def _profile_templates_supported() -> bool:
-    # 작업자끼리 템플릿을 한 번만 만들게 fcntl.flock을 쓴다. POSIX 밖에서는 문서마다 빈 프로필로 둔다.
-    return os.name == "posix"
+def keep_profile_templates() -> None:
+    """변환 서버 작업자가 시작할 때 부른다. 템플릿은 프로세스 메모리에만 두고, 문서마다 그 요청의 임시 폴더에 풀어 쓴다."""
+    global _keep_profile_templates
+    _keep_profile_templates = True
 
 
-def _profile_template_root_path(pid: int) -> Path:
-    return Path(tempfile.gettempdir()) / f"{_PROFILE_TEMPLATE_PREFIX}{os.getuid()}-{pid}"
+def _snapshot(root: Path, prefix: str) -> list[tuple[str, bytes | None, int]]:
+    entries: list[tuple[str, bytes | None, int]] = []
+    for directory, subdirectories, names in os.walk(root):
+        subdirectories.sort()
+        relative = Path(prefix) / Path(directory).relative_to(root)
+        entries.append((relative.as_posix(), None, stat.S_IMODE(os.stat(directory).st_mode)))
+        for name in sorted(names):
+            path = Path(directory) / name
+            if not path.is_file() or path.is_symlink():
+                # LibreOffice 첫 시작 프로필에는 일반 파일과 폴더만 있다(26.2.6에서 확인함). 다른 항목은 템플릿에 넣지 않는다.
+                continue
+            entries.append(((relative / name).as_posix(), path.read_bytes(), stat.S_IMODE(path.stat().st_mode)))
+    return entries
 
 
-def acquire_profile_template_root() -> None:
-    """변환 서버의 작업자 풀이 시작할 때 부른다. 이 프로세스가 띄우는 풀 작업자가 함께 쓸 템플릿 폴더(0700)를 만든다."""
-    global _owned_root_users
-    if not _profile_templates_supported():
-        return
-    with _owned_root_lock:
-        if not _owned_root:
-            root = _profile_template_root_path(os.getpid())
-            try:
-                root.mkdir(mode=0o700)
-            except OSError as error:
-                # 같은 이름의 폴더가 이미 있으면 남이 만든 것일 수 있어 쓰지 않는다. 작업자는 문서마다 빈 프로필로 변환한다.
-                _logger.warning("LibreOffice 프로필 템플릿 폴더를 만들지 못해 쓰지 않는다: %s", error)
-                return
-            _owned_root.append(root)
-        _owned_root_users += 1
-
-
-def release_profile_template_root() -> None:
-    """작업자 풀이 닫힐 때 부른다. 마지막 풀이면 템플릿 폴더를 지운다."""
-    global _owned_root_users
-    with _owned_root_lock:
-        if not _owned_root:
-            return
-        _owned_root_users -= 1
-        if _owned_root_users > 0:
-            return
-        root = _owned_root.pop()
-    shutil.rmtree(root, ignore_errors=True)
-
-
-def use_parent_profile_template_root() -> None:
-    """풀 작업자가 시작할 때 부른다. 부모(변환 서버)가 만든 템플릿 폴더가 이 사용자 소유의 0700 폴더일 때만 쓴다."""
-    global _profile_template_root
-    if not _profile_templates_supported():
-        return
-    root = _profile_template_root_path(os.getppid())
-    try:
-        found = root.lstat()
-    except OSError:
-        # 부모가 템플릿 폴더를 만들지 않았다(변환 서버가 아닌 부모, 또는 만들기 실패). 문서마다 빈 프로필로 변환한다.
-        return
-    if stat.S_ISDIR(found.st_mode) and found.st_uid == os.getuid() and stat.S_IMODE(found.st_mode) == 0o700:
-        _profile_template_root = root
+def _restore(entries: Sequence[tuple[str, bytes | None, int]], workdir: Path) -> None:
+    folders: list[tuple[Path, int]] = []
+    for relative, content, mode in entries:
+        path = workdir / relative
+        if content is None:
+            path.mkdir(parents=True, exist_ok=True)
+            folders.append((path, mode))
+        else:
+            path.write_bytes(content)
+            path.chmod(mode)
+    # 폴더 권한은 그 안의 파일을 다 쓴 뒤에 건다(쓰기 권한이 없는 폴더가 있어도 풀 수 있게).
+    for path, mode in reversed(folders):
+        path.chmod(mode)
 
 
 def _memory_limit_mib(extension: str) -> int:
@@ -364,11 +341,8 @@ class LibreOfficeBackend(RenderBackend):
             if template is None:
                 user.mkdir(parents=True)
             else:
-                # 문서마다 새 프로필이되, 첫 시작 산출물(확장 등록 캐시 등)은 빈 입력으로 미리 만든 템플릿에서 복사한다. 설정 파일은 아래에서 새로 쓴다.
-                shutil.copytree(template / "profile", workdir / "profile", symlinks=True)
-                if (template / ".cache").is_dir():
-                    # HOME을 작업 폴더로 두는 실행 명령 틀(컨테이너)에서 fontconfig가 글꼴 캐시를 다시 만들지 않게 한다.
-                    shutil.copytree(template / ".cache", workdir / ".cache", symlinks=True)
+                # 문서마다 새 프로필이되, 첫 시작 산출물(확장 등록 캐시, HOME이 작업 폴더인 명령 틀의 fontconfig 캐시)은 빈 입력으로 만든 템플릿을 풀어 쓴다. 설정 파일은 아래에서 새로 쓴다.
+                _restore(template, workdir)
             (user / "registrymodifications.xcu").write_text(
                 _PROFILE_SETTINGS.replace("</oor:items>", settings + "</oor:items>"), "utf-8"
             )
@@ -388,40 +362,41 @@ class LibreOfficeBackend(RenderBackend):
         match = _LO_VERSION.search(content[-4096:] + content[:4096])
         return content, match.group(1).decode("ascii") if match else "unknown"
 
-    def _profile_template(self) -> Path | None:
-        """이 실행 명령 틀로 만든 첫 시작 프로필 템플릿. 풀 작업자가 아니거나 만들지 못했으면 None(문서마다 빈 프로필)."""
-        root = _profile_template_root
-        if root is None or self._command in _failed_profile_templates:
+    def _profile_template(self) -> Sequence[tuple[str, bytes | None, int]] | None:
+        """이 실행 명령 틀의 첫 시작 프로필 템플릿. 변환 서버 작업자가 아니거나, 첫 변환이거나, 만들지 못했으면 None(빈 프로필)."""
+        if not _keep_profile_templates:
             return None
-        template = root / hashlib.sha256(self._command.encode("utf-8")).hexdigest()[:16]
-        if (template / "ready").is_file():
+        with _profile_template_lock:
+            if self._command in _profile_templates:
+                return _profile_templates[self._command]
+            seen = _libreoffice_conversions.get(self._command, 0) + 1
+            _libreoffice_conversions[self._command] = seen
+            if seen < 2:
+                return None
+            try:
+                template: tuple[tuple[str, bytes | None, int], ...] | None = self._build_profile_template()
+            except (RenderFailed, OSError) as error:
+                # 템플릿은 시간만 줄인다. 만들지 못하면 이 프로세스는 빈 프로필로 변환하고, 변환 자체의 실패는 그 변환이 올린다.
+                _logger.warning("LibreOffice 프로필 템플릿을 만들지 못해 문서마다 빈 프로필로 변환한다: %s", error)
+                template = None
+            _profile_templates[self._command] = template
             return template
-        import fcntl
 
-        with open(root / "lock", "ab") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            if not (template / "ready").is_file():
-                try:
-                    self._build_profile_template(root, template)
-                except (RenderFailed, OSError) as error:
-                    # 템플릿은 시간만 줄인다. 만들지 못하면 지금 문서부터 빈 프로필로 변환하고, 변환 자체의 실패는 그 변환이 올린다.
-                    _failed_profile_templates.add(self._command)
-                    _logger.warning("LibreOffice 프로필 템플릿을 만들지 못해 문서마다 빈 프로필로 변환한다: %s", error)
-                    return None
-        return template
-
-    def _build_profile_template(self, root: Path, template: Path) -> None:
-        """우리가 쓴 빈 txt 하나만 변환해 첫 시작 프로필을 만든다. 문서 내용은 템플릿에 들어가지 않는다."""
-        building = Path(tempfile.mkdtemp(prefix="building-", dir=root))
-        user = building / "profile" / "user"
-        user.mkdir(parents=True)
-        (user / "registrymodifications.xcu").write_text(_PROFILE_SETTINGS, "utf-8")
-        (building / "input.txt").write_bytes(b"")
-        command = self.command_line(building, _PROFILE_TEMPLATE_SECONDS, "pdf", "input.txt", _INPUT_FILTERS[".txt"])
-        _run(command, _PROFILE_TEMPLATE_SECONDS + PROCESS_GRACE_SECONDS, env=dict(os.environ))
-        _read_output(building / "out" / "input.pdf")
-        building.rename(template)
-        (template / "ready").write_bytes(b"")
+    def _build_profile_template(self) -> tuple[tuple[str, bytes | None, int], ...]:
+        """우리가 쓴 빈 txt 하나만 변환해 첫 시작 프로필을 만들고, 그 파일을 메모리로 읽은 뒤 폴더는 지운다. 문서 내용은 들어가지 않는다."""
+        with tempfile.TemporaryDirectory(prefix="docengine-profile-") as name:
+            building = Path(name)
+            user = building / "profile" / "user"
+            user.mkdir(parents=True)
+            (user / "registrymodifications.xcu").write_text(_PROFILE_SETTINGS, "utf-8")
+            (building / "input.txt").write_bytes(b"")
+            command = self.command_line(building, _PROFILE_TEMPLATE_SECONDS, "pdf", "input.txt", _INPUT_FILTERS[".txt"])
+            _run(command, _PROFILE_TEMPLATE_SECONDS + PROCESS_GRACE_SECONDS, env=dict(os.environ))
+            _read_output(building / "out" / "input.pdf")
+            entries = _snapshot(building / "profile", "profile")
+            if (building / ".cache").is_dir():
+                entries += _snapshot(building / ".cache", ".cache")
+        return tuple(entries)
 
     def render(
         self,

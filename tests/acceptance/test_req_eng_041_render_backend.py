@@ -1082,7 +1082,7 @@ def render_with_configured_libreoffice(source: bytes, extension: str) -> bytes:
     return LibreOfficeBackend().render(source, extension, None, 30.0).pdf
 
 
-def test_req_eng_046_pool_workers_copy_first_start_profile_from_one_template_into_new_profiles(
+def test_req_eng_046_pool_worker_restores_first_start_profile_from_its_template_into_new_profiles(
     tmp_path: Path, clean_environment: pytest.MonkeyPatch
 ) -> None:
     from docengine.server.pool import WorkerPool
@@ -1097,13 +1097,14 @@ def test_req_eng_046_pool_workers_copy_first_start_profile_from_one_template_int
     log.unlink()
     pool = WorkerPool(1, max_jobs_per_worker=10, preload_ocr=False)
     try:
-        outputs = [pool.call(render_with_configured_libreoffice, (b"x", ".docx"), None).result() for _ in range(2)]
+        outputs = [pool.call(render_with_configured_libreoffice, (b"x", ".docx"), None).result() for _ in range(3)]
     finally:
         pool.close()
     runs = [json.loads(line) for line in log.read_text("utf-8").splitlines()]
-    template, documents = runs[0], runs[1:]
-    assert outputs == [direct, direct] and len(documents) == 2
-    assert not template["had_artifact"] and all(run["had_artifact"] for run in documents)
-    assert [run["settings"] for run in documents] == [direct_settings, direct_settings]
+    first, template, documents = runs[0], runs[1], runs[2:]
+    assert outputs == [direct, direct, direct] and len(documents) == 2
+    assert not first["had_artifact"] and not template["had_artifact"]
+    assert all(run["had_artifact"] for run in documents)
+    assert [run["settings"] for run in (first, *documents)] == [direct_settings] * 3
     profiles = [run["profile"] for run in runs]
-    assert len(set(profiles)) == 3 and not any(Path(profile).exists() for profile in profiles)
+    assert len(set(profiles)) == 4 and not any(Path(profile).exists() for profile in profiles)
