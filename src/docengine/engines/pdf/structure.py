@@ -80,9 +80,15 @@ _MAX_HEADING_LEVEL = 6
 #: 표 밖 글이 표 안 글의 이 비율보다 적으면 표 칸 글도 본문 크기 계산에 넣는다.
 #: 측정함: 표가 곧 본문인 ODL 문서(047·088·089·090·182)는 0.075~0.093이었고, 칸 글을 넣으면 본문 줄 20여 개가 제목이 되는 ODL 밖 보도자료는 0.22~0.29였다. 검증 안 됨: 0.1은 그 사이에서 골랐다.
 _MIN_TEXT_OUTSIDE_TABLES = 0.1
-#: 굵지 않은 글은 본문보다 이 배수 넘게 커야 제목이다. 측정함: ODL 200건에서 굵지 않고 1.08~1.15배인 제목 6개가 모두 틀렸고(본문 문장·저자 소속·쪽 머리말) 맞은 제목은 1.19배부터였다.
+#: 본문 글꼴 그대로이고 굵지 않으며 번호·글머리 기호로 시작하지 않는 글은 본문보다 이 배수 넘게 커야 제목이다.
+#: 측정함: ODL 200건에서 그런 글이 1.08~1.15배인 제목 5개가 모두 틀렸고(큰 글씨 본문, 저자 소속, 제목 아래 설명) 맞은 제목은 1.19배부터였다.
+#: 글꼴이 본문과 다르거나 번호·글머리 기호로 시작하는 글은 예전처럼 1.08배부터다. ODL 밖 한국어 PDF 940건에서 이 두 조건 없이는 「47) …」 「다. …」 같은 항목 제목 400여 개가 빠졌다.
 _PLAIN_HEADING_SIZE_RATIO = 1.15
-#: 굵지 않은 긴 글은 본문보다 이 배수 넘게 커야 제목이다. 측정함: ODL 200건에서 80자 넘는 굵지 않은 제목은 1.37배 이하 4개가 모두 틀렸고 맞은 1개는 2.44배였다. 검증 안 됨: 1.5는 그 사이에서 골랐다.
+#: 항목 제목 앞의 번호와 글머리 기호(「3)」「다.」「(2)」「Ⅱ.」「①」「제2조」「□」「•」).
+_ITEM_MARKER = re.compile(
+    r"\s*(?:\(?\d{1,3}[.)]|\(?[가-힣A-Za-z][.)]|[IVXivx]{1,4}[.)]|[Ⅰ-Ⅻⅰ-ⅻ①-⑳㉮-㉻]|제\s*\d+\s*[장절조항관]|[□■○●◦•▪◆◇▶▷☐※ㅇ❍▣\-])"
+)
+#: 굵지 않은 긴 글은 본문보다 이 배수 넘게 커야 제목이다. 측정함: ODL 200건에서 80자 넘는 굵지 않은 제목은 1.37배 이하 4개가 모두 틀렸고 맞은 1개는 2.44배였다. ODL 밖 한국어 PDF 940건에서 이 조건이 뺀 109개는 본문 문장이었다(표본). 검증 안 됨: 1.5는 그 사이에서 골랐다.
 _PLAIN_SENTENCE_MIN_CHARS = 80
 _PLAIN_SENTENCE_SIZE_RATIO = 1.5
 #: 나란한 후보를 같은 꼴로 묶는 크기 비. 표 머리글과 저자 줄은 크기가 같고, 크기가 크게 다른 글이 같은 높이에 놓인 것은 우연이다. 검증 안 됨: ODL 163의 두 글은 3.3배였고 다른 값과 비교하지 않았다.
@@ -557,15 +563,19 @@ def _boxes_by_top(elements: Sequence[Element]) -> dict[int, tuple[list[float], l
     return {page: ([box[1] for box in found], found) for page, found in ordered.items()}
 
 
-def _has_text_right_below(element: Element, tops: Sequence[float], boxes: Sequence[Box]) -> bool:
-    """제목은 아래 글을 이끈다. 끝 줄 아래 가까이에 가로로 겹치는 글이 없으면 따로 떠 있는 이름표다."""
+def _has_text_right_below(element: Element, tops: Sequence[float], boxes: Sequence[Box], wider: bool = False) -> bool:
+    """제목은 아래 글을 이끈다. 끝 줄 아래 가까이에 가로로 겹치는 글이 없으면 따로 떠 있는 이름표다.
+
+    wider를 주면 끝 줄보다 넓은 글만 센다. 두 줄 이름표의 둘째 줄이나 아래 칸의 값은 이름표보다 넓지 않다.
+    """
     first, last = element.anchors[0].boxes[0], element.anchors[0].boxes[-1]
     reach = last[3] + _COLUMN_CONTENT_GAP_RATIO * (first[3] - first[1])
     start = bisect_right(tops, last[1] + _SAME_ROW_PT)
     for index in range(start, min(start + _MAX_BOXES_SCANNED_BELOW, len(boxes))):
         if tops[index] > reach:
             return False
-        if boxes[index][0] < last[2] and last[0] < boxes[index][2]:
+        box = boxes[index]
+        if box[0] < last[2] and last[0] < box[2] and (not wider or box[2] - box[0] > last[2] - last[0]):
             return True
     return False
 
@@ -619,12 +629,27 @@ def _chapter_numbers(
 
 
 def _crowded_label_ids(elements: Sequence[Element], styles: dict[str, tuple[float, bool]]) -> set[str]:
-    """한 쪽에 같은 크기·굵기로 많이 흩어진 큰 후보는 제목이 아니라 도표·양식의 이름표다."""
-    groups: dict[tuple[int, float, bool], list[str]] = {}
+    """한 쪽에 같은 크기·굵기로 많이 흩어진 큰 후보는 제목이 아니라 도표·양식의 이름표나 크게 쓴 본문 줄이다.
+
+    무리 안에서도 바로 아래에 제 폭보다 넓은 본문(후보가 아닌 글)을 이끄는 후보는 남긴다. 본문이 딸린 소제목은 한 쪽에 많아도 제목이다.
+    """
+    groups: dict[tuple[int, float, bool], list[Element]] = {}
     for element in elements:
-        if element.id in styles and element.anchors:
-            groups.setdefault((element.anchors[0].page, *styles[element.id]), []).append(element.id)
-    return {element_id for ids in groups.values() if len(ids) >= _MIN_LABEL_CROWD for element_id in ids}
+        if element.id in styles and element.anchors and element.anchors[0].boxes:
+            groups.setdefault((element.anchors[0].page, *styles[element.id]), []).append(element)
+    crowded = [group for group in groups.values() if len(group) >= _MIN_LABEL_CROWD]
+    if not crowded:
+        return set()
+    body_boxes = _boxes_by_top([element for element in elements if element.id not in styles])
+    found: set[str] = set()
+    for group in crowded:
+        page = group[0].anchors[0].page
+        found.update(
+            element.id
+            for element in group
+            if page not in body_boxes or not _has_text_right_below(element, *body_boxes[page], wider=True)
+        )
+    return found
 
 
 def _kicker_ids(elements: Sequence[Element], enlarged: dict[str, float]) -> set[str]:
@@ -841,9 +866,26 @@ def _all_capitals(text: str) -> bool:
     return len(letters) >= MIN_CAPITAL_LETTERS and "".join(letters).isupper()
 
 
-def _plain_text_too_small_for_a_heading(text: str, size_ratio: float) -> bool:
-    """굵지 않은 글이 본문보다 조금만 크면 큰 글씨로 쓴 본문이나 꼬리표다. 긴 글은 더 커야 제목으로 본다."""
-    if size_ratio < _PLAIN_HEADING_SIZE_RATIO:
+def _dominant_font(element: Element) -> str:
+    fonts: Counter[str] = Counter()
+    for run in element.runs:
+        fonts[run.font_name] += run.end - run.start
+    return min(fonts, key=lambda name: (-fonts[name], name))
+
+
+def _body_font(paragraphs: Sequence[Element], body: float) -> str:
+    """본문 크기 글자에 가장 많이 쓰인 글꼴 이름."""
+    fonts: Counter[str] = Counter()
+    for paragraph in paragraphs:
+        for run in paragraph.runs:
+            if abs(run.size - body) <= _BODY_SIZE_ROUNDING_PT:
+                fonts[run.font_name] += run.end - run.start
+    return min(fonts, key=lambda name: (-fonts[name], name)) if fonts else ""
+
+
+def _plain_text_too_small_for_a_heading(text: str, size_ratio: float, body_face: bool) -> bool:
+    """굵지 않은 글이 본문 글꼴 그대로 조금만 크고 번호·글머리 기호도 없으면 큰 글씨로 쓴 본문이나 꼬리표다. 긴 글은 더 커야 제목으로 본다."""
+    if body_face and size_ratio < _PLAIN_HEADING_SIZE_RATIO and not _ITEM_MARKER.match(text):
         return True
     return len(text) >= _PLAIN_SENTENCE_MIN_CHARS and size_ratio < _PLAIN_SENTENCE_SIZE_RATIO
 
@@ -851,9 +893,11 @@ def _plain_text_too_small_for_a_heading(text: str, size_ratio: float) -> bool:
 def mark_headings(elements: Sequence[Element]) -> list[Element]:
     """문서 전체의 글자 크기로 제목과 등급을 정한다. 요소 id와 글은 그대로 두고 종류와 등급만 바꾼다."""
     candidates = [e for e in elements if e.method == Method.RULE and e.kind == Kind.PARAGRAPH and e.runs]
-    body = _body_size(_paragraphs_that_set_the_body_size(candidates, elements))
+    body_paragraphs = _paragraphs_that_set_the_body_size(candidates, elements)
+    body = _body_size(body_paragraphs)
     if body is None:
         return list(elements)
+    body_font = _body_font(body_paragraphs, body)
     enlarged: dict[str, float] = {}
     enlarged_styles: dict[str, tuple[float, bool]] = {}
     emphasized: set[str] = set()
@@ -872,7 +916,8 @@ def mark_headings(elements: Sequence[Element]) -> list[Element]:
             # 작은 대문자로 쓴 글은 단어 첫 글자만 제 크기다. 가장 큰 글자가 그 글의 크기다.
             size = max(run_size for run_size, _ in styles)
         if size > body * _HEADING_SIZE_RATIO and len(text) < _HEADING_MAX_CHARS:
-            if bold or not _plain_text_too_small_for_a_heading(text, size / body):
+            body_face = _dominant_font(element) == body_font
+            if bold or not _plain_text_too_small_for_a_heading(text, size / body, body_face):
                 enlarged[element.id] = size
                 enlarged_styles[element.id] = (size, bold)
         elif abs(size - body) <= _BODY_SIZE_ROUNDING_PT and (

@@ -823,6 +823,14 @@ def test_req_eng_022_plain_line_slightly_larger_than_the_body_is_not_a_heading()
     assert _headings_of((100, "Institute of Applied Research", 11.2, "helv")) == []
 
 
+def test_req_eng_022_numbered_line_slightly_larger_than_the_body_stays_a_heading() -> None:
+    assert _headings_of((100, "47) Table Insert Line", 11.2, "helv")) == ["47) Table Insert Line"]
+
+
+def test_req_eng_022_line_in_another_typeface_slightly_larger_than_the_body_stays_a_heading() -> None:
+    assert _headings_of((100, "Institute of Applied Research", 11.2, "tiro")) == ["Institute of Applied Research"]
+
+
 def test_req_eng_022_bold_line_slightly_larger_than_the_body_stays_a_heading() -> None:
     assert _headings_of((100, "Institute of Applied Research", 11.2, "hebo")) == ["Institute of Applied Research"]
 
@@ -914,6 +922,23 @@ def _labels_down_the_page(count: int) -> list[tuple[float, float, str, float, st
 
 def test_req_eng_022_ten_large_labels_of_one_style_on_a_page_are_not_headings() -> None:
     assert _page_headings(*_labels_down_the_page(10)) == []
+
+
+def _labels_above_a_plain_line(below: str) -> list[tuple[float, float, str, float, str]]:
+    return [
+        line
+        for row in range(10)
+        for line in ((60, 40 + 40 * row, f"Label number {row}", 12, "hebo"), (60, 53 + 40 * row, below, 10, "helv"))
+    ]
+
+
+def test_req_eng_022_ten_headings_of_one_style_that_each_lead_wider_body_text_stay_headings() -> None:
+    lines = _labels_above_a_plain_line("plain text under the label that runs wider than it")
+    assert _page_headings(*lines) == [f"Label number {row}" for row in range(10)]
+
+
+def test_req_eng_022_ten_large_labels_above_a_narrower_second_line_are_not_headings() -> None:
+    assert _page_headings(*_labels_above_a_plain_line("and its end")) == []
 
 
 def test_req_eng_022_nine_large_headings_of_one_style_on_a_page_stay_headings() -> None:
