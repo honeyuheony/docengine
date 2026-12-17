@@ -126,6 +126,17 @@ def _span_texts(files: dict[str, bytes]) -> list[str]:
     return list(joined.values())
 
 
+def _drawn_text(canonical: Canonical) -> str:
+    """쪽 모델에 실제로 그려진 글자를 공백 없이 잇는다. 글 층(text/*.json)은 정본 글로 만들어 조판 결과를 보지 못한다."""
+    drawn = "".join(
+        item.text
+        for page in canonical.pages or ()
+        for item in iter_draw_items(page.items)
+        if isinstance(item, GlyphRun)
+    )
+    return "".join(drawn.split())
+
+
 def _warning_codes(canonical: Canonical) -> list[WarningCode]:
     return [warning.code for warning in canonical.warnings]
 
@@ -164,6 +175,9 @@ def test_req_eng_065_txt_in_cp949_reaches_libreoffice_as_the_engine_decoded_text
     ]
     assert all(element.anchors and element.anchors[0].page == 1 for element in paragraphs)
     assert "둘째 문단은 cp949로 저장했습니다." in _span_texts(files)
+    drawn = _drawn_text(canonical)
+    assert "첫문단첫줄입니다.둘째줄도같은문단입니다." in drawn
+    assert "둘째문단은cp949로저장했습니다." in drawn
     assert WarningCode.LINK_UNRESOLVED not in _warning_codes(canonical)
 
 
@@ -180,6 +194,7 @@ def test_req_eng_065_html_and_md_blocks_link_to_page_text(fmt: str, real_libreof
     heading = "머리 제목" if fmt == "md" else "머리"
     assert {heading, "본문 문단입니다.", "열", "값"} <= linked
     assert "본문 문단입니다." in _span_texts(files)
+    assert f"{heading.replace(' ', '')}본문문단입니다." in _drawn_text(canonical)
     assert WarningCode.LINK_UNRESOLVED not in _warning_codes(canonical)
 
 
@@ -206,6 +221,7 @@ def test_req_eng_065_link_inside_list_item_does_not_leave_link_unresolved(
     assert [element.text for element in items] == ["첫 항목 링크", "둘째 항목"]
     assert all(element.anchors for element in items)
     assert set(_span_texts(files)) == {"첫 항목 링크", "둘째 항목"}
+    assert "첫항목링크" in _drawn_text(canonical) and "둘째항목" in _drawn_text(canonical)
     assert _warning_codes(canonical) == []
 
 
@@ -314,11 +330,11 @@ def test_req_eng_065_conversion_runs_no_script_and_requests_no_external_address(
 ) -> None:
     port, handler, server = recording_server
     clean_environment.setenv("DOCENGINE_SOFFICE_COMMAND", _host_network_command())
-    _, files = _parse_with_package(name, build(port))
+    canonical, files = _parse_with_package(name, build(port))
     assert "pages/0001.svg" in files
-    assert "본문 문단입니다." in _span_texts(files)
-    assert not any("SCRIPT-RAN" in text for text in _span_texts(files))
-    assert b"SCRIPT-RAN" not in files["pages/0001.svg"]
+    drawn = _drawn_text(canonical)
+    assert "본문문단입니다." in drawn
+    assert "SCRIPT-RAN" not in drawn
     assert handler.requests == []
     assert server.connections == 0
 

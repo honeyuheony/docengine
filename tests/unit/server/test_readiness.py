@@ -254,10 +254,10 @@ def test_readiness_calls_libreoffice_only_for_docx_among_probe_samples(
     assert [Path(call[-1]).name for call in calls] == ["input.docx"]
 
 
-class _FailingTxtEngine(Engine):
-    name = "failing-txt"
+class _FailingTxtMdEngine(Engine):
+    name = "failing-txt-md"
     version = "0"
-    formats = frozenset({FormatCode.TXT})
+    formats = frozenset({FormatCode.TXT, FormatCode.MD})
 
     def parse(self, data: bytes, options: EngineOptions, ctx: EngineContext) -> Canonical:
         raise ParseError(ErrorCode.CORRUPT, "점검 실패 유도")
@@ -268,7 +268,7 @@ def test_readiness_text_format_probe_still_runs_its_engine() -> None:
     from docengine.engines.html_engine import HtmlEngine
 
     registry = EngineRegistry()
-    registry.register(_FailingTxtEngine())
+    registry.register(_FailingTxtMdEngine())
     registry.register(CsvEngine())
     registry.register(HtmlEngine())
     pool = WorkerPool(1, max_jobs_per_worker=50, preload_ocr=False)
@@ -280,4 +280,5 @@ def test_readiness_text_format_probe_still_runs_its_engine() -> None:
         monitor.stop()
         pool.close()
     assert results["txt"] == {"ok": False, "duration_ms": results["txt"]["duration_ms"], "error": "CORRUPT"}
+    assert results["md"] == {"ok": False, "duration_ms": results["md"]["duration_ms"], "error": "CORRUPT"}
     assert results["csv"]["ok"] is True and results["html"]["ok"] is True
