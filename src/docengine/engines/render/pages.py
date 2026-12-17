@@ -230,6 +230,10 @@ class _Linker:
         self.pictures: list[str] = []
         self._next_picture = 0
         self.drawn: list[Element] = []
+        #: 부모 id → (링크 id, 부모 글 안 시작, 끝). 링크 위치는 부모가 이은 글자에서 옮겨 온다.
+        self._link_spans: dict[str, list[tuple[str, int, int]]] = {}
+        #: 링크를 가진 부모가 그려진 글자 조각(쪽, 조각). 링크 글자 상자를 만들 때 쓴다.
+        self._parent_runs: dict[str, tuple[int, GlyphRun]] = {}
         for element in _drawn_elements((*document.body, *document.notes)):
             # 링크 글은 부모 요소 글의 일부라 부모가 그 글자를 잇는다. 따로 넣으면 같은 단어가 두 번 들어가 한쪽이 남는다.
             if element.kind is Kind.LINK:
@@ -237,6 +241,7 @@ class _Linker:
             self.drawn.append(element)
             if element.text and element.kind is not Kind.PICTURE:
                 self.body.add(element)
+                self._note_link_spans(element)
             elif element.kind is Kind.PICTURE:
                 self.pictures.append(element.id)
         for element in _drawn_elements(document.furniture):
@@ -368,11 +373,42 @@ class _Linker:
                 entries.append(GlyphMapEntry(offset, offset + stop - begin, run.id, run_start + begin))
             begin = stop
 
+    def _note_link_spans(self, parent: Element) -> None:
+        text = parent.text or ""
+        cursor = 0
+        for child in parent.children:
+            if child.kind is not Kind.LINK or not child.text:
+                continue
+            start = text.find(child.text, cursor)
+            if start < 0:
+                continue
+            cursor = start + len(child.text)
+            self._link_spans.setdefault(parent.id, []).append((child.id, start, cursor))
+
+    def _remember_parent_run(self, owner: str, page: int, run: GlyphRun) -> None:
+        if owner in self._link_spans:
+            self._parent_runs[run.id] = (page, run)
+
+    def _place_links(self, parent: Element) -> None:
+        """부모 glyph_map에서 링크 글 구간을 잘라 링크의 glyph_map과 글줄별 상자를 만든다."""
+        for link_id, link_start, link_end in self._link_spans.get(parent.id, ()):
+            for entry in self.links.glyph_maps.get(parent.id, ()):
+                start, end = max(entry.start, link_start), min(entry.end, link_end)
+                if start >= end:
+                    continue
+                offset = entry.offset + start - entry.start
+                link_entry = GlyphMapEntry(start - link_start, end - link_start, entry.run, offset)
+                self.links.glyph_maps.setdefault(link_id, []).append(link_entry)
+                if (placed := self._parent_runs.get(entry.run)) is not None:
+                    page, run = placed
+                    self._add_box(link_id, page, run, offset, min(offset + end - start, len(run.text)))
+
     def _split(self, run: GlyphRun, pieces: list[tuple[int, int, str]], page: int) -> list[GlyphRun]:
         owners = {owner for _, _, owner in pieces}
         if len(owners) == 1:
             owner = pieces[0][2]
             self._add_box(owner, page, run, 0, len(run.text))
+            self._remember_parent_run(owner, page, run)
             return [replace(run, element=owner)]
         # 요소가 바뀌는 곳에서 조각을 나눈다.
         groups: list[tuple[int, int, str]] = []
@@ -394,6 +430,7 @@ class _Linker:
             result.append(part)
             self._add_box(owner, page, run, first, stop)
             self._rekey(owner, run.id, new_id, first, stop)
+            self._remember_parent_run(owner, page, part)
         return result
 
     def _rekey(self, owner: str, old_run: str, new_run: str, first: int, stop: int) -> None:
@@ -465,6 +502,8 @@ class _Linker:
         updated: list[Element] = []
         for element in elements:
             changes: dict[str, object] = {}
+            # 자식 링크의 위치를 먼저 만들어야 아래 apply(children)가 그 위치를 넣는다.
+            self._place_links(element)
             if element.children:
                 changes["children"] = self.apply(element.children)
             if element.id in self.links.glyph_maps:

@@ -226,6 +226,33 @@ def test_req_eng_065_link_inside_list_item_does_not_leave_link_unresolved(
 
 
 @needs_real_libreoffice
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("a.html", "<p>앞에 놓인 글 <a href='https://example.com/a'>헌법 조문</a> 뒤에 놓인 글</p>"),
+        ("a.md", "앞에 놓인 글 [헌법 조문](https://example.com/a) 뒤에 놓인 글\n"),
+    ],
+)
+def test_req_eng_065_link_element_is_located_inside_its_paragraph(
+    name: str, source: str, real_libreoffice: pytest.MonkeyPatch
+) -> None:
+    canonical, _ = _parse_with_package(name, source.encode("utf-8"))
+    elements = list(iter_all_elements(canonical.document))
+    paragraph = next(element for element in elements if element.kind is Kind.PARAGRAPH)
+    link = next(element for element in elements if element.kind is Kind.LINK)
+    assert link.text == "헌법 조문"
+    mapped = {index for entry in link.glyph_map for index in range(entry.start, entry.end)}
+    assert {index for index, char in enumerate(link.text) if not char.isspace()} <= mapped <= set(range(len(link.text)))
+    (paragraph_page, paragraph_box), (link_page, link_box) = (
+        api.locate(canonical, paragraph.id)[0],
+        *api.locate(canonical, link.id),
+    )
+    assert paragraph_page == link_page == 1
+    assert paragraph_box[0] < link_box[0] < link_box[2] < paragraph_box[2]
+    assert paragraph_box[1] <= link_box[1] and link_box[3] <= paragraph_box[3]
+
+
+@needs_real_libreoffice
 def test_req_eng_065_csv_print_page_shows_original_strings_and_keeps_sheet_flow(
     real_libreoffice: pytest.MonkeyPatch,
 ) -> None:
