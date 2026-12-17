@@ -251,7 +251,9 @@ def _table_continues(first: Element, second: Element, page_heights: dict[int, fl
         return False
     if last.boxes[-1][3] < page_heights[last.page] * _MIN_TABLE_BOTTOM_RATIO:
         return False
-    return head.boxes[0][1] <= page_heights[head.page] * _MAX_TABLE_TOP_RATIO and _same_columns(first, second)
+    if head.boxes[0][1] > page_heights[head.page] * _MAX_TABLE_TOP_RATIO or not _same_columns(first, second):
+        return False
+    return not _starts_the_same_form_again(first, second)
 
 
 def _cell_text(cell: Element) -> str:
@@ -262,6 +264,18 @@ def _first_row_texts(table: Element) -> list[tuple[int, str]]:
     return [
         (cell.cell.col, _cell_text(cell)) for cell in table.children if cell.cell is not None and cell.cell.row == 0
     ]
+
+
+def _starts_the_same_form_again(first: Element, second: Element) -> bool:
+    """두 표의 첫 행이 모두 이름표와 값 두 칸이고 이름표는 같은데 값이 다르면, 이어진 표가 아니라 같은 양식을 새로 채운 표다.
+
+    측정함: ODL 밖 940건에서 이 조건에 든 표는 요구사항 명세 양식(「요구사항 고유번호 | ECR-008」) 4곳과 과제 양식(「과제 | ② …」) 5곳이었다.
+    첫 칸만 같은지로 보면 행 머리가 되풀이되는 표와 머리글 행이 조금 다르게 되풀이된 표(2곳)까지 끊겼다.
+    """
+    upper, lower = _first_row_texts(first), _first_row_texts(second)
+    if len(upper) != 2 or len(lower) != 2:
+        return False
+    return bool(upper[0][1]) and upper[0] == lower[0] and upper[1] != lower[1]
 
 
 def _repeats_header(first: Element, second: Element) -> bool:
