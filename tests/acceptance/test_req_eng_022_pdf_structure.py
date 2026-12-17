@@ -843,6 +843,10 @@ def test_req_eng_022_long_plain_sentence_in_somewhat_larger_type_is_not_a_headin
     assert _headings_of((100, _LONG_LINES[0], 13, "helv"), (116, _LONG_LINES[1], 13, "helv")) == []
 
 
+def test_req_eng_022_long_bold_line_in_somewhat_larger_type_stays_a_heading() -> None:
+    assert _headings_of((100, _LONG_LINES[0], 12, "hebo"), (115, _LONG_LINES[1], 12, "hebo")) == [" ".join(_LONG_LINES)]
+
+
 def test_req_eng_022_long_plain_line_in_much_larger_type_stays_a_heading() -> None:
     assert _headings_of((100, _LONG_LINES[0], 16, "helv"), (119, _LONG_LINES[1], 16, "helv")) == [" ".join(_LONG_LINES)]
 
