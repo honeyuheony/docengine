@@ -37,6 +37,12 @@ if TYPE_CHECKING:
 #: 측정함: parse-gold 이미지 제목 F1(영어/한국어)이 0.25에서 0.667/0.364, 0.35에서 0.737/0.351, 0.5에서 0.842/0.385였다.
 #: 0.5는 표본 밖 확인 세트에서 맞은 제목을 하나 잃어 바꾸지 않았다.
 _BODY_ROW_SHARE = 0.35
+#: 상자의 어두운 화소가 이 비율을 넘으면 칠한 띠 위 밝은 글자라 밝은 화소를 글자로 본다.
+#: 측정함: parse-gold 이미지·표본 밖 세 세트의 3자 이상 줄 11,272개에서 보통 줄은 모두 0.45 이하, 칠한 띠 위 글은 0.50 이상이었다.
+_INVERTED_DARK_SHARE = 0.5
+#: 표 밖 글이 이 글자 수보다 적으면 본문 모양을 쪽의 모든 줄(표 칸 포함)로 잡는다. 표 밖 몇 줄의 가중 중앙값은 굵은 제목 줄이 되기도 한다.
+#: 측정함: parse-gold hwpctl 쪽은 표 밖 네 줄(56자)뿐이라 굵은 「1. ParametetSet」을 본문으로 잡았다. 100·400에서도 parse-gold와 표본 밖 세 세트 값이 200과 같았다.
+_MIN_BODY_SAMPLE_CHARS = 200
 #: 측정함: 영어 30건에서 본문보다 큰 제목은 몸통이 1.17~4.3배, 쪽 번호·수식 줄이 1.15~1.5배였다. 1.25 아래는 수식 줄이 섞인다.
 _ENLARGED_RATIO = 1.25
 #: 측정함: 영어 30건에서 굵은 제목은 획 두께가 본문의 1.20~3.8배, 굵지 않은 본문 줄은 대개 1.15배 아래였다.
@@ -63,6 +69,17 @@ _SECTION_NUMBER_PREFIX = re.compile(r"^\s*(?:\d+(?:\.\d+)*\.?|[IVXLC]+\.|[A-Z]\.
 _SENTENCE_END = re.compile(r"[^\W\d_]\.\s*$")
 #: 행 끝의 문장 끝 부호. 이 부호로 끝난 행 다음에서는 문장이 이어지지 않는다.
 _SENTENCE_STOP = re.compile(r"[.!?。]\W*$")
+#: 행 끝이 한국어 문장 끝(「…합니다」, 개조식 「…있음」)이거나, 글 끝이 앞말에 이어지는 주제 조사(「…제2차관은」)·서식의 받는 사람(「… 귀하」)이면 제목이 아니다.
+#: 측정함: parse-gold 한국어 보도자료·서식에서 이 모양의 굵거나 큰 줄이 제목으로 잡혔다(표어, 개조식 요약, 문단 첫 행, 서식 끝 줄).
+_KOREAN_SENTENCE_END = re.compile(r"(?:니다|(?:있|없|었|았|였|했|됐|겠)음)\s*$")
+_KOREAN_NOT_HEADING_END = re.compile(r"(?:[가-힣](?:은|는)|귀하|귀중)\s*$")
+#: 모든 행이 목록 표지(「①」「1 」「○」「•」)로 시작하는 여러 행 문단은 목록이다. 측정함: parse-gold 한국어 굵은 ①②③ 목록이 제목 하나로 잡혔다.
+_LIST_ITEM_START = re.compile(r"^\s*(?:[①-⑳]|\d{1,2}(?=[^\d.)])|[○●◦▪•·∙□■◆◇※])")
+#: 괄호로만 된 글(「(필요시)」)은 덧붙인 설명이다.
+_PARENTHESIZED = re.compile(r"^\s*[(（].*[)）]\s*$")
+#: 줄표로 감싼 부제(「- … -」). 큰 제목 바로 아래 부제는 OCR이 앞 줄표를 놓쳐도 뒤 줄표로 본다.
+_DASHED_SUBTITLE = re.compile(r"^\s*[-–—].*[-–—]\s*$")
+_DASH_END = re.compile(r"[-–—]\s*$")
 #: 측정함: 영어 30건에서 본문보다 큰 수식 줄(「S = kB ln Ω, (2)」)이 제목으로 잡혔다.
 _FORMULA = re.compile(r"[=<>±×÷∑∫√≤≥]")
 #: 공문서 항목 번호 체계(1. → 가. → 1) → 가) → (1) → (가) → ① → ㉮)의 단계 차례. 번호 뒤에 글이 있어야 한다.
@@ -108,6 +125,8 @@ def line_ink(gray: NDArray[numpy.int16], line: OcrLine) -> LineInk | None:
     dark = dark_in_box(gray, line.box)
     if dark is None:
         return None
+    if dark.mean() > _INVERTED_DARK_SHARE:
+        dark = ~dark
     rows = dark.sum(axis=1)
     body_rows = np.flatnonzero(rows >= rows.max() * _BODY_ROW_SHARE)
     padded = np.pad(dark.astype(np.int8), ((0, 0), (1, 1)))
@@ -220,20 +239,33 @@ def _laid_out_like_a_row_of_cells(members: Sequence[OcrLine]) -> bool:
     return False
 
 
+def _reads_as_a_list(members: Sequence[OcrLine]) -> bool:
+    rows = rows_of_lines(members)
+    return len(rows) >= 2 and all(_LIST_ITEM_START.match(_row_text(row)) for row in rows)
+
+
 def _heading_candidates(
     paragraphs: Sequence[tuple[Element, list[OcrLine]]], inks: dict[int, LineInk], body: _Style
 ) -> tuple[dict[str, float], set[str]]:
     enlarged: dict[str, float] = {}
     emphasized: set[str] = set()
+    previous_id = ""
     for element, members in paragraphs:
         text = element.text or ""
         style = _style(members, inks)
+        under_a_title, previous_id = previous_id in enlarged, element.id
         if (
             style is None
             or len(rows_of_lines(members)) > _MAX_HEADING_LINES
             or not can_be_heading(_SECTION_NUMBER_PREFIX.sub("", text, count=1))
             or _FORMULA.search(text)
             or _SENTENCE_END.search(text)
+            or _KOREAN_NOT_HEADING_END.search(text)
+            or any(_KOREAN_SENTENCE_END.search(_row_text(row)) for row in rows_of_lines(members))
+            or _reads_as_a_list(members)
+            or _PARENTHESIZED.match(text)
+            or _DASHED_SUBTITLE.match(text)
+            or (under_a_title and _DASH_END.search(text))
             or _laid_out_like_a_row_of_cells(members)
         ):
             continue
@@ -307,6 +339,34 @@ def _with_outline_headings(
     return [with_heading(element) for element in elements]
 
 
+def _with_outline_subheadings(
+    elements: list[Element], paragraphs: Sequence[tuple[Element, list[OcrLine]]]
+) -> list[Element]:
+    """개요 번호 제목 바로 아래 한 행이 더 깊은 개요 번호로 시작하고 왼쪽으로 나오지 않았으면 한 등급 아래 제목으로 바꾼다."""
+    by_id = {element.id: element for element in elements}
+    for (above, above_lines), (below, below_lines) in itertools.pairwise(paragraphs):
+        heading = by_id[above.id].heading
+        text = below.text or ""
+        upper, lower = _outline_depth(above.text or ""), _outline_depth(text)
+        if (
+            heading is None
+            or by_id[below.id].heading is not None
+            or upper is None
+            or lower is None
+            or lower <= upper
+            or len(rows_of_lines(below_lines)) != 1
+            or min(line.box[0] for line in below_lines) < min(line.box[0] for line in above_lines)
+            or len(text) >= _MAX_BOLD_HEADING_CHARS
+            or not can_be_heading(text)
+            or _KOREAN_SENTENCE_END.search(text)
+            or _KOREAN_NOT_HEADING_END.search(text)
+        ):
+            continue
+        level = min(heading.level + 1, _MAX_HEADING_LEVEL)
+        by_id[below.id] = replace(below, kind=Kind.HEADING, heading=HeadingInfo(level, HeadingSource.NUMBER_MARKER))
+    return [by_id[element.id] for element in elements]
+
+
 def page_text_tables_and_headings(
     number: int, picture: PillowImage, scale_x: float, scale_y: float, lines: Sequence[OcrLine]
 ) -> tuple[list[GlyphRun], list[Element]]:
@@ -330,6 +390,9 @@ def page_text_tables_and_headings(
     text_lines = [line for column in columns for line in column]
     inks = {id(line): ink for line in text_lines if (ink := line_ink(gray, line)) is not None}
     body = _style(text_lines, inks)
+    if sum(len(line.text) for line in text_lines) < _MIN_BODY_SAMPLE_CHARS:
+        page_inks = {id(line): ink for line in lines if (ink := line_ink(gray, line)) is not None}
+        body = _style(lines, page_inks) or body
     groups = [paragraph for column in columns for paragraph in paragraphs_by_style(column, inks, body)]
     outline_rows = _outline_rows(groups)
     if outline_rows:
@@ -346,4 +409,6 @@ def page_text_tables_and_headings(
         enlarged, emphasized = _heading_candidates(paragraphs, inks, body)
         elements = headings_from_candidates(elements, enlarged, emphasized)
     elements = _with_outline_headings(elements, paragraphs, outline_rows)
+    if not outline_rows:
+        elements = _with_outline_subheadings(elements, paragraphs)
     return [*runs, *found.runs], insert_in_reading_place(elements, found.tables)
