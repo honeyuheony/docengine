@@ -18,10 +18,13 @@ from docengine.engines.hwp_layout.scene import Hatch as SceneHatch
 from docengine.engines.hwp_layout.scene import Line as SceneLine
 from docengine.engines.hwp_layout.scene import Rect as SceneRect
 from docengine.engines.hwp_layout.svg import HATCH_CELL, TRANSPARENT_HATCH_CELL
+from docengine.errors import WarningCode
 from docengine.model import (
     DECORATION,
+    TEXT_BLOCK_KINDS,
     Box,
     Clip,
+    Document,
     DrawItem,
     Fill,
     FontClass,
@@ -36,6 +39,8 @@ from docengine.model import (
     PaintStyle,
     Stroke,
     VectorPath,
+    WarningRecord,
+    iter_all_elements,
 )
 
 HU_PER_PT = 100.0
@@ -265,6 +270,79 @@ def convert_page(
         if element is not None:
             converted.lines.setdefault(element, []).append(_line_piece(line, placed))
     return converted
+
+
+@dataclass
+class PageCollector:
+    """조판이 끝낸 쪽을 정본 쪽으로 바꾸고, 요소별 상자·글줄·그린 글자 수와 그림·경고를 문서 단위로 모은다."""
+
+    #: binary 원본 위치("구역:index") → 정본 요소 id.
+    element_of: Callable[[str], str | None]
+    #: 칸 첫 문단의 원본 위치 → 칸 요소 id.
+    cell_of: Callable[[str], str | None]
+    cache: DocumentCache = field(default_factory=DocumentCache)
+    pages: list[Page] = field(default_factory=list)
+    #: 정본 요소 id → 쪽 번호 → 글줄 상자 목록.
+    line_boxes: dict[str, dict[int, list[Box]]] = field(default_factory=dict)
+    #: 표 칸 요소 id → 쪽 번호 → 칸 조각 상자 목록.
+    cell_boxes: dict[str, dict[int, list[Box]]] = field(default_factory=dict)
+    #: 정본 요소 id → 쪽 번호 → 그 요소가 그린 항목의 상자 목록.
+    drawn_boxes: dict[str, dict[int, list[Box]]] = field(default_factory=dict)
+    #: 정본 요소 id → 놓인 차례대로의 글줄 조각.
+    line_pieces: dict[str, list[LinePiece]] = field(default_factory=dict)
+    #: 정본 요소 id → 그린 글자 중 공백이 아닌 글자 수.
+    drawn_chars: dict[str, int] = field(default_factory=dict)
+    #: 그림 SHA-256 → (바이트, media type).
+    images: dict[str, tuple[bytes, str]] = field(default_factory=dict)
+    warnings: list[WarningRecord] = field(default_factory=list)
+    #: 쪽 번호 → 그리지 못한 그림 수(조판이 뺀 개체와 정본으로 옮기지 못한 그림).
+    missing_images: dict[int, int] = field(default_factory=dict)
+
+    def convert(self, scene: ScenePage) -> ConvertedPage:
+        return convert_page(scene, self.element_of, self.cell_of, self.cache)
+
+    def keep(self, scene: ScenePage, converted: ConvertedPage, page: Page) -> list[str]:
+        """page를 이 쪽의 정본 쪽으로 남기고 converted의 상자·글줄·그림·경고를 더한다. 이 쪽에서 처음 나온 그림 ref를 돌려준다."""
+        self.pages.append(page)
+        for element, boxes in converted.line_boxes.items():
+            self.line_boxes.setdefault(element, {})[scene.number] = boxes
+        for element, boxes in converted.cell_boxes.items():
+            self.cell_boxes.setdefault(element, {})[scene.number] = boxes
+        for element, boxes in converted.drawn_boxes.items():
+            self.drawn_boxes.setdefault(element, {})[scene.number] = boxes
+        for element, pieces in converted.lines.items():
+            self.line_pieces.setdefault(element, []).extend(pieces)
+        for element, count in converted.drawn_chars.items():
+            self.drawn_chars[element] = self.drawn_chars.get(element, 0) + count
+        new_refs = [ref for ref in converted.images if ref not in self.images]
+        self.images.update(converted.images)
+        dropped_images = sum(kind == "image" for kind, _ in converted.dropped)
+        self.missing_images[scene.number] = len(scene.missing) + dropped_images
+        self.warnings.extend(
+            WarningRecord(
+                WarningCode.UNSUPPORTED_CONTROL, f"그리지 못한 개체 {missing.kind}: {missing.reason}", page=scene.number
+            )
+            for missing in scene.missing
+        )
+        self.warnings.extend(
+            WarningRecord(WarningCode.RENDER_DEGRADED, f"정본으로 옮기지 못한 {kind}: {reason}", page=scene.number)
+            for kind, reason in converted.dropped
+        )
+        return new_refs
+
+
+def with_text_loss(document: Document, drawn_chars: dict[str, int]) -> Document:
+    """본문·각주 문단의 공백 아닌 글자 중 쪽에 그리지 못한 비율. 머리말·꼬리말은 쪽마다 되풀이되므로 세지 않는다."""
+    expected = 0
+    painted = 0
+    for element in iter_all_elements(Document(document.body, (), document.notes, (), 0.0)):
+        if element.text and element.kind in TEXT_BLOCK_KINDS:
+            count = sum(1 for char in element.text if not char.isspace())
+            expected += count
+            # 문단 번호·자동 번호처럼 글에 없는 글자도 그려지므로 문단마다 글자 수를 넘지 않게 센다.
+            painted += min(drawn_chars.get(element.id, 0), count)
+    ratio = max(0.0, 1.0 - painted / expected) if expected else 0.0
+    return Document(document.body, document.furniture, document.notes, document.key_values, round(ratio, 6))
 
 
 def _line_piece(line: TextLine, placed: dict[int, tuple[str, int, bool]]) -> LinePiece:

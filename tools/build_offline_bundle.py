@@ -19,6 +19,7 @@ import tempfile
 import time
 import tomllib
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -59,6 +60,9 @@ SERVER_IMAGE_EXTRAS = ("hwp", "md", "pdf", "image", "server")
 DEFAULT_BASE_IMAGE = "python:3.12-slim"
 #: PID 1 init 패키지(신호 전달·좀비 회수)
 INIT_APT_PACKAGES = ("tini",)
+#: perl을 뺀 기반 이미지에서 .deb 설치 스크립트(debconf)가 부르는 perl을 빌드 중에만 되살릴 패키지
+PERL_BASE_PACKAGE = "perl-base"
+PERL_DEB_FOLDER = "apt/perl"
 #: TDF 공식 LibreOffice 26.2.6.3 deb tarball(tools/m0/libreoffice/Dockerfile과 같은 출처·판)
 LIBREOFFICE_VERSION = "26.2.6.3"
 LIBREOFFICE_TARBALL_NAME = f"LibreOffice_{LIBREOFFICE_VERSION}_Linux_x86-64_deb.tar.gz"
@@ -374,14 +378,17 @@ def download_apt_packages(
     *,
     out_root: Path,
     base_image: str = DEFAULT_BASE_IMAGE,
+    reinstall: bool = False,
 ) -> list[dict[str, Any]]:
-    """기반 이미지(python:3.12-slim)와 같은 Debian 판의 .deb와 전이 의존을 받는다."""
+    """기반 이미지(python:3.12-slim)와 같은 Debian 판의 .deb와 전이 의존을 받는다. 기반에 이미 깔린 패키지는 reinstall로 받는다."""
     destination.mkdir(parents=True, exist_ok=True)
     pkg_args = " ".join(shlex.quote(pkg) for pkg in packages)
     chown_clause = f" && chown -R {os.getuid()}:{os.getgid()} /out" if hasattr(os, "getuid") else ""
+    reinstall_flag = " --reinstall" if reinstall else ""
     script = (
         "set -eu; apt-get update -qq "
-        f"&& apt-get install -y --download-only --no-install-recommends -o Dir::Cache::archives=/out {pkg_args} "
+        f"&& apt-get install -y --download-only{reinstall_flag} --no-install-recommends "
+        f"-o Dir::Cache::archives=/out {pkg_args} "
         f"&& rm -rf /out/partial /out/lock{chown_clause}"
     )
     run_checked(
@@ -399,6 +406,18 @@ def download_apt_packages(
         }
         for path in debs
     ]
+
+
+def bundle_perl_base(out: Path, base_image: str = DEFAULT_BASE_IMAGE) -> dict[str, Any]:
+    """기반 이미지의 apt 저장소가 지금 내는 perl-base 버전을 받아 그 버전과 SHA-256을 묶음에 고정한다."""
+    debs = download_apt_packages(
+        (PERL_BASE_PACKAGE,), out / PERL_DEB_FOLDER, out_root=out, base_image=base_image, reinstall=True
+    )
+    if len(debs) != 1 or not Path(debs[0]["file"]).name.startswith(f"{PERL_BASE_PACKAGE}_"):
+        raise BundleFailed(f"{base_image}에서 {PERL_BASE_PACKAGE} .deb 하나만 받아야 하는데 {debs}를 받았다")
+    # apt는 받은 파일 이름을 <이름>_<버전>_<아키텍처>.deb로 짓고 버전의 epoch 콜론을 %3a로 적는다.
+    version = urllib.parse.unquote(Path(debs[0]["file"]).name.split("_")[1])
+    return {"package": PERL_BASE_PACKAGE, "version": version, **debs[0]}
 
 
 def copy_deploy_files(out: Path, deploy_dir: Path = DEPLOY_DIR) -> list[str]:
@@ -477,6 +496,8 @@ def server_image_guide(with_ocr_models: bool, include_libreoffice: bool) -> str:
 ## 오프라인 컨테이너 이미지 빌드
 
 기반 이미지(`{DEFAULT_BASE_IMAGE}`)가 적재된 인터넷 없는 기계에서 이 폴더만으로 빌드한다.
+perl을 뺀 Debian 13 기반 이미지를 쓰려면 `--build-arg BASE_IMAGE=<이미지>`를 더한다. 그 기반에서는 `{PERL_DEB_FOLDER}/`의 perl-base를
+`.deb` 설치 동안만 깔았다가 같은 빌드 단계에서 지운다.
 
 ```bash
 sha256sum -c {HASH_LIST_NAME}
@@ -530,6 +551,7 @@ def build_bundle(
     server_manifest: dict[str, Any] | None = None
     if server_image:
         init_debs = download_apt_packages(INIT_APT_PACKAGES, out / "apt" / "init", out_root=out, base_image=base_image)
+        perl_base = bundle_perl_base(out, base_image=base_image)
         lo_info: dict[str, Any]
         if include_libreoffice:
             lo_debs = download_apt_packages(
@@ -553,6 +575,7 @@ def build_bundle(
             "base_image": base_image,
             "init_packages": list(INIT_APT_PACKAGES),
             "init_debs": init_debs,
+            "perl_base": perl_base,
             "libreoffice": lo_info,
             "deploy_files": deploy_files,
         }
@@ -605,7 +628,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--server-image",
         action="store_true",
-        help="오프라인 서버 컨테이너 빌드 묶음(서버 extras·tini·LibreOffice 26.2.6.3·글꼴 deb·Dockerfile)을 함께 만든다",
+        help="오프라인 서버 컨테이너 빌드 묶음(서버 extras·tini·perl-base·LibreOffice 26.2.6.3·글꼴 deb·Dockerfile)을 함께 만든다",
     )
     parser.add_argument(
         "--skip-libreoffice",

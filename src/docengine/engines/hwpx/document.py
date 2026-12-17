@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import posixpath
@@ -28,7 +29,7 @@ _FALSE_VALUES = frozenset({"0", "false"})
 _ZIP_CHUNK = 1 << 16
 #: 측정함(2026-12-15, BMP 10장 247.94MiB hwpx·outputs=package,chunks·image_format=webp 실서버 측정):
 #: 작업자 VmPeak 835.49MiB·VmHWM 603.48MiB, 서버 본체 VmPeak 570.92MiB·VmHWM 413.82MiB로
-#: hwpx 작업자 RLIMIT_AS(2,048MiB)의 절반 이하를 유지하면서 서버 요청 상한(100MiB)의 2.5배 이상을 수용한다.
+#: hwpx 작업자 RLIMIT_AS(측정 당시 2,048MiB, 쪽 조판을 넣으며 6,144MiB)의 절반 이하를 유지하면서 서버 요청 상한(100MiB)의 2.5배 이상을 수용한다.
 _MAX_PICTURE_BYTES = 256 << 20
 ImageEmitter = Callable[[str, bytes, str], None]
 #: hp:t 안의 빈 요소 → hwp5 문단 글의 같은 글자(탭 9, 줄바꿈 10, 하이픈 24, 묶음 빈칸 30, 고정폭 빈칸 31).
@@ -63,6 +64,8 @@ class HwpxNode:
     #: 제목 판정에 쓰는 문단 겉모양. 글자 모양을 읽지 못한 문단과 문단이 아닌 요소는 None.
     look: ParagraphLook | None = None
     image_ref: str | None = None
+    #: 문단 글에서 컨트롤(각주·자동 번호·개체 등)이 놓인 글자 번호. 글자 대응표가 그 자리에 그려진 글자를 허용한다.
+    control_points: frozenset[int] = frozenset()
 
 
 @dataclass
@@ -92,24 +95,33 @@ def _text_of(t_element: ElementTree.Element) -> str:
     return "".join(pieces)
 
 
-def _paragraph_parts(paragraph: ElementTree.Element) -> tuple[str, list[ElementTree.Element], list[str]]:
-    """문단 글, hwp5 CTRL_HEADER가 되는 컨트롤, 공백 아닌 글자를 담은 run의 charPrIDRef."""
-    raw: list[str] = []
+def _paragraph_parts(
+    paragraph: ElementTree.Element,
+) -> tuple[str, list[ElementTree.Element], list[str], frozenset[int]]:
+    """문단 글, hwp5 CTRL_HEADER가 되는 컨트롤, 공백 아닌 글자를 담은 run의 charPrIDRef, 컨트롤이 놓인 글자 번호."""
+    pieces: list[str] = []
     controls: list[ElementTree.Element] = []
     shapes: list[str] = []
+    points: set[int] = set()
+    length = 0
     for run in _children(paragraph, "run"):
         for child in run:
             name = _local(child)
             if name == "t":
                 piece = _text_of(child)
-                raw.append(piece)
+                # 글 규칙은 글자마다 따로 바꾸는 표라, 조각마다 바꿔 이은 글이 통째로 바꾼 글과 같다.
+                plain = plain_paragraph_text(piece)
+                pieces.append(plain)
+                length += len(plain)
                 if piece.strip():
                     shapes.append(run.get("charPrIDRef", ""))
             elif name == "ctrl":
+                points.add(length)
                 controls.extend(c for c in child if _local(c) not in _INLINE_CONTROLS)
             else:
+                points.add(length)
                 controls.append(child)
-    return plain_paragraph_text("".join(raw)), controls, shapes
+    return "".join(pieces), controls, shapes, frozenset(points)
 
 
 class _ElementTreeCollector:
@@ -222,7 +234,7 @@ def _picture_item_id(pic: ElementTree.Element) -> str | None:
     return None
 
 
-def _picture_budget_bytes(guard: LimitGuard) -> int:
+def picture_budget_bytes(guard: LimitGuard) -> int:
     """BinData 그림 누적 해제 바이트 상한. XML 48MiB 상한과 분리해 ZIP 전체 상한과 그림 상한 중 작은 값을 쓴다."""
     zip_budget = (
         guard.limits.max_zip_expanded_bytes
@@ -230,6 +242,40 @@ def _picture_budget_bytes(guard: LimitGuard) -> int:
         else guard.limits.max_expanded_bytes
     )
     return min(zip_budget, _MAX_PICTURE_BYTES)
+
+
+def read_member_within(
+    archive: zipfile.ZipFile, guard: LimitGuard, part: str, remaining: int
+) -> tuple[bytes | None, int]:
+    """부품을 remaining 바이트 안에서 읽는다. (바이트, 예산에서 뺄 바이트 수)이고 넘으면 바이트 자리가 None이다."""
+    if remaining <= 0:
+        return None, 0
+    info = archive.getinfo(part)
+    if info.file_size > remaining:
+        return None, 0
+    declared = info.file_size
+    buf = bytearray(declared)
+    read_bytes = 0
+    with archive.open(info) as member:
+        while chunk := member.read(_ZIP_CHUNK):
+            guard.check_time()
+            next_bytes = read_bytes + len(chunk)
+            if next_bytes > remaining:
+                # 선언 크기를 속인 멤버가 반복해서 CPU·메모리를 쓰지 않도록 실제 읽은 바이트를 예산에 반영한다.
+                buf.clear()
+                return None, next_bytes
+            if next_bytes <= declared:
+                buf[read_bytes:next_bytes] = chunk
+            else:
+                if read_bytes < declared:
+                    del buf[read_bytes:]
+                buf += chunk
+            read_bytes = next_bytes
+    if read_bytes < declared:
+        del buf[read_bytes:]
+    raw = bytes(buf)
+    buf.clear()
+    return raw, read_bytes
 
 
 class _PictureStore:
@@ -248,43 +294,15 @@ class _PictureStore:
         self._guard = guard
         self._manifest = manifest
         self._emit_image = emit_image
-        self._image_budget = _picture_budget_bytes(guard)
+        self._image_budget = picture_budget_bytes(guard)
         self._image_bytes = 0
         self._by_part: dict[str, str | None] = {}
         self._emitted_refs: set[str] = set()
 
     def _read_member(self, part: str) -> bytes | None:
         """선언 크기 선검사와 64KiB 스트리밍 누적으로 그림 예산 초과 시 해당 그림만 생략한다."""
-        remaining = self._image_budget - self._image_bytes
-        if remaining <= 0:
-            return None
-        info = self._archive.getinfo(part)
-        if info.file_size > remaining:
-            return None
-        declared = info.file_size
-        buf = bytearray(declared)
-        read_bytes = 0
-        with self._archive.open(info) as member:
-            while chunk := member.read(_ZIP_CHUNK):
-                self._guard.check_time()
-                next_bytes = read_bytes + len(chunk)
-                if next_bytes > remaining:
-                    # 선언 크기를 속인 멤버가 반복해서 CPU·메모리를 쓰지 않도록 실제 읽은 바이트를 예산에 반영한다.
-                    self._image_bytes += next_bytes
-                    buf.clear()
-                    return None
-                if next_bytes <= declared:
-                    buf[read_bytes:next_bytes] = chunk
-                else:
-                    if read_bytes < declared:
-                        del buf[read_bytes:]
-                    buf += chunk
-                read_bytes = next_bytes
-        self._image_bytes += read_bytes
-        if read_bytes < declared:
-            del buf[read_bytes:]
-        raw = bytes(buf)
-        buf.clear()
+        raw, spent = read_member_within(self._archive, self._guard, part, self._image_budget - self._image_bytes)
+        self._image_bytes += spent
         return raw
 
     def resolve(self, item_id: str | None) -> str | None:
@@ -327,6 +345,8 @@ class _TreeBuilder:
         self.outline_levels = styles.outline_levels
         self.styles = styles
         self._pictures = pictures
+        #: id(XML 요소) → 요소 id. 문단(p), 요소를 만드는 컨트롤, 표 칸(tc). 쪽 조판 결과를 요소에 잇는 데 쓴다.
+        self.node_ids: dict[int, str] = {}
 
     def look_of(self, paragraph: ElementTree.Element, text: str, shapes: list[str]) -> ParagraphLook | None:
         if not shapes or any(shape not in self.styles.char_shapes for shape in shapes):
@@ -345,7 +365,8 @@ class _TreeBuilder:
                 if container is None
                 else address.hwp_inner_paragraph(container, number)
             )
-            text, controls, shapes = _paragraph_parts(paragraph)
+            text, controls, shapes, points = _paragraph_parts(paragraph)
+            self.node_ids[id(paragraph)] = paragraph_address
             outline = self.outline_levels.get(paragraph.get("paraPrIDRef", "")) if kind == Kind.PARAGRAPH else None
             if outline is not None and text.strip():
                 level = min(outline + 1, _MAX_HEADING_LEVEL)
@@ -356,17 +377,20 @@ class _TreeBuilder:
                         text=text,
                         heading_level=level,
                         heading_source=HeadingSource.OUTLINE_LEVEL,
+                        control_points=points,
                     )
                 )
             else:
                 look = self.look_of(paragraph, text, shapes) if kind == Kind.PARAGRAPH else None
-                nodes.append(HwpxNode(paragraph_address, kind, text=text, look=look))
+                nodes.append(HwpxNode(paragraph_address, kind, text=text, look=look, control_points=points))
             for control_number, control in enumerate(controls):
                 nodes.extend(self.control(control, section, address.hwp_control(paragraph_address, control_number)))
         return nodes
 
     def control(self, control: ElementTree.Element, section: int, control_address: str) -> list[HwpxNode]:
         name = _local(control)
+        if name == "tbl" or name in _SHAPES or name == "equation" or name in _FURNITURE or name in _NOTES:
+            self.node_ids[id(control)] = control_address
         if name == "tbl":
             return self.table(control, section, control_address)
         if name in _SHAPES:
@@ -394,6 +418,7 @@ class _TreeBuilder:
                 row_number = int(cell_address_element.get("rowAddr", 0))
                 col_number = int(cell_address_element.get("colAddr", 0))
                 cell_address = address.hwp_cell(control_address, row_number, col_number)
+                self.node_ids[id(cell)] = cell_address
                 span = next(_children(cell, "cellSpan"), None)
                 info = CellInfo(
                     row=row_number,
@@ -450,8 +475,7 @@ def _all_text(node: HwpxNode) -> Iterator[str]:
         yield from _all_text(child)
 
 
-def _header_styles(archive: zipfile.ZipFile, guard: LimitGuard) -> _HeaderStyles:
-    header = _parsed_part(archive, "Contents/header.xml", guard)
+def _header_styles(header: ElementTree.Element) -> _HeaderStyles:
     levels: dict[str, int] = {}
     char_shapes: dict[str, tuple[float, bool]] = {}
     style_names: dict[str, str] = {}
@@ -486,30 +510,62 @@ def _check_xml_declared_size(archive: zipfile.ZipFile, guard: LimitGuard) -> Non
         )
 
 
-def read_tree(data: bytes, guard: LimitGuard | None = None, emit_image: ImageEmitter | None = None) -> HwpxTree:
-    """guard가 없으면 hwpx 기본 상한으로 센다. 부품을 상한 없이 통째로 풀지 않기 위해서다."""
-    guard = guard or LimitGuard(DEFAULT_LIMITS[FormatCode.HWPX])
+@dataclass
+class HwpxSource:
+    """hwpx 한 건에서 읽은 요소 트리와, 쪽 조판이 다시 쓰는 XML 뿌리·부품 정보."""
+
+    tree: HwpxTree
+    header: ElementTree.Element
+    #: (구역 번호, section*.xml 뿌리).
+    sections: list[tuple[int, ElementTree.Element]]
+    #: id(XML 요소) → 요소 id. XML 요소는 header·sections가 붙들고 있어 id가 다시 쓰이지 않는다.
+    node_ids: dict[int, str]
+    #: manifest 차례의 (항목 id, 패키지 안 BinData 부품 경로).
+    bin_parts: list[tuple[str, str]]
+
+
+@contextlib.contextmanager
+def open_hwpx(data: bytes, guard: LimitGuard) -> Iterator[zipfile.ZipFile]:
     try:
         archive = open_zip_archive(data, guard.limits)
     except zipfile.BadZipFile as error:
         raise ParseError(ErrorCode.CORRUPT, f"hwpx ZIP을 읽지 못했다: {error}") from error
     with archive:
         _check_xml_declared_size(archive, guard)
-        names = frozenset(archive.namelist())
-        pictures = _PictureStore(archive, names, guard, _manifest_items(archive, names, guard), emit_image)
-        builder = _TreeBuilder(_header_styles(archive, guard), pictures)
-        body = [
-            HwpxNode(
-                address.hwp_section(number),
-                Kind.SECTION,
-                children=builder.paragraphs(_children(root, "p"), number, None, Kind.PARAGRAPH),
-            )
-            for number, root in _section_roots(archive, guard)
-        ]
+        yield archive
+
+
+def read_source(archive: zipfile.ZipFile, guard: LimitGuard, emit_image: ImageEmitter | None = None) -> HwpxSource:
+    names = frozenset(archive.namelist())
+    manifest = _manifest_items(archive, names, guard)
+    pictures = _PictureStore(archive, names, guard, manifest, emit_image)
+    header = _parsed_part(archive, "Contents/header.xml", guard)
+    builder = _TreeBuilder(_header_styles(header), pictures)
+    sections = _section_roots(archive, guard)
+    body = [
+        HwpxNode(
+            address.hwp_section(number),
+            Kind.SECTION,
+            children=builder.paragraphs(_children(root, "p"), number, None, Kind.PARAGRAPH),
+        )
+        for number, root in sections
+    ]
     _promote_by_look(body)
     tree = HwpxTree(body, builder.furniture, builder.notes)
     guard.add_records(ELEMENT_RECORD_WEIGHT * sum(1 for _ in _all_nodes([*tree.body, *tree.furniture, *tree.notes])))
-    return tree
+    bin_parts = [
+        (item_id, part)
+        for item_id, item in manifest.items()
+        if not item.external and (part := _bindata_part(item.href)) is not None and part in names
+    ]
+    return HwpxSource(tree, header, sections, builder.node_ids, bin_parts)
+
+
+def read_tree(data: bytes, guard: LimitGuard | None = None, emit_image: ImageEmitter | None = None) -> HwpxTree:
+    """guard가 없으면 hwpx 기본 상한으로 센다. 부품을 상한 없이 통째로 풀지 않기 위해서다."""
+    guard = guard or LimitGuard(DEFAULT_LIMITS[FormatCode.HWPX])
+    with open_hwpx(data, guard) as archive:
+        return read_source(archive, guard, emit_image).tree
 
 
 def _promote_by_look(body: list[HwpxNode]) -> None:

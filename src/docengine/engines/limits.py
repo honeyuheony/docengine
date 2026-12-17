@@ -121,9 +121,37 @@ _DOCX_MEMORY_MIB = 3584
 #: 화소 상한(image.decode.MAX_PIXELS)에 닿는 10000×15000 png 2,297(2,001)MiB다. 값은 그 최댓값의 1.34배다.
 #: OpenBLAS를 12스레드로 정하면 A2 png가 2,626MiB다(엔진 프로세스 기본은 1스레드). OCR 모델이 없으면 그림은 MISSING_COMPONENT로 끝나고 엔진 VmPeak는 251MiB 이하다.
 _IMAGE_MEMORY_MIB = 3072
+#: hwpx도 hwp5와 같은 한글 조판(hwp_layout)으로 쪽을 만들어 같은 값을 쓴다. 조판하는 크기는 HWPX_LAYOUT_MAX_CHARS가 묶는다.
+#: 측정함(2026-12-17, 이 기계, 지은 hwpx): 엔진 프로세스 최대 RSS는 2,000문단 280만 자 2,124MiB, 72,000문단 202만 자 1,915MiB,
+#: 2,400문단 336만 자 2,490MiB다. 2,048MiB에서는 80,000문단 문서가 54초 뒤 LIMIT_EXCEEDED로 끝났다(0.0.6은 흐름 보기로 성공).
+_HWPX_MEMORY_MIB = _HWP5_MEMORY_MIB
 _MEMORY_MIB: Mapping[FormatCode, int] = MappingProxyType(
-    {FormatCode.HWP5: _HWP5_MEMORY_MIB, FormatCode.DOCX: _DOCX_MEMORY_MIB, FormatCode.IMAGE: _IMAGE_MEMORY_MIB}
+    {
+        FormatCode.HWP5: _HWP5_MEMORY_MIB,
+        FormatCode.HWPX: _HWPX_MEMORY_MIB,
+        FormatCode.DOCX: _DOCX_MEMORY_MIB,
+        FormatCode.IMAGE: _IMAGE_MEMORY_MIB,
+    }
 )
+#: 문단 하나를 글자 몇 자로 셀지. 측정함(2026-12-17): 조판 메모리는 글자당 약 0.73KB, 문단당 5~13KB(실제 문서를 늘린 것이 13KB)라 18자를 올림했다.
+HWPX_LAYOUT_CHARS_PER_PARAGRAPH = 20
+#: hwpx를 쪽으로 조판하는 글자 환산 크기(글자 수 + 문단 수 × HWPX_LAYOUT_CHARS_PER_PARAGRAPH) 상한. 넘으면 조판하지 않고 흐름 보기만 낸다.
+#: 0.0.6에서 흐름 보기로 성공하던 큰 hwpx가 조판 시간·메모리 상한에 걸려 실패로 바뀌지 않게 둔다.
+#: 측정함(2026-12-17, 이 기계, 서버 outputs=package,chunks,markdown): 글자 환산 350만(2,500문단 345만 자, 1,708쪽)은 155.8초라
+#: 서버 시간 상한 300초의 절반(150초)을 넘는다. 300만은 2,500문단 295만 자(1,464쪽)가 127.6초·작업자 VmHWM 2,740MiB·VmPeak 3,023MiB,
+#: 62,500문단 175만 자(1,525쪽)가 70.5초·VmHWM 1,955MiB다. 메모리는 그 비율로 약 436만에서 4,096MiB라 시간이 먼저 닿는다.
+HWPX_LAYOUT_MAX_CHARS = 3_000_000
+#: 이 크기(pt)보다 큰 글자는 글자 환산 크기에서 (크기 ÷ 이 값)²자로 센다. 쪽 깨짐 신호(view.breakage)가 글자 상자를 20pt 격자에 올려
+#: 넓이만큼 돈다. 측정함(2026-12-17): 4,000자가 500pt면 0.7초, 4,096pt면 20초 안에 끝나지 않았다.
+HWPX_LAYOUT_LARGE_LETTER_PT = 20.0
+#: 표의 행 병합 비용(칸마다 (병합한 행 수 - 1) × 그 표의 행 수, 문서 전체의 합) 상한. 넘으면 조판하지 않고 흐름 보기만 낸다.
+#: 측정함(2026-12-17, 이 기계): 칸 하나가 N행을 병합하고 나머지 행이 빈 표의 조판이 N=8,000에서 0.81초, 32,000에서 11.8초로
+#: N²에 비례하고 65,535는 20초 안에 끝나지 않았다(ZIP 2KB). 10억은 약 12초다.
+HWPX_LAYOUT_MAX_ROW_SPAN_COST = 1_000_000_000
+#: 문단마다 (컨트롤 수)²을 더한 컨트롤 비용의 문서 전체 상한. 넘으면 조판하지 않고 흐름 보기만 낸다.
+#: 측정함(2026-12-17, 이 기계): 한 문단에 빈 표 500개면 0.23초, 5,000개면 15.1초로 개수²에 비례한다(떠 있는 개체마다 문단의
+#: 컨트롤을 모두 다시 본다). 1,600만(한 문단 4,000개)은 약 10초다.
+HWPX_LAYOUT_MAX_CONTROL_COST = 16_000_000
 
 
 def memory_limit_bytes(fmt: FormatCode | None) -> int:

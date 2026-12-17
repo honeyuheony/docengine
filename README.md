@@ -45,7 +45,7 @@
 | 확장자 | 형식 코드 | 문서 구조 읽기 | 쪽 보기 | 글자 인식(OCR) | 필요한 설치·외부 프로그램 |
 |---|---|---|---|---|---|
 | `.hwp`(한글 5.0) | `hwp5` | 직접 읽음 | 있음(내장 한글 조판 `engines/hwp_layout`으로 조판) | 문서 안 그림 | `hwp` extras |
-| `.hwpx` | `hwpx` | 직접 읽음 | 없음(조판 엔진 없음). 흐름 보기만 | 없음 | `hwp` extras |
+| `.hwpx` | `hwpx` | 직접 읽음 | 있음(`.hwp`와 같은 내장 한글 조판으로 조판). 쪽 정의가 없거나 글자 환산 크기(글자 수 + 문단 수 × 20)가 300만을 넘는 문서는 흐름 보기만 | 없음 | `hwp` extras |
 | `.pdf` | `pdf` | PDFium으로 글자·선을 읽고 규칙으로 제목·표·읽는 차례 복원 | 있음(PDF 자체) | 스캔 쪽과 문서 안 그림 | `pdf` extras |
 | `.docx` `.pptx` `.xlsx` | `docx` `pptx` `xlsx` | 직접 읽음. xlsx는 셀 격자도 냄 | LibreOffice로 조판(xlsx는 시트 탭 흐름 보기도 함께 담음) | 없음 | 쪽 보기에 LibreOffice |
 | `.doc` `.ppt` `.xls` | `doc` `ppt` `xls` | LibreOffice로 docx·pptx·xlsx로 바꾼 뒤 같은 엔진으로 읽음 | LibreOffice로 조판 | 없음 | LibreOffice 필수 |
@@ -274,7 +274,7 @@ curl -F file=@문서.hwp -F outputs=markdown http://127.0.0.1:8000/v1/convert
 
 ### 오프라인 컨테이너 이미지
 
-인터넷이 막힌 리눅스 기계에서는 묶음 폴더와 기반 이미지 `python:3.12-slim`만으로 서버 이미지를 빌드한다.
+인터넷이 막힌 리눅스 기계에서는 묶음 폴더와 기반 이미지(`python:3.12-slim` 또는 perl을 지운 Debian 13 기반 이미지)만으로 서버 이미지를 빌드한다.
 
 ```bash
 # (가) 준비: 인터넷이 되는 기계
@@ -284,13 +284,15 @@ uv run --python 3.12 python tools/build_offline_bundle.py --out docengine-server
 (cd docengine-server-bundle && sha256sum -c SHA256SUMS)
 docker build --network none --build-arg INCLUDE_LIBREOFFICE=1 --build-arg INCLUDE_OCR_MODELS=1 \
   -t docengine-server:0.0.6 docengine-server-bundle
+# perl을 지운 기반 이미지를 쓰면 --build-arg BASE_IMAGE=<이미지>를 더한다
 ```
 
-- 묶음에는 wheel, `tini`, LibreOffice 26.2.6.3(SHA-256 고정), 글꼴 6종, 선택 OCR 모델, `deploy/` 빌드 파일이 들어간다.
+- 묶음에는 wheel, `tini`, `perl-base`(버전과 SHA-256은 `bundle.json`의 `server_image.perl_base`), LibreOffice 26.2.6.3(SHA-256 고정), 글꼴 6종, 선택 OCR 모델, `deploy/` 빌드 파일이 들어간다.
 - 컨테이너는 비루트로 돌고, PID 1이 `tini`이며, `HEALTHCHECK`는 `/v1/ready`를 쓴다. 읽기 전용 루트(`--read-only` + `/tmp` tmpfs)로도 돈다.
-- 빌드는 `.deb` 설치를 마친 뒤 `perl-base`를 지우므로 완성된 이미지에는 perl이 없다. 기반 이미지는 원본 `python:3.12-slim`을 쓴다(perl을 미리 뺀 기반 이미지로는 LibreOffice `.deb` 설치 스크립트가 실패한다).
+- 기반에 perl이 없으면 묶음의 `perl-base`를 먼저 깔고, `.deb` 설치와 `perl-base` 제거를 한 `RUN` 안에서 끝낸 뒤 최종 단계가 파일 시스템을 한 층으로 편다. 그래서 두 기반 모두 완성 이미지의 최종 파일 시스템과 모든 층에 perl이 없다. 기반 층을 나눠 쓰지 못하므로 이미지마다 기반 층(약 178 MB)을 더 받는다.
+- 사내 반입 검사가 묶음 안의 `perl-base` `.deb`를 막으면 perl을 지운 기반 이미지로 빌드하는 방식은 쓸 수 없다. 그때는 원본 `python:3.12-slim`을 반입해 빌드하거나 완성 이미지를 반입한다.
 - `INCLUDE_LIBREOFFICE=0`으로 빌드하면 LibreOffice·글꼴 층이 빠지고 오피스 쪽 보기가 `RENDER_DEGRADED`로 동작한다. txt·html·md·csv는 경고 없이 흐름 보기만 낸다.
-- 한 명령 검증은 `deploy/verify.sh`다. 인스턴스당 메모리 산정식, 여러 인스턴스 운영 조건, 경보와 로그, 업그레이드·되돌리기는 [docs/ops/README.md](docs/ops/README.md)에 있다.
+- 한 명령 검증은 `deploy/verify.sh`다(`BASE_IMAGE` 환경 변수로 기반을 바꾸고, `docker save`로 모든 층 tar의 perl-base 파일을 검사한다). 인스턴스당 메모리 산정식, 여러 인스턴스 운영 조건, 경보와 로그, 업그레이드·되돌리기는 [docs/ops/README.md](docs/ops/README.md)에 있다.
 
 ## docparse 0.4.0 호환 계층
 
@@ -306,7 +308,7 @@ docker build --network none --build-arg INCLUDE_LIBREOFFICE=1 --build-arg INCLUD
 
 | 상한 | 기본값 | 넘으면 |
 |---|---|---|
-| 변환 프로세스 메모리(주소 공간) | 2,048MiB. hwp5 6,144MiB, docx 3,584MiB, 이미지 3,072MiB | `LIMIT_EXCEEDED` |
+| 변환 프로세스 메모리(주소 공간) | 2,048MiB. hwp5·hwpx 6,144MiB, docx 3,584MiB, 이미지 3,072MiB | `LIMIT_EXCEEDED` |
 | 처리 시간 | 엔진 240초, 서버 요청 300초 | `LIMIT_EXCEEDED`, 서버는 `TIMEOUT` |
 | 풀린 크기·기록 수·쪽 수 | 형식별 값(`src/docengine/engines/limits.py`) | `LIMIT_EXCEEDED` |
 | ZIP 멤버 수·압축비, XML 깊이 | 20,000개, 300배, 384단계 | `LIMIT_EXCEEDED`(중복 멤버 이름과 잘린 zip은 `CORRUPT`) |

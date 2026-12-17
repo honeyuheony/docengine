@@ -561,7 +561,8 @@ def test_req_srv_043_c4_1_a7_2_live_servers_match_all_five_contract_examples_acr
         assert "pages/0001.svg" not in xf_files and "flow.html" in xf_files
         assert json.loads(xf_files["head.json"]).get("view_signature") == "pm1:vo1:fl2"
 
-        # 4) hwpx: pm1:vo1:fl2
+        # 4) 쪽 정의가 없는 극소 hwpx는 조판하지 못해 흐름 보기로 끝난다: pm1:vo1:fl2
+        #    (쪽 정의가 있는 hwpx의 pm1:vo1은 test_req_eng_013_hwpx_pages가 본다)
         for fname, payload in (("sample.hwpx", hwpx_bytes),):
             st, raw = _http_post_multipart(f"{base_lo}/v1/convert", {"outputs": "package"}, {"file": (fname, payload)})
             assert st == 200

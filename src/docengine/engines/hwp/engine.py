@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 
 from docengine.engines.base import Engine, EngineContext, EngineOptions
@@ -21,7 +21,7 @@ from docengine.engines.hwp.binary import (
 )
 from docengine.engines.hwp.document import TreeBuilder, anchors_of, freeze
 from docengine.engines.hwp.figures import collect_figures
-from docengine.engines.hwp.pages import DocumentCache, LinePiece, convert_page
+from docengine.engines.hwp.pages import PageCollector, with_text_loss
 from docengine.engines.hwp.picture_ocr import OcrLoader, PictureReader, load_onnx_ocr, with_picture_text
 from docengine.engines.hwp_layout import Page as ScenePage
 from docengine.engines.hwp_layout import RenderOptions, render_pages
@@ -30,8 +30,6 @@ from docengine.errors import ErrorCode, ParseError, WarningCode
 from docengine.model import (
     RESULT_VERSION,
     SCHEMA_VERSION,
-    TEXT_BLOCK_KINDS,
-    Box,
     Canonical,
     Document,
     EngineInfo,
@@ -93,22 +91,14 @@ def convert(
         raise _parse_error(error) from error
     read_done = time.monotonic()
     builder = TreeBuilder(document)
-    pages: list[Page] = []
-    line_boxes: dict[str, dict[int, list[Box]]] = {}
-    cell_boxes: dict[str, dict[int, list[Box]]] = {}
-    drawn_boxes: dict[str, dict[int, list[Box]]] = {}
-    line_pieces: dict[str, list[LinePiece]] = {}
-    drawn: dict[str, int] = {}
-    images: dict[str, tuple[bytes, str]] = {}
-    cache = DocumentCache()
-    warnings: list[WarningRecord] = []
-    missing_images: dict[int, int] = {}
+    collected = PageCollector(builder.element_of, builder.cell_of)
+    pages, images, warnings = collected.pages, collected.images, collected.warnings
     pictures = PictureReader(
         load_ocr, layout=picture_layout, skip_furniture=None if ocr_furniture_pictures else builder.in_furniture
     )
 
     def add_page(scene: ScenePage) -> None:
-        converted = convert_page(scene, builder.element_of, builder.cell_of, cache)
+        converted = collected.convert(scene)
         page = converted.page
         if ocr_images:
             if guard is not None:
@@ -116,35 +106,11 @@ def convert(
             picture_runs = pictures.read_page(page, {**images, **converted.images})
             if picture_runs:
                 page = replace(page, items=(*page.items, *picture_runs))
-        pages.append(page)
-        for element, boxes in converted.line_boxes.items():
-            line_boxes.setdefault(element, {})[scene.number] = boxes
-        for element, boxes in converted.cell_boxes.items():
-            cell_boxes.setdefault(element, {})[scene.number] = boxes
-        for element, boxes in converted.drawn_boxes.items():
-            drawn_boxes.setdefault(element, {})[scene.number] = boxes
-        for element, pieces in converted.lines.items():
-            line_pieces.setdefault(element, []).extend(pieces)
-        for element, count in converted.drawn_chars.items():
-            drawn[element] = drawn.get(element, 0) + count
+        new_refs = collected.keep(scene, converted, page)
         if emit_image is not None:
             # 쪽 SVG의 href가 그림의 media type을 쓰므로 그림이 쪽보다 먼저 넘어가야 한다.
-            for ref, (image, media_type) in converted.images.items():
-                if ref not in images:
-                    emit_image(ref, image, media_type)
-        images.update(converted.images)
-        dropped_images = sum(kind == "image" for kind, _ in converted.dropped)
-        missing_images[scene.number] = len(scene.missing) + dropped_images
-        warnings.extend(
-            WarningRecord(
-                WarningCode.UNSUPPORTED_CONTROL, f"그리지 못한 개체 {missing.kind}: {missing.reason}", page=scene.number
-            )
-            for missing in scene.missing
-        )
-        warnings.extend(
-            WarningRecord(WarningCode.RENDER_DEGRADED, f"정본으로 옮기지 못한 {kind}: {reason}", page=scene.number)
-            for kind, reason in converted.dropped
-        )
+            for ref in new_refs:
+                emit_image(ref, *images[ref])
         if emit_page is not None:
             emit_page(page)
 
@@ -155,11 +121,13 @@ def convert(
         tree = builder.build()
     except ReaHwpError as error:
         raise _parse_error(error) from error
-    anchors = anchors_of([*tree.body, *tree.furniture, *tree.notes], line_boxes, cell_boxes, drawn_boxes)
+    anchors = anchors_of(
+        [*tree.body, *tree.furniture, *tree.notes], collected.line_boxes, collected.cell_boxes, collected.drawn_boxes
+    )
     body = Document(
-        body=tuple(freeze(node, anchors, line_pieces) for node in tree.body),
-        furniture=tuple(freeze(node, anchors, line_pieces) for node in tree.furniture),
-        notes=tuple(freeze(node, anchors, line_pieces) for node in tree.notes),
+        body=tuple(freeze(node, anchors, collected.line_pieces) for node in tree.body),
+        furniture=tuple(freeze(node, anchors, collected.line_pieces) for node in tree.furniture),
+        notes=tuple(freeze(node, anchors, collected.line_pieces) for node in tree.notes),
         key_values=(),
         text_loss_ratio=0.0,
     )
@@ -176,7 +144,7 @@ def convert(
         warnings.append(WarningRecord(WarningCode.OCR_USED, f"{pictures.ocr.name}로 그림 속 글을 읽었다"))
     header = document.header
     # 그림 속 글은 조판이 그린 글이 아니므로 글 손실률을 계산한 뒤에 붙인다.
-    finished = with_picture_text(_with_text_loss(body, drawn), pictures.children)
+    finished = with_picture_text(with_text_loss(body, collected.drawn_chars), pictures.children)
     canonical = Canonical(
         schema_version=SCHEMA_VERSION,
         result_version=RESULT_VERSION,
@@ -210,8 +178,12 @@ def convert(
         pages=tuple(pages),
         figures=collect_figures(pages, images, finished, pictures.texts if ocr_images else None),
     )
-    canonical = replace(canonical, breakage=page_signals(canonical, missing_images))
-    return Conversion(canonical, images)
+    return Conversion(with_breakage(canonical, collected.missing_images), images)
+
+
+def with_breakage(canonical: Canonical, missing_images: Mapping[int, int]) -> Canonical:
+    """쪽마다 깨짐 신호를 붙인다. 같은 조판을 쓰는 hwpx 엔진도 이 함수를 부른다."""
+    return replace(canonical, breakage=page_signals(canonical, missing_images))
 
 
 def _unmapped_pua(document: Document) -> list[WarningRecord]:
@@ -228,20 +200,6 @@ def _unmapped_pua(document: Document) -> list[WarningRecord]:
 def _is_pua(char: str) -> bool:
     code = ord(char)
     return 0xE000 <= code <= 0xF8FF or 0xF0000 <= code <= 0x10FFFD
-
-
-def _with_text_loss(document: Document, drawn: dict[str, int]) -> Document:
-    """본문·각주 문단의 공백 아닌 글자 중 쪽에 그리지 못한 비율. 머리말·꼬리말은 쪽마다 되풀이되므로 세지 않는다."""
-    expected = 0
-    painted = 0
-    for element in iter_all_elements(Document(document.body, (), document.notes, (), 0.0)):
-        if element.text and element.kind in TEXT_BLOCK_KINDS:
-            count = sum(1 for char in element.text if not char.isspace())
-            expected += count
-            # 문단 번호·자동 번호처럼 글에 없는 글자도 그려지므로 문단마다 글자 수를 넘지 않게 센다.
-            painted += min(drawn.get(element.id, 0), count)
-    ratio = max(0.0, 1.0 - painted / expected) if expected else 0.0
-    return Document(document.body, document.furniture, document.notes, document.key_values, round(ratio, 6))
 
 
 class HwpEngine(Engine):

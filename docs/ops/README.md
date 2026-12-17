@@ -20,13 +20,13 @@ uv run --python 3.12 python tools/build_offline_bundle.py \
 
 | 옵션 | 역할 |
 |---|---|
-| `--server-image` | 서버 실행에 필요한 파이썬 extras(`hwp`, `md`, `pdf`, `image`, `server`)의 wheel(점수판 전용 `bench` 제외), `python:3.12-slim`(Debian 13) 기준 `tini`·LibreOffice 런타임 라이브러리·글꼴 6종 `.deb`, TDF 공식 LibreOffice 26.2.6.3 deb tarball(SHA-256 고정), `deploy/` 빌드 파일(`Dockerfile`, `entrypoint.sh`, `healthcheck.py`)을 한 폴더에 모은다 |
+| `--server-image` | 서버 실행에 필요한 파이썬 extras(`hwp`, `md`, `pdf`, `image`, `server`)의 wheel(점수판 전용 `bench` 제외), `python:3.12-slim`(Debian 13) 기준 `tini`·`perl-base`·LibreOffice 런타임 라이브러리·글꼴 6종 `.deb`, TDF 공식 LibreOffice 26.2.6.3 deb tarball(SHA-256 고정), `deploy/` 빌드 파일(`Dockerfile`, `entrypoint.sh`, `healthcheck.py`)을 한 폴더에 모은다 |
 | `--ocr-models` | 그림·이미지 글자 인식용 PP-OCRv5 ONNX 모델 두 파일과 인식 문자 사전(`.yml`)을 `ocr-models/`에 함께 넣는다(고정 SHA-256 대조) |
 | `--skip-libreoffice` | `--server-image`에서 LibreOffice tarball과 런타임·글꼴 `.deb`를 뺀 소형 묶음을 만든다(`INCLUDE_LIBREOFFICE=0` 전용) |
-| `--base-image <이미지>` | `.deb`를 수집할 기반 이미지(기본값 `python:3.12-slim`). 운영 기계에 옮길 기반 이미지와 같은 판을 쓴다 |
+| `--base-image <이미지>` | `.deb`를 수집할 기반 이미지(기본값 `python:3.12-slim`). 운영 기계에 옮길 기반 이미지와 같은 Debian 버전을 쓴다. perl을 뺀 기반 이미지를 운영에 쓰더라도 여기에는 기본값(perl이 있는 원본)을 준다. perl을 뺀 이미지로 `.deb`를 수집하는 경우는 확인하지 못했다 |
 | `--libreoffice-tarball <경로>` | 이미 받아 둔 `LibreOffice_26.2.6.3_Linux_x86-64_deb.tar.gz`가 있으면 다시 받지 않고 고정 SHA-256(`fd0e8f8f2408dd2e5b90286e60f3f97cf566ba441cd48cfc5bcc68067303e0bc`)을 대조한 뒤 복사한다 |
 
-묶음 폴더에는 `wheelhouse/`, `requirements.txt`, `apt/init/`, `apt/libreoffice/`, `libreoffice/`, `ocr-models/`, `Dockerfile`, `entrypoint.sh`, `healthcheck.py`, `bundle.json`, `SHA256SUMS`, `INSTALL.md`, `compat_digest.py`가 생성된다. 모든 wheel 해시는 `uv.lock`에, LibreOffice 26.2.6.3 tarball과 OCR 모델 해시는 코드에 고정돼 있다.
+묶음 폴더에는 `wheelhouse/`, `requirements.txt`, `apt/init/`, `apt/perl/`, `apt/libreoffice/`, `libreoffice/`, `ocr-models/`, `Dockerfile`, `entrypoint.sh`, `healthcheck.py`, `bundle.json`, `SHA256SUMS`, `INSTALL.md`, `compat_digest.py`가 생성된다. 모든 wheel 해시는 `uv.lock`에, LibreOffice 26.2.6.3 tarball과 OCR 모델 해시는 코드에 고정돼 있다. `.deb`는 묶음을 만들 때 기반 이미지의 apt 저장소가 내는 버전을 받고, 그 버전과 SHA-256을 `bundle.json`(`server_image`)과 `SHA256SUMS`에 적어 고정한다.
 
 ### 1.2 반입과 해시 확인(인터넷이 막힌 기계)
 
@@ -39,7 +39,25 @@ sha256sum -c SHA256SUMS
 
 모든 줄이 `OK`여야 한다. 하나라도 `FAILED`이면 반입 도중 파일이 손상된 것이므로 묶음을 다시 옮긴다.
 
-기반 이미지는 `perl-base`가 들어 있는 원본 `python:3.12-slim`을 쓴다. `perl-base`를 미리 지운 기반 이미지를 `--build-arg BASE_IMAGE=<이미지>`로 넘기면 `INCLUDE_LIBREOFFICE=1` 빌드가 실패한다. LibreOffice 런타임 `.deb` 가운데 `x11-common`과 `fontconfig-config`의 설치 스크립트(postinst)가 debconf의 `/usr/share/debconf/frontend`(perl 스크립트)를 부르다가 종료 코드 127로 끝나고, 이 두 패키지에 기대는 `libice6`·`libsm6`·`libfontconfig1`·`fontconfig`·`libcairo2`도 설정되지 못한다. 대신 `deploy/Dockerfile`이 모든 `.deb` 설치를 마친 뒤 비루트 사용자로 바꾸기 직전에 `perl-base`를 지우므로, 완성된 이미지에는 `perl` 명령과 `perl-base` 패키지가 없다(6절). `perl-base`를 뺀 기반 이미지로 `INCLUDE_LIBREOFFICE=0` 이미지를 만드는 경우는 확인하지 못했다.
+기반 이미지는 둘 가운데 하나를 쓴다.
+
+- **원본 `python:3.12-slim`**: 기본값이다. 빌드 인자 없이 빌드한다.
+- **`perl-base`를 지운 Debian 13 기반 이미지**(사내에서 perl을 뺀 기반 이미지 등): `--build-arg BASE_IMAGE=<이미지>`로 넘긴다. `python:3.12-slim`처럼 `/usr/local/bin/python3`(CPython 3.12)이 있고 `apt-get`·`dpkg`가 남아 있는 이미지여야 한다.
+
+perl을 지운 기반에서도 빌드되는 이유와 방법은 다음과 같다. LibreOffice 런타임 `.deb` 가운데 `x11-common`과 `fontconfig-config`의 설치 스크립트(postinst)는 debconf의 `/usr/share/debconf/frontend`(첫 줄이 `#!/usr/bin/perl`인 perl 스크립트)를 부르므로, perl이 없으면 종료 코드 127로 끝나고 이 두 패키지에 기대는 `libice6`·`libsm6`·`libfontconfig1`·`fontconfig`·`libcairo2`도 설정되지 못한다. 그래서 `deploy/Dockerfile`은 `.deb`를 설치하는 `RUN` 하나 안에서 다음 순서로 일한다.
+
+1. 기반 이미지에 `perl` 명령이 없으면(`command -v perl` 실패) 묶음의 `apt/perl/perl-base_*.deb`를 `dpkg -i`로 먼저 깐다. perl이 있으면 이 단계를 건너뛴다.
+2. `tini`, (`INCLUDE_LIBREOFFICE=1`이면) LibreOffice 런타임 라이브러리·글꼴 6종·LibreOffice 26.2.6.3 `.deb`를 설치한다.
+3. `dpkg --purge --force-remove-essential --force-depends perl-base`로 perl-base를 지운다.
+
+세 단계가 한 `RUN`, 곧 한 층 안에서 끝나므로 perl 파일이 든 중간 층이 생기지 않는다. 이어서 최종 단계(`FROM scratch`)가 파일 시스템을 한 층으로 펴서, 기반 이미지가 원래 품고 있던 perl 층도 완성 이미지에 남지 않는다(1.3절). 이 규칙은 `INCLUDE_LIBREOFFICE=0`에서도 같다.
+
+묶음 안 `perl-base` `.deb`의 버전과 해시는 `bundle.json`의 `server_image.perl_base`(`version`, `file`, `sha256`)와 `SHA256SUMS`에 있다. 2026-12-17에 만든 묶음의 값은 `apt/perl/perl-base_5.40.1-6+deb13u1_amd64.deb`, SHA-256 `b795464137a0f4d443fc9284f4b93e883fb83883cb533adf300ac660807a352a`였다. Debian 보안 갱신이 나오면 이후 묶음의 버전이 바뀔 수 있으므로 반입한 묶음의 `bundle.json`으로 확인한다. 묶음 폴더는 빌드 중 읽기 전용으로 마운트(`RUN --mount=type=bind`)만 하고 이미지에 복사하지 않으므로, 이 `.deb` 파일 자체는 이미지에 들어가지 않는다.
+
+**perl을 지운 기반 이미지를 쓸 때 확인할 것**
+
+- **반입 검사**: 이 방식은 perl-base `.deb`를 묶음에 담아 사내로 들여온다. 사내 반입 검사가 묶음 안의 이 `.deb`를 막으면 이 방식은 쓸 수 없다. 그때는 원본 `python:3.12-slim`을 반입해 같은 묶음으로 빌드하거나(완성 이미지에는 perl이 없다), 인터넷이 되는 기계에서 빌드한 완성 이미지를 반입한다.
+- **ENV**: 최종 단계는 `FROM scratch`라서 기반 이미지의 Config(ENV·LABEL 등)를 물려받지 않는다. `deploy/Dockerfile` 최종 단계는 `python:3.12-slim`(3.12.16)의 ENV(`PATH`, `LANG`, `GPG_KEY`, `PYTHON_VERSION`, `PYTHON_SHA256`)를 다시 적는다. 사내 기반 이미지가 ENV(프록시, 인증서 경로, 시간대 등)를 더 정하거나 파이썬 버전이 다르면, 그 값을 최종 단계 `ENV`에 옮겨야 완성 이미지에 남는다. `PYTHON_VERSION`·`GPG_KEY`·`PYTHON_SHA256`은 표시용 값이고 서버 동작에는 쓰이지 않는다.
 
 ### 1.3 오프라인 빌드(`--network none`)와 빌드 인자
 
@@ -73,20 +91,36 @@ docker build --network none \
   --build-arg INCLUDE_OCR_MODELS=0 \
   -t docengine-server:0.0.2-minimal \
   docengine-server-bundle
+
+# 5) perl을 지운 사내 기반 이미지로 전체 구성(1.2절)
+docker build --network none \
+  --build-arg BASE_IMAGE=<perl 없는 기반 이미지> \
+  --build-arg INCLUDE_LIBREOFFICE=1 \
+  --build-arg INCLUDE_OCR_MODELS=1 \
+  -t docengine-server:0.0.2-full \
+  docengine-server-bundle
 ```
+
+빌드는 `wheel-builder`(가상환경과 wheel 설치), `runtime`(`.deb` 설치와 perl-base 제거, OCR 모델, 사용자), 최종 단계 세 단계로 이뤄진다. 최종 단계는 `FROM scratch`에서 `COPY --from=runtime / /`로 `runtime` 단계의 파일 시스템을 한 층으로 펴고 ENV·`USER`·`WORKDIR`·`EXPOSE`·`STOPSIGNAL`·`HEALTHCHECK`·`ENTRYPOINT`를 다시 적는다. 그래서 완성 이미지의 층은 파일 시스템 층과 `WORKDIR /tmp`가 만드는 4.1 kB 층 두 개다. 기반 이미지 층을 그대로 쓰지 않으므로 운영 기계에 기반 이미지가 이미 있어도 기반 층(약 178 MB)을 나눠 쓰지 못하고, 이미지마다 그만큼 더 받고 저장한다. 같은 묶음으로 같은 기계에서 잰 무캐시 빌드는 0.0.6 구조(설치 `RUN`이 나뉘고 층을 펴지 않는 구조)보다 10~12초 더 걸렸다(두 번씩 잰 값이 59.5·59.0초와 47.1·49.2초이고, 늘어난 시간은 대부분 한 층으로 내보내는 단계다). 빌드 때 `SecretsUsedInArgOrEnv ... (ENV "GPG_KEY")` 경고가 한 줄 나오는데, `GPG_KEY`는 CPython 배포 서명 공개키의 식별 값을 `python:3.12-slim`에서 옮겨 적은 것이라 비밀 값이 아니다.
 
 | 빌드 조합(`INCLUDE_LIBREOFFICE` / `INCLUDE_OCR_MODELS`) | 이미지 크기(Docker 표시) | 오피스 쪽 보기 | 이미지 OCR |
 |---|---:|---|---|
-| `1` / `1` (전체) | 1.87 GB | 내장 `soffice` 26.2.6.3 직접 조판 | 내장 `/opt/docengine/ocr-models` 사용 |
+| `1` / `1` (전체) | 1.85 GB | 내장 `soffice` 26.2.6.3 직접 조판 | 내장 `/opt/docengine/ocr-models` 사용 |
 | `1` / `0` (OCR 제외) | 1.84 GB | 내장 `soffice` 26.2.6.3 직접 조판 | 이미지 요청 `501 MISSING_COMPONENT`(런타임 마운트로 추가 가능) |
-| `0` / `1` (LO 제외) | 513 MB | `200 OK` + `RENDER_DEGRADED` 경고 + 흐름 보기(`flow.html`) | 내장 `/opt/docengine/ocr-models` 사용 |
+| `0` / `1` (LO 제외) | 501 MB | `200 OK` + `RENDER_DEGRADED` 경고 + 흐름 보기(`flow.html`) | 내장 `/opt/docengine/ocr-models` 사용 |
 | `0` / `0` (최소) | 482 MB | `200 OK` + `RENDER_DEGRADED` 경고 + 흐름 보기(`flow.html`) | `501 MISSING_COMPONENT` |
 
-한 명령으로 묶음 해시 대조 → `--network none` 빌드 → 이미지 안 `perl`·`perl-base` 없음 확인 → `--read-only` 기동 → `/v1/ready` 대기 → `hwp5`·`docx` 포함 짧은 동시 4 부하 및 `/v1/jobs` 왕복 → 정상 정지 및 컨테이너 `ExitCode=0` 확인까지 돌리려면 저장소의 `deploy/verify.sh`를 실행한다.
+전체(`1`/`1`)와 LO 제외(`0`/`1`) 크기는 층을 편 뒤 잰 값(1,854,208,856바이트와 perl 없는 기반의 500,678,302바이트)이고, 나머지 두 줄은 층을 펴기 전 구조로 잰 값이다.
+
+한 명령으로 묶음 해시 대조 → `--network none` 빌드 → 이미지 안 `perl`·`perl-base` 없음 확인 → `docker save`로 모든 층 tar 검사 → `--read-only` 기동 → `/v1/ready` 대기 → `hwp5`·`docx` 포함 짧은 동시 4 부하 및 `/v1/jobs` 왕복 → 정상 정지 및 컨테이너 `ExitCode=0` 확인까지 돌리려면 저장소의 `deploy/verify.sh`를 실행한다.
 
 ```bash
 deploy/verify.sh docengine-server-bundle docengine-server:verify
+# perl을 지운 기반 이미지로 검증
+BASE_IMAGE=<perl 없는 기반 이미지> deploy/verify.sh docengine-server-bundle docengine-server:verify-noperl
 ```
+
+`BASE_IMAGE`를 비워 두면 Dockerfile 기본값(`python:3.12-slim`)으로 빌드한다. 층 검사(`deploy/check_image_layers.py`)는 `docker save` 출력의 `manifest.json`이 적은 층 tar를 모두 읽어, 묶음 perl-base `.deb`의 파일 목록(625개)과 `usr/bin/perl`·`usr/share/doc/perl-base`·`var/lib/dpkg/info/perl-base.*` 경로가 어느 층에도 없는지 본다. 컨테이너 안 `command -v perl`은 최종 파일 시스템만 보므로, 위 층이 지운 표시(whiteout)로 가린 아래 층 파일은 이 검사로만 잡힌다. 층을 하나라도 읽지 못하면 통과로 세지 않고 실패한다.
 
 ## 2. 실행
 
@@ -181,20 +215,21 @@ docker stop -t 330 docengine-server
 | 형식 | 작업자 `RLIMIT_AS` 상한 | 근거(`limits.py`) | 이번 컨테이너 실측 최대치 |
 |---|---:|---|---|
 | `hwp5` | **6,144 MiB** | 16,384쪽 `sample_hwp__big_file.hwp` 엔진 VmPeak `4,174 MiB`의 약 1.5배 | 구성 (가) `sample_hwp__big_file.hwp` 16,384쪽 `200 OK`(`complete: true`, `134.4s`, cgroup `memory.peak` `3,893.55 MiB`, `oom_kill=0`) |
+| `hwpx` | **6,144 MiB** | `hwp5`와 같은 내장 한글 조판으로 쪽을 만든다. 조판하는 문서는 글자 환산 크기(글자 수 + 문단 수 × 20) 300만까지이고(`HWPX_LAYOUT_MAX_CHARS`), 넘으면 조판하지 않고 흐름 보기로 끝낸다 | 컨테이너에서는 측정하지 않음. 개발 기계 서버(`outputs=package,chunks,markdown`, `max_active=1`)에서 기준과 같은 크기의 지은 문서(2,500문단 295만 자, 1,464쪽) `200 OK` `127.6s`, 작업자 VmHWM `2,740 MiB`·VmPeak `3,023 MiB`. 기준을 넘는 문서는 흐름 보기로 `1.3~5.1s`, 작업자 VmHWM `189~346 MiB` |
 | `docx` | **3,584 MiB** | 1,867쪽 `govuk__UKGT_1.27.docx` 엔진 VmPeak `3,090 MiB` | `govuk__UKGT_1.27.docx` 1,867쪽 단독 `200 OK`(`complete: true`, `221.8s`, cgroup `memory.peak` `2,826.64 MiB`, `memory.current` 최대 `2,750.93 MiB`, `anon` `2,734.21 MiB`, `shmem` `129.77 MiB`, `oom_kill=0`) |
 | `image` | **3,072 MiB** | 10,000×15,000 PNG OCR 엔진 VmPeak `2,297 MiB`의 1.34배 | 8.33 MB 신문 PNG `200 OK`(`5.28s`, `OCR_USED`) |
-| 그 밖의 형식(기본: `pdf`, `pptx`, `xlsx`, `hwpx`, `odt` 등) | **2,048 MiB** | TH-61 단일 문서 RSS 2 GiB 기준(`StructuredRefs` 308쪽 xlsx `14.9s`·`numfmt.pptx` `0.61s`·`odt` `0.51s` 내장 `soffice` 정상 `200 OK`) | 동시 4 혼합 5분 `load` cgroup `memory.peak` `2,092.94 MiB`, `jobs` 5분 `2,366.68 MiB` |
+| 그 밖의 형식(기본: `pdf`, `pptx`, `xlsx`, `odt` 등) | **2,048 MiB** | TH-61 단일 문서 RSS 2 GiB 기준(`StructuredRefs` 308쪽 xlsx `14.9s`·`numfmt.pptx` `0.61s`·`odt` `0.51s` 내장 `soffice` 정상 `200 OK`) | 동시 4 혼합 5분 `load` cgroup `memory.peak` `2,092.94 MiB`, `jobs` 5분 `2,366.68 MiB` |
 
 ### 3.2 실측보다 상한 기준으로 잡아야 하는 이유
 
 정상 부하에서 컨테이너 cgroup `memory.peak`(내장 `soffice`·작업자·`/tmp` tmpfs·페이지 캐시 합계)는 동시 4 `load` 5분 `2,092.94 MiB`(16 GiB의 12.8%), `jobs` 5분 `2,366.68 MiB`(14.4%)로 산정식의 기준 예산 합보다 훨씬 작다. 그럼에도 컨테이너 메모리를 **평소 실측이 아니라 상한 기준 예산으로 잡아야 하는 이유**는 두 가지다.
 
-1. 깨졌거나 일부러 부풀린 입력 또는 초대형 정상 문서(`govuk__UKGT_1.27.docx` 단독 cgroup `memory.peak` `2,826.64 MiB`, `sample_hwp__big_file.hwp` 단독 `3,893.55 MiB`)가 `max_active`개 동시에 들어오면 실제 메모리도 각 작업자 상한 근처까지 올라갈 수 있다.
+1. 깨졌거나 일부러 부풀린 입력 또는 초대형 정상 문서(`govuk__UKGT_1.27.docx` 단독 cgroup `memory.peak` `2,826.64 MiB`, `sample_hwp__big_file.hwp` 단독 `3,893.55 MiB`)가 `max_active`개 동시에 들어오면 실제 메모리도 각 작업자 상한 근처까지 올라갈 수 있다. `hwpx`도 상한이 `hwp5`와 같은 `6,144 MiB`라서, 일부러 부풀린 2.1 MB `hwpx` 하나(메모리 폭탄 시험의 입력)가 `LIMIT_EXCEEDED`로 끝나기 전에 엔진 RSS가 `3,986 MiB`까지 오른다(개발 기계 명령줄 측정). 그래서 `hwpx` 작업자도 `hwp5`와 같이 작업자당 `6.0 GiB`로 산정한다.
 2. 컨테이너 cgroup 메모리 상한이 작업자 `RLIMIT_AS` 합보다 작으면, 개별 작업자가 `RLIMIT_AS`에 걸려 `LIMIT_EXCEEDED`로 안전하게 끝나기 전에 커널 OOM 킬러가 작동해 작업자나 서버 본체(`uvicorn`)를 강제 종료(`OOMKilled=true`)시킨다. 서버 본체가 죽으면 진행 중이던 다른 정상 요청과 `/v1/jobs` 결과가 한꺼번에 사라진다.
 
 ### 3.3 두 가지 운용 선택지: `(가)` 기본 상한 유지 vs `(나)` 전역 3,584 MiB
 
-`hwp5` 기본 상한(`6,144 MiB`)은 16,384쪽짜리 초대형 한글 문서(`sample_hwp__big_file.hwp`, 엔진 VmPeak `4,174 MiB`)까지 받기 위해 잡은 값이다. 반면 `DOCENGINE_MEMORY_LIMIT_MIB=3584`를 주면 **모든 형식(hwp5 포함)**의 상한이 `3,584 MiB`로 내려간다. 이 절충을 감추지 않고 두 선택지로 비교한다.
+`hwp5` 기본 상한(`6,144 MiB`)은 16,384쪽짜리 초대형 한글 문서(`sample_hwp__big_file.hwp`, 엔진 VmPeak `4,174 MiB`)까지 받기 위해 잡은 값이다. `hwpx`도 같은 조판을 써서 같은 상한이다. 다만 `hwpx`는 조판 전 크기 검사로 큰 문서를 흐름 보기로 돌리므로, 측정한 정상 문서의 작업자 최대 RSS는 `2,740 MiB`다(위 표). 크기 검사는 글자 환산 크기(글자 수 + 문단 수 × 20)가 300만(`HWPX_LAYOUT_MAX_CHARS`)을 넘는 `hwpx`를 조판하지 않고 흐름 보기와 `RENDER_DEGRADED` 경고로 끝낸다. 기준과 같은 크기의 지은 문서는 개발 기계 서버에서 `127.6s`·작업자 VmHWM `2,740 MiB`·VmPeak `3,023 MiB`(2,500문단 295만 자, 1,464쪽), `70.5s`·VmHWM `1,955 MiB`(62,500문단 175만 자, 1,525쪽)였고, 350만 문서는 `155.8s`로 서버 시간 상한 `300s`의 절반을 넘어 기준을 300만으로 두었다. 반면 `DOCENGINE_MEMORY_LIMIT_MIB=3584`를 주면 **모든 형식(hwp5 포함)**의 상한이 `3,584 MiB`로 내려간다. 이 절충을 감추지 않고 두 선택지로 비교한다.
 
 - **선택지 (가) 형식별 기본 상한 유지(`DOCENGINE_MEMORY_LIMIT_MIB` 미설정)**:
   - `hwp5` 상한이 `6,144 MiB`로 유지되므로 16,384쪽급 초대형 한글 문서도 정상 처리된다(실측: `sample_hwp__big_file.hwp` `outputs=package` `200 OK`, `complete: true`, 16,384쪽 559.9 MB, `134.4s`, cgroup `memory.peak` `3,893.55 MiB`, `oom_kill=0`).
@@ -203,6 +238,7 @@ docker stop -t 330 docengine-server
 - **선택지 (나) 전역 상한 축소(`DOCENGINE_MEMORY_LIMIT_MIB=3584`)**:
   - 모든 형식 작업자 상한이 `3,584 MiB`(3.5 GiB)로 통일되므로 16 GiB 컨테이너에서 **`max_active=4`**의 기준 예산 합(`0.5 + 4×3.5 + 1.0 + 0.5 = 16.0 GiB`, tmpfs 별도 여유 없음)을 맞출 수 있다. 다만 위 3.1절에서 적은 세 가지 추가 요인(`soffice` 병행·`/tmp` tmpfs·대형 동시 업로드)이 최악으로 겹치면 16 GiB를 넘을 수 있으므로 절대 OOM-free 보장은 아니며, 이번 동시 4 `load`·`hostile`·`jobs`·`big_file` 실측에서는 `oom_kill=0`이었다.
   - `docx`(1,867쪽 `govuk__UKGT_1.27.docx` 포함), `image`(OCR 포함), 일반 대형 HWP(`exam_kor.hwp` 10.4 MB, VmPeak `416 MiB` 등)는 모두 정상 처리된다.
+  - 조판 크기 기준 안의 `hwpx`는 측정한 작업자 VmPeak가 최대 `3,023 MiB`라 `3,584 MiB` 안이다. 전역 상한을 `3,072 MiB` 이하로 내리면 기준에 가까운 큰 `hwpx`가 `LIMIT_EXCEEDED`로 끝날 수 있다(이 조합은 측정하지 않았다).
   - 대신 엔진 VmPeak가 `3,584 MiB`를 넘는 초대형 HWP(`sample_hwp__big_file.hwp`, 16,384쪽, 10.6 MB, VmPeak `4,174 MiB`)는 OOM 대신 `LIMIT_EXCEEDED`로 실패한다(실측: `outputs=package` 요청 시 첫 쪽 스트리밍 뒤 패키지 끝 `error.json`으로 `LIMIT_EXCEEDED`, `complete: false`, `133.1s`, cgroup `memory.peak` `3,991.11 MiB`, `oom_kill=0`·`OOMKilled=false`로 컨테이너와 풀은 정상 유지).
 
 ### 3.4 호스트·컨테이너 크기별 권장 설정표
@@ -211,9 +247,9 @@ docker stop -t 330 docengine-server
 
 | 자원 규격 | 운용 선택지 | `max_active` | `max_waiting` | `DOCENGINE_MEMORY_LIMIT_MIB` | `job_store_max_bytes` | 업로드 대기분 예산 | 기준 예산 합(여유) | 비고 |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| **4 vCPU · 8 GiB** | (가) 기본 상한 유지(초대형 HWP 포함) | `1` | `8` | 미설정(`hwp5` 6,144) | `512 MiB` | `512 MiB` | `7.5 GiB` (여유 `0.5 GiB`) | 16,384쪽 HWP 허용, 동시성 1 |
+| **4 vCPU · 8 GiB** | (가) 기본 상한 유지(초대형 HWP 포함) | `1` | `8` | 미설정(`hwp5`·`hwpx` 6,144) | `512 MiB` | `512 MiB` | `7.5 GiB` (여유 `0.5 GiB`) | 16,384쪽 HWP 허용, 동시성 1 |
 | **4 vCPU · 8 GiB** | (나) 전역 상한 축소(일반 문서·OCR) | `2` | `8` | `3072` (또는 `2560`) | `512 MiB` | `512 MiB` | `7.5 GiB` (`6.5 GiB`) | 1,867쪽급 초대형 docx·초대형 HWP 제외 시 동시성 2 확보(검증자 2분 `load`·`hostile` 실측 peak `1,437 MiB`, OOM 0) |
-| **8 vCPU · 16 GiB** | (가) 기본 상한 유지(초대형 HWP 포함) | `2` | `16` | 미설정(`hwp5` 6,144) | `1,024 MiB` | `1,024 MiB` | `14.5 GiB` (여유 `1.5 GiB`) | 16,384쪽 HWP 포함 전 형식 처리, tmpfs 여유 1.5 GiB |
+| **8 vCPU · 16 GiB** | (가) 기본 상한 유지(초대형 HWP 포함) | `2` | `16` | 미설정(`hwp5`·`hwpx` 6,144) | `1,024 MiB` | `1,024 MiB` | `14.5 GiB` (여유 `1.5 GiB`) | 16,384쪽 HWP 포함 전 형식 처리, tmpfs 여유 1.5 GiB |
 | **8 vCPU · 16 GiB** | (나) 전역 상한 축소(높은 처리량) | `4` | `32` | `3584` | `1,024 MiB` | `512 MiB` | `16.0 GiB` (여유 `0 GiB`) | 이번 5분 `load`·`hostile`·`jobs` 실측 구성(peak `2,367 MiB`, OOM 0). 초대형 HWP(`big_file`)는 `LIMIT_EXCEEDED`. 대형 업로드·오피스 동시 집중이 잦으면 `max_waiting`을 줄이거나 메모리를 18~20 GiB로 늘린다 |
 
 > [!NOTE]
@@ -348,7 +384,8 @@ print(f"zombies={zombies} soffice={soffice}")
 ## 6. 보안
 
 - **요청 서명(HMAC-SHA256)**: 환경 변수 `DOCENGINE_HMAC_SECRET`(또는 파이썬 코드의 `ServerConfig.hmac_secret`)에 비밀 값을 주면 본문을 보내는 `POST /v1/convert`, `/v1/jobs`, `/v1/render`, `/v1/locate`에서 `X-Docengine-Signature` 헤더(요청 원본 바이트의 HMAC-SHA256 16진 소문자)를 검증해 서명이 없거나 맞지 않는 요청을 `401 UNAUTHORIZED`로 거절한다. `DOCENGINE_HMAC_SECRET`이 미설정이거나 빈 문자열(`""`)이면 서명 검사를 하지 않으며, 값이 있으면 공백만 있는 값도 포함해 앞뒤 공백을 자르지 않고 UTF-8 바이트 그대로 쓴다. 명령줄 인자(`ps` 출력 노출 방지)는 두지 않으며, 비밀 값은 시작·접근·오류 로그, `/v1/health`, `/metrics`, `ServerConfig` 문자열 표현(`repr`) 어디에도 출력하지 않는다. 작업자 프로세스와 그 자식 `soffice`를 띄울 때는 환경에서 `DOCENGINE_HMAC_SECRET`을 빼지만, 서버 부모 프로세스 환경에는 남는다. 컨테이너에서는 이미지나 저장소에 비밀 값을 넣지 말고 런타임 환경 변수(`docker run -e`, Kubernetes `Secret`)로 주입하며, 필요하면 앞단 리버스 프록시·API 게이트웨이 인증과 함께 쓴다.
-- **`perl-base` 제거**: 파이썬 서버는 perl을 쓰지 않지만 `python:3.12-slim`에는 필수 패키지 `perl-base`가 들어 있어, perl 취약점(CVE)을 이유로 이미지 반입 검사에서 걸릴 수 있다. `deploy/Dockerfile`은 LibreOffice·글꼴·`tini` `.deb` 설치를 모두 마친 뒤 `dpkg --purge --force-remove-essential --force-depends perl-base`로 지우고, `deploy/verify.sh`는 빌드한 이미지에 `perl` 명령이나 `perl-base` 패키지가 남아 있으면 실패한다. 제거 뒤에도 `soffice`·`hwp5`·`docx` 변환과 `apt-get check`(root)가 통과한다. 이미지 안에서 `apt-get`·`dpkg`로 패키지를 더 설치하면 debconf를 쓰는 설치 스크립트가 perl이 없어 실패할 수 있으므로, 패키지를 더 넣으려면 `deploy/Dockerfile`의 제거 단계 앞에 넣고 묶음을 다시 만든다.
+- **`perl-base` 제거**: 파이썬 서버는 perl을 쓰지 않지만 `python:3.12-slim`에는 필수 패키지 `perl-base`가 들어 있어, perl 취약점(CVE)을 이유로 이미지 반입 검사에서 걸릴 수 있다. `deploy/Dockerfile`은 `.deb` 설치를 모두 마친 같은 `RUN` 안에서 `dpkg --purge --force-remove-essential --force-depends perl-base`로 지우고, 최종 단계에서 파일 시스템을 한 층으로 펴서 기반 이미지 층에 있던 perl 파일도 남기지 않는다. 그래서 반입 검사가 최종 파일 시스템만 보든 층 tar를 하나씩 보든 완성 이미지에는 perl이 없다. `deploy/verify.sh`는 빌드한 이미지에 `perl` 명령이나 `perl-base` 패키지가 남아 있거나, 어느 층 tar에든 perl-base 파일이 있으면 실패한다. 원본 `python:3.12-slim`과 perl을 지운 기반 모두 제거 뒤에 `soffice`·`hwp5`·`docx` 변환이 통과한다. 이미지 안에서 `apt-get`·`dpkg`로 패키지를 더 설치하면 debconf를 쓰는 설치 스크립트가 perl이 없어 실패할 수 있으므로, 패키지를 더 넣으려면 `deploy/Dockerfile`의 같은 `RUN` 안, perl-base 제거 앞에 넣고 묶음을 다시 만든다.
+- **묶음 안 `perl-base` `.deb`**: 묶음 폴더의 `apt/perl/`에는 perl을 지운 기반 이미지에서 빌드하는 동안만 쓰는 perl-base `.deb`가 들어 있다(1.2절). 이 파일은 이미지에 들어가지 않지만 묶음을 옮기고 보관하는 동안 남는다. 사내 반입 검사가 묶음 폴더를 검사해 이 `.deb`를 막으면 perl을 지운 기반 이미지로 빌드하는 방식은 쓸 수 없다.
 - **네트워크 격리**: docengine 컨테이너는 실행 중 외부 인터넷에 접속할 필요가 전혀 없다(OCR 모델·글꼴·LibreOffice 모두 내장, LibreOffice 프로필에 `BlockUntrustedRefererLinks=true`와 매크로 실행 금지 설정 포함). Docker 내부 전용 네트워크(`docker network create --internal`, `deploy/compose.yaml`의 `internal: true`)나 Kubernetes `NetworkPolicy`로 외부 egress를 차단하기를 권장한다.
 - **최소 권한·읽기 전용**: 기본 비루트 사용자(`10001:10001`)를 유지하고 `--read-only`, `--tmpfs /tmp:rw,nosuid,size=2g`, `--security-opt no-new-privileges:true`, `--cap-drop ALL`로 실행한다.
 - **샌드박스 런타임(선택, 확인하지 못함)**: 외부에서 들어오는 비신뢰 문서를 커널 수준에서 더 강하게 격리해야 하면 gVisor(`runsc`)나 Kata Containers 같은 샌드박스 런타임을 고려할 수 있다. 다만 이 저장소에서는 gVisor·Kata 환경에서 `RLIMIT_AS`와 LibreOffice 동작을 직접 확인하지 못했다.
@@ -377,7 +414,7 @@ print(f"zombies={zombies} soffice={soffice}")
 - `parse_signature`: `s<SCHEMA_VERSION>:dm<document_model>:ocr<검출8자리+인식8자리|off>`(OCR이 켜진 요청에 한해 `:nofurn`, `:playout` 접미사 포함).
 - `view_signature`:
   - `GET /v1/health`는 기본 서명 `pm<page_model>:vo<VIEW_OUTPUT_VERSION>`(현재 `pm1:vo1`)을 유지하고, 오피스 조판기 가용 상태 `office_renderer`(`"libreoffice"` 또는 `"none"`), 서버 시작 시 1회 확인한 `libreoffice_version`(예 `"26.2.6.3"`, 없거나 조판기가 꺼져 있으면 `null`), 흐름 보기 판 `flow_view_version`(정수, 현재 `2`)을 별도 키로 낸다.
-  - 서버가 내보내는 패키지 `head.json`의 `view_signature`는 문서별로 접미사를 붙인다. 기본 `pm<page_model>:vo<VIEW_OUTPUT_VERSION>` 뒤에 패키지에 `flow.html`이 들어가면 `:fl<FLOW_VIEW_VERSION>`, 그 문서의 쪽을 LibreOffice 조판으로 실제로 만들었으면 `:lo<주판>.<부판>`을 차례로 붙인다(예: `hwp5`·`pdf`·이미지 `pm1:vo1`, LibreOffice `docx`·`pptx`·`odt`·`odp`·`txt`·`html`·`md` 및 변환 뒤 조판한 `doc`·`ppt`·`xls` `pm1:vo1:lo26.2`, 인쇄 영역이 있는 `xlsx`·`ods`와 `csv` `pm1:vo1:fl2:lo26.2`, `hwpx` 및 인쇄 영역 없는 `xlsx`·`ods`·`xls` `pm1:vo1:fl2`, 조판기가 없거나 꺼진 오피스 문서와 `txt`·`html`·`md`·`csv` `pm1:vo1:fl2`).
+  - 서버가 내보내는 패키지 `head.json`의 `view_signature`는 문서별로 접미사를 붙인다. 기본 `pm<page_model>:vo<VIEW_OUTPUT_VERSION>` 뒤에 패키지에 `flow.html`이 들어가면 `:fl<FLOW_VIEW_VERSION>`, 그 문서의 쪽을 LibreOffice 조판으로 실제로 만들었으면 `:lo<주판>.<부판>`을 차례로 붙인다(예: `hwp5`·`hwpx`·`pdf`·이미지 `pm1:vo1`, LibreOffice `docx`·`pptx`·`odt`·`odp`·`txt`·`html`·`md` 및 변환 뒤 조판한 `doc`·`ppt`·`xls` `pm1:vo1:lo26.2`, 인쇄 영역이 있는 `xlsx`·`ods`와 `csv` `pm1:vo1:fl2:lo26.2`, 조판하지 못한 `hwpx`, 인쇄 영역 없는 `xlsx`·`ods`·`xls` `pm1:vo1:fl2`, 조판기가 없거나 꺼진 오피스 문서와 `txt`·`html`·`md`·`csv` `pm1:vo1:fl2`).
   - LibreOffice가 설치돼 있어도 개별 문서의 쪽 조판이 실패해 0쪽으로 내려간 오피스 문서(`docx`·`pptx`·`xlsx` 변환을 마친 뒤 쪽 조판만 실패한 `doc`·`ppt`·`xls` 포함)는 `RENDER_DEGRADED` 경고와 함께 `:lo` 없이 `pm1:vo1:fl2`가 된다(`doc`·`ppt`·`xls`는 LibreOffice가 없거나 꺼졌거나 OOXML 변환 자체가 실패할 때만 `MISSING_COMPONENT` 오류로 종료). 반대로 1쪽 이상 만든 뒤 PDF 변환 도중 부분 실패한 문서는 정본 `engine_log`에 `layout_backend`를 남겨 스트리밍·보관·작업 경로 모두 실제 조판 판(`:lo<주판>.<부판>`)을 유지한다.
   - LibreOffice로 조판했더라도 실행 결과나 PDF 메타데이터에서 주·부 판 숫자(`<정수>.<정수>`)를 읽지 못한 경우(`unknown` 등)에는 `:lo` 접미사를 붙이지 않는다(쪽 전용은 `pm1:vo1`, 흐름 보기가 함께 있으면 `pm1:vo1:fl2`). 이 경우 추후 LibreOffice 판을 올려도 서명 비교만으로는 재처리 대상으로 잡히지 않는다.
   - 따라서 0.0.4의 「`health`의 두 서명 = 새 필드 없는 패키지 `head.json`의 두 서명」 규칙은 `hwp5`·`pdf`·이미지 문서에서 그대로 성립하고, 흐름 보기나 LibreOffice 조판을 거치는 문서는 위 접미사만큼 다르다.
@@ -424,3 +461,4 @@ OCR 모델 파일을 교체하거나 `DOCENGINE_OCR_MODEL_DIR`을 비우면 판 
 - **Kubernetes 실기 클러스터**: `deploy/k8s-deployment.yaml`은 작성만 했고 실제 클러스터에 적용해 확인하지 못했다.
 - **Docker Compose 실운영**: `deploy/compose.yaml`은 `docker compose config` 문법 검사만 통과시켰고 `docker compose up`으로 장시간 실행하지는 않았다.
 - **샌드박스 런타임(gVisor·Kata)**: 실행하지 못했다.
+- **사내 perl 제거 기반 이미지와 반입 검사**: perl을 지운 기반은 `python:3.12-slim`에서 `perl-base`만 지운 이미지로 실험했다. 사내의 실제 기반 이미지(다른 패키지를 더 빼거나 넣었을 수 있음)로 빌드하지 못했고, 사내 반입 검사가 묶음 안 perl-base `.deb`나 완성 이미지를 통과시키는지도 확인하지 못했다.
