@@ -902,6 +902,11 @@ def test_req_eng_022_heading_that_starts_with_a_date_stays_a_heading() -> None:
     assert _headings_of((100, "March 2031 Review", 15, "helv")) == ["March 2031 Review"]
 
 
+def test_req_eng_022_word_that_starts_like_a_month_before_a_year_stays_a_heading() -> None:
+    words = [(100, "Market 2031", 15, "helv"), (200, "Decision 2031", 15, "helv"), (300, "Juniors 2031", 15, "helv")]
+    assert _headings_of(*words) == ["Market 2031", "Decision 2031", "Juniors 2031"]
+
+
 def _row_of(
     y: float, size: float, texts: tuple[str, ...], pitch: float = 180
 ) -> list[tuple[float, float, str, float, str]]:

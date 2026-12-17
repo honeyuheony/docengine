@@ -121,8 +121,10 @@ _BARE_NUMBER = re.compile(r"\s*(?:\d{1,3}|[IVXLC]{1,6})\.?\s*")
 _CHAPTER_NUMBER_SIZE_RATIO = 1.5
 _CHAPTER_NUMBER_GAP_RATIO = 2.0
 #: 달 이름과 해만 적힌 글(「June 2023」「30 June 2023」)은 표지·머리말의 날짜다. 숫자와 「년·월·일」만 있는 날짜는 can_be_heading이 숫자 위주 글로 거른다.
+#: 달 이름과 약자만 열거한다. 약자 뒤 아무 글자나 받으면 「Market 2025」「Decision 2024」 같은 제목이 날짜가 된다.
 _DATE_ONLY = re.compile(
-    r"\s*(?:\d{1,2}\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(?:\d{1,2},?\s+)?\d{4}\s*",
+    r"\s*(?:\d{1,2}\s+)?(?:january|february|march|april|may|june|july|august|september|october|november|december"
+    r"|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\.?\s+(?:\d{1,2},?\s+)?\d{4}\s*",
     re.IGNORECASE,
 )
 #: 대문자 제목 줄로 보는 최소 글자 수. 검증 안 됨: 「A.」「II」 같은 표지를 빼려는 값이다.
