@@ -287,10 +287,11 @@ docker build --network none --build-arg INCLUDE_LIBREOFFICE=1 --build-arg INCLUD
 # perl을 지운 기반 이미지를 쓰면 --build-arg BASE_IMAGE=<이미지>를 더한다
 ```
 
-- 묶음에는 wheel, `tini`, `perl-base`(버전과 SHA-256은 `bundle.json`의 `server_image.perl_base`), LibreOffice 26.2.6.3(SHA-256 고정), 글꼴 6종, 선택 OCR 모델, `deploy/` 빌드 파일이 들어간다.
+- 묶음에는 wheel, `tini`, `perl-base`(버전과 SHA-256은 `bundle.json`의 `server_image.perl_base`), LibreOffice 26.2.6.3 `.deb`(원본 tarball SHA-256을 대조한 뒤 tarball에서 꺼낸 `.deb`만 담는다), 글꼴 6종, 선택 OCR 모델, `deploy/` 빌드 파일이 들어간다.
 - 컨테이너는 비루트로 돌고, PID 1이 `tini`이며, `HEALTHCHECK`는 `/v1/ready`를 쓴다. 읽기 전용 루트(`--read-only` + `/tmp` tmpfs)로도 돈다.
 - 기반에 perl이 없으면 묶음의 `perl-base`를 먼저 깔고, `.deb` 설치와 `perl-base` 제거를 한 `RUN` 안에서 끝낸 뒤 최종 단계가 파일 시스템을 한 층으로 편다. 그래서 두 기반 모두 완성 이미지의 최종 파일 시스템과 모든 층에 perl이 없다. 기반 층을 나눠 쓰지 못하므로 이미지마다 기반 층(약 178 MB)을 더 받는다.
-- 사내 반입 검사가 묶음 안의 `perl-base` `.deb`를 막으면 perl을 지운 기반 이미지로 빌드하는 방식은 쓸 수 없다. 그때는 원본 `python:3.12-slim`을 반입해 빌드하거나 완성 이미지를 반입한다.
+- 묶음에는 확장자 없는 파일이 최상위 `Dockerfile` 하나뿐이고(해시 목록은 `SHA256SUMS.txt`), 시스템 `libxml2` `.deb`는 넣지 않는다(LibreOffice는 내장 `libxml2.so.16`을 쓴다). 사내 반입 검사 정책에 맞춘 구성이며 규칙과 근거는 [docs/ops/README.md](docs/ops/README.md) 1.1절에 있다.
+- `--server-image` 묶음에는 기반 이미지와 관계없이 `perl-base` `.deb`가 들어간다. 사내 반입 검사가 이 `.deb`를 막으면 같은 묶음은 반입할 수 없으므로 완성 이미지를 반입한다.
 - `INCLUDE_LIBREOFFICE=0`으로 빌드하면 LibreOffice·글꼴 층이 빠지고 오피스 쪽 보기가 `RENDER_DEGRADED`로 동작한다.
 - 한 명령 검증은 `deploy/verify.sh`다(`BASE_IMAGE` 환경 변수로 기반을 바꾸고, `docker save`로 모든 층 tar의 perl-base 파일을 검사한다). 인스턴스당 메모리 산정식, 여러 인스턴스 운영 조건, 경보와 로그, 업그레이드·되돌리기는 [docs/ops/README.md](docs/ops/README.md)에 있다.
 

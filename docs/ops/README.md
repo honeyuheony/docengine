@@ -28,7 +28,9 @@ uv run --python 3.12 python tools/build_offline_bundle.py \
 
 묶음 폴더에는 `wheelhouse/`, `requirements.txt`, `apt/init/`, `apt/perl/`, `apt/libreoffice/`, `libreoffice/DEBS/`, `ocr-models/`, `Dockerfile`, `entrypoint.sh`, `healthcheck.py`, `bundle.json`, `SHA256SUMS.txt`, `INSTALL.md`, `compat_digest.py`가 생성된다. 모든 wheel 해시는 `uv.lock`에, LibreOffice 26.2.6.3 tarball과 OCR 모델 해시는 코드에 고정돼 있다. LibreOffice는 tarball을 묶음 밖 임시 폴더에 받아 SHA-256을 대조한 뒤 `DEBS/*.deb`만 `libreoffice/DEBS/`로 꺼내 담고, tarball 자체와 `readmes/` 등 나머지 항목은 담지 않는다. 꺼낸 `.deb`마다 SHA-256이 `SHA256SUMS.txt`와 `bundle.json`의 `server_image.libreoffice.libreoffice_debs`에 들어가고, 원본 tarball의 이름·SHA-256·출처는 `server_image.libreoffice.source_tarball`에 남는다. 빌드 중 `deploy/Dockerfile`은 `libreoffice/DEBS/*.deb`를 `SHA256SUMS.txt`의 해당 줄과 다시 대조하고(파일 수와 해시) 설치한다.
 
-사내 반입 검사는 확장자 없는 파일을 분류할 수 없는 파일로 보고 묶음을 막는다. 그래서 도구는 묶음을 다 만든 뒤 묶음 폴더의 모든 파일 이름을 보고, 확장자 없는 파일이 최상위 `Dockerfile` 하나뿐이 아니면 종료 코드 1로 실패한다. `Dockerfile`은 빌드 파일이라 반입 정책에서 따지지 않는다는 운영자 판단에 따라 예외로 둔다. 검사 범위는 묶음 폴더의 파일 이름까지이고 `.whl`·`.deb` 같은 압축 파일 안은 보지 않는다. wheel 안 `METADATA`·`WHEEL`·`RECORD`와 `.deb` 안 설치 파일은 각 패키지 규격이 정한 이름이라 바꿀 수 없고, 2026-12-17 반입 검사에서 `.whl`·`.deb`가 든 묶음은 본검사를 통과했으며 확장자 없는 파일로 지적받은 것은 해시 목록(당시 이름 `SHA256SUMS`)과 LibreOffice tarball 안 `readmes/README_en-US` 둘뿐이었다. `.deb`는 묶음을 만들 때 기반 이미지의 apt 저장소가 내는 버전을 받고, 그 버전과 SHA-256을 `bundle.json`(`server_image`)과 `SHA256SUMS.txt`에 적어 고정한다.
+사내 반입 검사는 확장자 없는 파일을 분류할 수 없는 파일로 보고 묶음을 막는다. 그래서 도구는 묶음을 다 만든 뒤 묶음 폴더의 모든 파일 이름을 보고, 확장자 없는 파일이 최상위 `Dockerfile` 하나뿐이 아니면 종료 코드 1로 실패한다. `Dockerfile`은 빌드 파일이라 반입 정책에서 따지지 않는다는 운영자 판단에 따라 예외로 둔다. 검사 범위는 묶음 폴더의 파일 이름까지이고 `.whl`·`.deb` 같은 압축 파일 안은 보지 않는다. wheel 안 `METADATA`·`WHEEL`·`RECORD`와 `.deb` 안 설치 파일은 각 패키지 규격이 정한 이름이라 바꿀 수 없고, 2026-12-17 반입 검사에서 `.whl`·`.deb`가 든 묶음은 본검사를 통과했으며 확장자 없는 파일로 지적받은 것은 해시 목록(당시 이름 `SHA256SUMS`)과 LibreOffice tarball 안 `readmes/README_en-US` 둘뿐이었다.
+
+LibreOffice 런타임 `.deb` 목록에는 Debian 13 시스템 `libxml2`를 넣지 않는다. 같은 반입 검사에서 `libxml2_2.12.7+dfsg+really2.9.14-2.1+deb13u3` 하나가 취약점(CRITICAL 1건, HIGH 6건)으로 묶음을 막았고, LibreOffice 26.2.6.3은 자체 `program/libxml2.so.16`을 쓴다. 2026-12-17 완성 이미지 두 개(두 기반)의 ELF 파일 1,129개에 `ldd`를 돌려 시스템 `libxml2.so.2`를 찾는 파일이 0개임을 확인했다. apt가 다른 패키지의 의존으로 `libxml2` `.deb`를 끌어오면 도구는 묶음을 만들지 않고 실패한다. `.deb`는 묶음을 만들 때 기반 이미지의 apt 저장소가 내는 버전을 받고, 그 버전과 SHA-256을 `bundle.json`(`server_image`)과 `SHA256SUMS.txt`에 적어 고정한다.
 
 ### 1.2 반입과 해시 확인(인터넷이 막힌 기계)
 
@@ -58,7 +60,7 @@ perl을 지운 기반에서도 빌드되는 이유와 방법은 다음과 같다
 
 **perl을 지운 기반 이미지를 쓸 때 확인할 것**
 
-- **반입 검사**: 이 방식은 perl-base `.deb`를 묶음에 담아 사내로 들여온다. 사내 반입 검사가 묶음 안의 이 `.deb`를 막으면 이 방식은 쓸 수 없다. 그때는 원본 `python:3.12-slim`을 반입해 같은 묶음으로 빌드하거나(완성 이미지에는 perl이 없다), 인터넷이 되는 기계에서 빌드한 완성 이미지를 반입한다.
+- **반입 검사**: 이 방식은 perl-base `.deb`를 묶음에 담아 사내로 들여온다. 2026-12-17 사내 반입 검사의 패키지 취약점 검사에서 perl-base 5.40.1-6+deb13u1 `.deb`가 든 묶음은 검출 0건으로 통과했다. 이후 반입 검사가 이 `.deb`를 막으면, `--server-image` 묶음에는 기반 이미지와 관계없이 perl-base `.deb`가 늘 들어가므로 원본 `python:3.12-slim`으로 빌드하더라도 같은 묶음은 반입할 수 없다. 그때는 인터넷이 되는 기계에서 빌드한 완성 이미지를 반입한다(완성 이미지의 모든 층에 perl이 없다).
 - **ENV**: 최종 단계는 `FROM scratch`라서 기반 이미지의 Config(ENV·LABEL 등)를 물려받지 않는다. `deploy/Dockerfile` 최종 단계는 `python:3.12-slim`(3.12.16)의 ENV(`PATH`, `LANG`, `GPG_KEY`, `PYTHON_VERSION`, `PYTHON_SHA256`)를 다시 적는다. 사내 기반 이미지가 ENV(프록시, 인증서 경로, 시간대 등)를 더 정하거나 파이썬 버전이 다르면, 그 값을 최종 단계 `ENV`에 옮겨야 완성 이미지에 남는다. `PYTHON_VERSION`·`GPG_KEY`·`PYTHON_SHA256`은 표시용 값이고 서버 동작에는 쓰이지 않는다.
 
 ### 1.3 오프라인 빌드(`--network none`)와 빌드 인자
@@ -112,7 +114,7 @@ docker build --network none \
 | `0` / `1` (LO 제외) | 501 MB | `200 OK` + `RENDER_DEGRADED` 경고 + 흐름 보기(`flow.html`) | 내장 `/opt/docengine/ocr-models` 사용 |
 | `0` / `0` (최소) | 482 MB | `200 OK` + `RENDER_DEGRADED` 경고 + 흐름 보기(`flow.html`) | `501 MISSING_COMPONENT` |
 
-전체(`1`/`1`)와 LO 제외(`0`/`1`) 크기는 층을 편 뒤 잰 값(1,854,208,856바이트와 perl 없는 기반의 500,678,302바이트)이고, 나머지 두 줄은 층을 펴기 전 구조로 잰 값이다.
+전체(`1`/`1`)와 LO 제외(`0`/`1`) 크기는 층을 편 뒤 잰 값(libxml2를 뺀 묶음으로 1,851,896,369바이트, perl 없는 기반 LO 제외는 libxml2를 빼기 전 묶음으로 500,678,302바이트)이고, 나머지 두 줄은 층을 펴기 전 구조로 잰 값이다.
 
 한 명령으로 묶음 해시 대조 → `--network none` 빌드 → 이미지 안 `perl`·`perl-base` 없음 확인 → `docker save`로 모든 층 tar 검사 → `--read-only` 기동 → `/v1/ready` 대기 → `hwp5`·`hwpx`·`docx`·`txt` 변환 확인(`hwp5`·`hwpx`는 쪽 보기, LibreOffice를 넣은 이미지의 `docx`는 쪽 보기, `txt`는 패키지와 markdown 본문) → `hwp5`·`hwpx`·`docx` 포함 짧은 동시 4 부하 및 `/v1/jobs` 왕복 → 정상 정지 및 컨테이너 `ExitCode=0` 확인까지 돌리려면 저장소의 `deploy/verify.sh`를 실행한다.
 
@@ -386,8 +388,8 @@ print(f"zombies={zombies} soffice={soffice}")
 ## 6. 보안
 
 - **요청 서명(HMAC-SHA256)**: 환경 변수 `DOCENGINE_HMAC_SECRET`(또는 파이썬 코드의 `ServerConfig.hmac_secret`)에 비밀 값을 주면 본문을 보내는 `POST /v1/convert`, `/v1/jobs`, `/v1/render`, `/v1/locate`에서 `X-Docengine-Signature` 헤더(요청 원본 바이트의 HMAC-SHA256 16진 소문자)를 검증해 서명이 없거나 맞지 않는 요청을 `401 UNAUTHORIZED`로 거절한다. `DOCENGINE_HMAC_SECRET`이 미설정이거나 빈 문자열(`""`)이면 서명 검사를 하지 않으며, 값이 있으면 공백만 있는 값도 포함해 앞뒤 공백을 자르지 않고 UTF-8 바이트 그대로 쓴다. 명령줄 인자(`ps` 출력 노출 방지)는 두지 않으며, 비밀 값은 시작·접근·오류 로그, `/v1/health`, `/metrics`, `ServerConfig` 문자열 표현(`repr`) 어디에도 출력하지 않는다. 작업자 프로세스와 그 자식 `soffice`를 띄울 때는 환경에서 `DOCENGINE_HMAC_SECRET`을 빼지만, 서버 부모 프로세스 환경에는 남는다. 컨테이너에서는 이미지나 저장소에 비밀 값을 넣지 말고 런타임 환경 변수(`docker run -e`, Kubernetes `Secret`)로 주입하며, 필요하면 앞단 리버스 프록시·API 게이트웨이 인증과 함께 쓴다.
-- **`perl-base` 제거**: 파이썬 서버는 perl을 쓰지 않지만 `python:3.12-slim`에는 필수 패키지 `perl-base`가 들어 있어, perl 취약점(CVE)을 이유로 이미지 반입 검사에서 걸릴 수 있다. `deploy/Dockerfile`은 `.deb` 설치를 모두 마친 같은 `RUN` 안에서 `dpkg --purge --force-remove-essential --force-depends perl-base`로 지우고, 최종 단계에서 파일 시스템을 한 층으로 펴서 기반 이미지 층에 있던 perl 파일도 남기지 않는다. 그래서 반입 검사가 최종 파일 시스템만 보든 층 tar를 하나씩 보든 완성 이미지에는 perl이 없다. `deploy/verify.sh`는 빌드한 이미지에 `perl` 명령이나 `perl-base` 패키지가 남아 있거나, 어느 층 tar에든 perl-base 파일이 있으면 실패한다. 원본 `python:3.12-slim`과 perl을 지운 기반 모두 제거 뒤에 `soffice`·`hwp5`·`docx` 변환이 통과한다. 이미지 안에서 `apt-get`·`dpkg`로 패키지를 더 설치하면 debconf를 쓰는 설치 스크립트가 perl이 없어 실패할 수 있으므로, 패키지를 더 넣으려면 `deploy/Dockerfile`의 같은 `RUN` 안, perl-base 제거 앞에 넣고 묶음을 다시 만든다.
-- **묶음 안 `perl-base` `.deb`**: 묶음 폴더의 `apt/perl/`에는 perl을 지운 기반 이미지에서 빌드하는 동안만 쓰는 perl-base `.deb`가 들어 있다(1.2절). 이 파일은 이미지에 들어가지 않지만 묶음을 옮기고 보관하는 동안 남는다. 사내 반입 검사가 묶음 폴더를 검사해 이 `.deb`를 막으면 perl을 지운 기반 이미지로 빌드하는 방식은 쓸 수 없다.
+- **`perl-base` 제거**: 파이썬 서버는 perl을 쓰지 않지만 `python:3.12-slim`에는 필수 패키지 `perl-base`가 들어 있어, perl 취약점(CVE)을 이유로 이미지 반입 검사에서 걸릴 수 있다. `deploy/Dockerfile`은 `.deb` 설치를 모두 마친 같은 `RUN` 안에서 `dpkg --purge --force-remove-essential --force-depends perl-base`로 지우고, 최종 단계에서 파일 시스템을 한 층으로 펴서 기반 이미지 층에 있던 perl 파일도 남기지 않는다. 그래서 반입 검사가 최종 파일 시스템만 보든 층 tar를 하나씩 보든 완성 이미지에는 perl이 없다. `deploy/verify.sh`는 빌드한 이미지에 `perl` 명령이나 `perl-base` 패키지가 남아 있거나, 어느 층 tar에든 perl-base 파일이 있으면 실패한다. 원본 `python:3.12-slim`과 perl을 지운 기반 모두 제거 뒤에 `soffice`·`hwp5`·`hwpx`·`docx`·`txt` 변환이 통과한다. 이미지 안에서 `apt-get`·`dpkg`로 패키지를 더 설치하면 debconf를 쓰는 설치 스크립트가 perl이 없어 실패할 수 있으므로, 패키지를 더 넣으려면 `deploy/Dockerfile`의 같은 `RUN` 안, perl-base 제거 앞에 넣고 묶음을 다시 만든다.
+- **묶음 안 `perl-base` `.deb`**: 묶음 폴더의 `apt/perl/`에는 perl을 지운 기반 이미지에서 빌드하는 동안만 쓰는 perl-base `.deb`가 들어 있다(1.2절). 이 파일은 이미지에 들어가지 않지만 묶음을 옮기고 보관하는 동안 남는다. 2026-12-17 사내 반입 검사의 패키지 취약점 검사는 이 `.deb`를 검출하지 않았다. 이후 검사가 이 `.deb`를 막으면 이 묶음은 반입할 수 없고 완성 이미지를 반입해야 한다(1.2절).
 - **네트워크 격리**: docengine 컨테이너는 실행 중 외부 인터넷에 접속할 필요가 전혀 없다(OCR 모델·글꼴·LibreOffice 모두 내장, LibreOffice 프로필에 `BlockUntrustedRefererLinks=true`와 매크로 실행 금지 설정 포함). Docker 내부 전용 네트워크(`docker network create --internal`, `deploy/compose.yaml`의 `internal: true`)나 Kubernetes `NetworkPolicy`로 외부 egress를 차단하기를 권장한다.
 - **최소 권한·읽기 전용**: 기본 비루트 사용자(`10001:10001`)를 유지하고 `--read-only`, `--tmpfs /tmp:rw,nosuid,size=2g`, `--security-opt no-new-privileges:true`, `--cap-drop ALL`로 실행한다.
 - **샌드박스 런타임(선택, 확인하지 못함)**: 외부에서 들어오는 비신뢰 문서를 커널 수준에서 더 강하게 격리해야 하면 gVisor(`runsc`)나 Kata Containers 같은 샌드박스 런타임을 고려할 수 있다. 다만 이 저장소에서는 gVisor·Kata 환경에서 `RLIMIT_AS`와 LibreOffice 동작을 직접 확인하지 못했다.
@@ -463,4 +465,4 @@ OCR 모델 파일을 교체하거나 `DOCENGINE_OCR_MODEL_DIR`을 비우면 판 
 - **Kubernetes 실기 클러스터**: `deploy/k8s-deployment.yaml`은 작성만 했고 실제 클러스터에 적용해 확인하지 못했다.
 - **Docker Compose 실운영**: `deploy/compose.yaml`은 `docker compose config` 문법 검사만 통과시켰고 `docker compose up`으로 장시간 실행하지는 않았다.
 - **샌드박스 런타임(gVisor·Kata)**: 실행하지 못했다.
-- **사내 perl 제거 기반 이미지와 반입 검사**: perl을 지운 기반은 `python:3.12-slim`에서 `perl-base`만 지운 이미지로 실험했다. 사내의 실제 기반 이미지(다른 패키지를 더 빼거나 넣었을 수 있음)로 빌드하지 못했고, 사내 반입 검사가 묶음 안 perl-base `.deb`나 완성 이미지를 통과시키는지도 확인하지 못했다.
+- **사내 perl 제거 기반 이미지와 반입 검사**: perl을 지운 기반은 `python:3.12-slim`에서 `perl-base`만 지운 이미지로 실험했다. 사내의 실제 기반 이미지(다른 패키지를 더 빼거나 넣었을 수 있음)로 빌드하지 못했다. 2026-12-17 반입 검사에서 perl-base `.deb`가 든 묶음은 패키지 취약점 검사를 통과했지만, libxml2를 빼고 해시 목록 이름과 LibreOffice 담는 방식을 바꾼 새 묶음과 완성 이미지가 사내 반입 검사 전체를 통과하는지는 확인하지 못했다.
