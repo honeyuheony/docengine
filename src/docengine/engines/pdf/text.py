@@ -14,7 +14,7 @@ import pypdfium2.raw as pdfium  # type: ignore[import-untyped]
 
 from docengine.engines.pdf.objects import fill_color, stroke_color
 from docengine.engines.pdf.space import Matrix
-from docengine.engines.pdf.structure import MIN_CAPITAL_LETTERS, LineLayout, group_paragraphs
+from docengine.engines.pdf.structure import LineLayout, all_capitals, group_paragraphs
 from docengine.engines.pdf.tables import (
     Grid,
     GridCandidates,
@@ -533,7 +533,6 @@ def _with_text_grids(tables: Sequence[Grid], lines: list[list[_Glyph]], vertical
 
 
 def _line_layout(line: list[_Glyph]) -> LineLayout:
-    letters = [g.char for g in line if g.char.isalpha()]
     colors = {g.style.color for g in line if not g.char.isspace()}
     return LineLayout(
         _line_box(line),
@@ -545,7 +544,7 @@ def _line_layout(line: list[_Glyph]) -> LineLayout:
         last_char=line[-1].char,
         color=next(iter(colors)) if len(colors) == 1 else "",
         first_color=line[0].style.color,
-        capitals=len(letters) >= MIN_CAPITAL_LETTERS and "".join(letters).isupper(),
+        capitals=all_capitals("".join(g.char for g in line)),
         number=bool(_NUMBER_ONLY.fullmatch("".join(g.char for g in line if not g.char.isspace()))),
     )
 

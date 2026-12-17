@@ -149,7 +149,7 @@ class LineLayout:
     #: 글자 색이 하나뿐인 줄의 그 색과 첫 글자의 색. 색이 섞인 줄의 color는 빈 문자열이다.
     color: str = ""
     first_color: str = ""
-    #: 글자가 MIN_CAPITAL_LETTERS개 이상이고 대소문자가 있는 글자가 모두 대문자인 줄.
+    #: 글자가 MIN_CAPITAL_LETTERS개 이상이고 모두 대문자인 줄(all_capitals).
     capitals: bool = False
     #: 숫자(쪽 번호·수치)나 로마 숫자만 있는 줄.
     number: bool = False
@@ -861,9 +861,10 @@ def _without_emphasized_blocks(elements: Sequence[Element], emphasized: set[str]
     return kept
 
 
-def _all_capitals(text: str) -> bool:
+def all_capitals(text: str) -> bool:
+    """글자가 MIN_CAPITAL_LETTERS개 이상이고 모두 대문자다. 한글처럼 대소문자가 없는 글자가 섞인 글은 대문자로 쓴 글이 아니다."""
     letters = [char for char in text if char.isalpha()]
-    return len(letters) >= MIN_CAPITAL_LETTERS and "".join(letters).isupper()
+    return len(letters) >= MIN_CAPITAL_LETTERS and all(char.isupper() for char in letters)
 
 
 def _dominant_font(element: Element) -> str:
@@ -912,7 +913,7 @@ def mark_headings(elements: Sequence[Element]) -> list[Element]:
         # 쪽을 넘어 이어 붙인 요소는 문단이다.
         if not can_be_heading(text) or len(element.anchors) > 1 or _DATE_ONLY.fullmatch(text):
             continue
-        if _all_capitals(text):
+        if all_capitals(text):
             # 작은 대문자로 쓴 글은 단어 첫 글자만 제 크기다. 가장 큰 글자가 그 글의 크기다.
             size = max(run_size for run_size, _ in styles)
         if size > body * _HEADING_SIZE_RATIO and len(text) < _HEADING_MAX_CHARS:

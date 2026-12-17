@@ -617,6 +617,21 @@ def test_req_eng_022_line_in_capitals_that_fills_its_line_runs_on_into_the_next(
     assert len(body_of(convert(pdf_of(lines)).canonical)) == 1
 
 
+def test_req_eng_022_korean_line_with_a_capital_word_runs_on_into_the_korean_line_below() -> None:
+    lines = [
+        (50, 100, "국민과 여는 AI 시대", 10, "korea"),
+        (50, 114, "정부 혁신의 청사진을 오늘 국민에게 공개했다", 10, "korea"),
+    ]
+    assert body_of(convert(pdf_of(lines)).canonical) == [
+        "국민과 여는 AI 시대 정부 혁신의 청사진을 오늘 국민에게 공개했다"
+    ]
+
+
+def test_req_eng_022_korean_text_with_one_capital_and_a_large_symbol_is_not_a_heading() -> None:
+    fragment = _pieces_on_a_line(50, 100, ("초점이 F", 10, "korea"), ("(", 20, "helv"))
+    assert _page_headings(*fragment) == []
+
+
 def test_req_eng_022_heading_in_small_capitals_takes_the_size_of_its_capital_letters() -> None:
     small_capitals = _pieces_on_a_line(
         50,
