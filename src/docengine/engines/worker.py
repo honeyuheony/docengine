@@ -430,12 +430,18 @@ def _load_caller_main(caller_main: dict[str, Any], channel: Connection) -> None:
         del current._inheriting  # type: ignore[attr-defined]
 
 
-def _start_subprocess_child(payload: memoryview) -> tuple[_Child, Connection, threading.Thread]:
+def _spawn_preparation() -> tuple[dict[str, Any], dict[str, Any]]:
+    """(주 모듈 자리를 뺀 spawn 준비 자료, 주 모듈 자리). 주 모듈을 다시 읽는 중이면 multiprocessing이 RuntimeError를 올린다."""
     preparation = spawn.get_preparation_data("docengine-engine")
     # AuthenticationString은 spawn이 프로세스를 띄우는 중에만 pickle된다.
     preparation["authkey"] = bytes(preparation["authkey"])
     # 주 모듈 자리는 늘 넘기고, 자식이 입력을 풀다 주 모듈의 전역을 찾을 때만 쓴다(_InputUnpickler).
     caller_main = {key: preparation.pop(key) for key in _CALLER_MAIN_KEYS if key in preparation}
+    return preparation, caller_main
+
+
+def _start_subprocess_child(payload: memoryview) -> tuple[_Child, Connection, threading.Thread]:
+    preparation, caller_main = _spawn_preparation()
     input_read, input_write = os.pipe()
     result_read, result_write = os.pipe()
     lifeline_read, lifeline_write = os.pipe()
