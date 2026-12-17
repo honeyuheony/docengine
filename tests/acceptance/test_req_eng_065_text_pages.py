@@ -247,10 +247,9 @@ def test_req_eng_065_link_element_is_located_inside_its_paragraph(
     # 글자 조각의 소유 요소는 부모 문단 하나라 링크는 glyph_map 없이 상자(anchors)만 가진다.
     assert link.glyph_map == ()
     assert invariant_problems(canonical) == []
-    (paragraph_page, paragraph_box), (link_page, link_box) = (
-        api.locate(canonical, paragraph.id)[0],
-        *api.locate(canonical, link.id),
-    )
+    paragraph_boxes, link_boxes = api.locate(canonical, paragraph.id), api.locate(canonical, link.id)
+    assert (len(paragraph_boxes), len(link_boxes)) == (1, 1)
+    (paragraph_page, paragraph_box), (link_page, link_box) = paragraph_boxes[0], link_boxes[0]
     assert paragraph_page == link_page == 1
     assert paragraph_box[0] < link_box[0] < link_box[2] < paragraph_box[2]
     assert paragraph_box[1] <= link_box[1] and link_box[3] <= paragraph_box[3]
