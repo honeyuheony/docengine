@@ -978,3 +978,93 @@ def test_req_eng_024_blank_crossed_by_text_of_cells_spanning_two_columns_does_no
     [table] = tables_of(convert(document.tobytes()).canonical)
     assert table.table is not None
     assert (table.table.rows, table.table.cols) == (4, 3)
+
+
+def _merged_top_left_pdf(*top_left_texts: tuple[float, str]) -> bytes:
+    """첫 행의 첫 두 열 사이 세로선만 없는 3×3 표. top_left_texts는 그 합쳐진 칸에 넣을 (x, 글)이다."""
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    draw_grid(page, merged_top_left=True)
+    for x, text in top_left_texts:
+        page.insert_text((x, ROWS[0] + 20), text, fontsize=10)
+    page.insert_text((COLUMNS[2] + 5, ROWS[0] + 20), "cell02", fontsize=10)
+    for row in (1, 2):
+        for col in range(3):
+            page.insert_text((COLUMNS[col] + 5, ROWS[row] + 20), f"cell{row}{col}", fontsize=10)
+    return document.tobytes()
+
+
+def _top_left_cells(data: bytes) -> list[tuple[int, int, str]]:
+    """첫 행에서 첫 두 열을 차지한 칸마다 (열, 걸친 열 수, 글)."""
+    [table] = tables_of(convert(data).canonical)
+    cells = [cell for cell in table.children if cell.cell and cell.cell.row == 0 and cell.cell.col < 2]
+    return [(cell.cell.col, cell.cell.col_span, text_of(cell)) for cell in cells if cell.cell]
+
+
+def test_req_eng_024_cell_merged_for_a_missing_line_splits_where_each_column_has_its_own_text() -> None:
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Area"), (COLUMNS[1] + 5, "Competence"))
+    assert _top_left_cells(data) == [(0, 1, "Area"), (1, 1, "Competence")]
+    assert invariant_problems(convert(data).canonical) == []
+
+
+def test_req_eng_024_split_cells_keep_the_outer_borders_and_have_none_between_them() -> None:
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Area"), (COLUMNS[1] + 5, "Competence"))
+    [table] = tables_of(convert(data).canonical)
+    assert len(table.children) == 9
+    left, right = cell_at(table, 0, 0), cell_at(table, 0, 1)
+    assert left.cell is not None and right.cell is not None
+    assert (left.cell.borders.left.style, left.cell.borders.right.style) == ("solid", "none")
+    assert (right.cell.borders.left.style, right.cell.borders.right.style) == ("none", "solid")
+    assert right.anchors[0].boxes[0] == pytest.approx((200.0, 100.0, 300.0, 130.0), abs=1.0)
+
+
+def test_req_eng_024_text_running_across_the_missing_line_keeps_the_merged_cell() -> None:
+    data = _merged_top_left_pdf((COLUMNS[1] - 30, "centred heading"))
+    assert _top_left_cells(data) == [(0, 2, "centred heading")]
+
+
+def test_req_eng_024_texts_closer_than_a_letter_height_at_the_missing_line_keep_the_merged_cell() -> None:
+    # 「Area of competences」는 첫 열 글처럼 왼쪽 끝이 맞고 199.5pt에서 끝나, 둘째 열 글과 5.5pt만 떨어진다.
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Area of competences"), (COLUMNS[1] + 5, "Competence"))
+    assert _top_left_cells(data) == [(0, 2, "Area of competences Competence")]
+
+
+def test_req_eng_024_letter_spaced_word_over_the_missing_line_keeps_the_merged_cell() -> None:
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "A"), (COLUMNS[1] + 5, "B"))
+    assert _top_left_cells(data) == [(0, 2, "A B")]
+
+
+def test_req_eng_024_justified_line_with_wide_blanks_keeps_the_merged_cell() -> None:
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "aa"), (COLUMNS[0] + 50, "bb"), (COLUMNS[1] + 5, "cc"))
+    assert _top_left_cells(data) == [(0, 2, "aa bb cc")]
+
+
+def test_req_eng_024_text_not_set_like_its_column_keeps_the_merged_cell() -> None:
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Area"), (COLUMNS[1] + 37, "zz"))
+    assert _top_left_cells(data) == [(0, 2, "Area zz")]
+
+
+def test_req_eng_024_split_cell_text_is_not_counted_as_a_value_of_its_new_column() -> None:
+    # 합쳐졌던 머리 칸의 글 「total」이 셋째 열의 오른쪽 값 자리에 놓여도, 그 열을 양식 칸(「name … (sign)」)의 빈칸에서 둘로 나누지 않는다.
+    xs, ys = (100.0, 200.0, 300.0, 400.0), (100.0, 130.0, 160.0, 190.0, 220.0)
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    for y in ys:
+        page.draw_line((xs[0], y), (xs[-1], y))
+    for x in xs:
+        page.draw_line((x, ys[1] if x == xs[2] else ys[0]), (x, ys[-1]))
+    page.insert_text((xs[1] + 5, ys[0] + 20), "Header", fontsize=10)
+    # 「total」의 오른쪽 끝을 아래 칸 글 「(sign)」의 오른쪽 끝에 맞춘다. 그래야 머리 칸이 열마다 나뉜다.
+    right_end = xs[2] + 60 + pymupdf.get_text_length("(sign)", fontname="helv", fontsize=10)
+    total_left = right_end - pymupdf.get_text_length("total", fontname="helv", fontsize=10)
+    page.insert_text((total_left, ys[0] + 20), "total", fontsize=10)
+    for row, (left, right) in enumerate([("name", "(sign)"), ("here (", ")"), ("there (", ")")], start=1):
+        for col in range(2):
+            page.insert_text((xs[col] + 5, ys[row] + 20), f"cell{row}{col}", fontsize=10)
+        page.insert_text((xs[2] + 5, ys[row] + 20), left, fontsize=10)
+        page.insert_text((xs[2] + 60, ys[row] + 20), right, fontsize=10)
+    [table] = tables_of(convert(document.tobytes()).canonical)
+    assert table.table is not None
+    assert (table.table.rows, table.table.cols) == (4, 3)
+    first_row = [(cell.cell.col, text_of(cell)) for cell in table.children if cell.cell and cell.cell.row == 0]
+    assert first_row == [(0, ""), (1, "Header"), (2, "total")]

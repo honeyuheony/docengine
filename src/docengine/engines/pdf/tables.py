@@ -866,18 +866,24 @@ def _cells_split_at(cells: Sequence[GridCell], col: int, x: float) -> list[GridC
     return split
 
 
-def with_blank_columns_split(grid: Grid, glyphs: Sequence[PlacedGlyph]) -> Grid:
-    """세로선이 빠져 두 열의 글이 한 칸에 든 열을 넓은 빈 세로 틈에서 나눈다. 한 열 격자(줄마다 칠한 코드 상자)는 그대로 둔다."""
+def glyphs_of_spanning_cells(grid: Grid, glyphs: Sequence[PlacedGlyph]) -> set[PlacedGlyph]:
+    return {
+        glyph
+        for glyph in glyphs
+        if (index := grid.cell_index_at(glyph.x, glyph.y)) is not None and grid.cells[index].col_span > 1
+    }
+
+
+def with_blank_columns_split(grid: Grid, glyphs: Sequence[PlacedGlyph], spanning: Collection[PlacedGlyph]) -> Grid:
+    """세로선이 빠져 두 열의 글이 한 칸에 든 열을 넓은 빈 세로 틈에서 나눈다. 한 열 격자(줄마다 칠한 코드 상자)는 그대로 둔다.
+
+    spanning은 선으로 찾은 격자에서 여러 열에 걸친 칸의 글이다(glyphs_of_spanning_cells).
+    """
     if len(grid.xs) - 1 < _MIN_RULED_COLUMNS:
         return grid
     xs = list(grid.xs)
     cells = list(grid.cells)
     inside_rows = [glyph for glyph in glyphs if grid.ys[0] <= glyph.y <= grid.ys[-1]]
-    spanning = {
-        glyph
-        for glyph in inside_rows
-        if (index := grid.cell_index_at(glyph.x, glyph.y)) is not None and grid.cells[index].col_span > 1
-    }
     col = 0
     while col < len(xs) - 1:
         in_column = [glyph for glyph in inside_rows if xs[col] <= glyph.x < xs[col + 1]]
@@ -889,6 +895,103 @@ def with_blank_columns_split(grid: Grid, glyphs: Sequence[PlacedGlyph]) -> Grid:
     if len(xs) == len(grid.xs):
         return grid
     return _grid_of_cells(tuple(round(x, 3) for x in xs), grid.ys, cells)
+
+
+def _glyph_lines(glyphs: Sequence[PlacedGlyph]) -> list[list[PlacedGlyph]]:
+    """글자를 높이가 _SAME_TEXT_ROW_PT 안인 글줄로 묶고 글줄마다 왼쪽부터 늘어놓는다."""
+    lines: list[list[PlacedGlyph]] = []
+    for glyph in sorted(glyphs, key=lambda found: found.y):
+        if lines and glyph.y - lines[-1][-1].y < _SAME_TEXT_ROW_PT:
+            lines[-1].append(glyph)
+        else:
+            lines.append([glyph])
+    return [sorted(line, key=lambda found: found.left) for line in lines]
+
+
+def _text_parts_at(glyphs: Sequence[PlacedGlyph], x: float) -> bool:
+    """x 양쪽에 다 글이 있고, 양쪽 글이 놓인 글줄마다 그 사이가 글자 크기의 _MIN_BLANK_COLUMN_EM배 넘게 비었는가."""
+    if not any(glyph.x < x for glyph in glyphs) or not any(glyph.x >= x for glyph in glyphs):
+        return False
+    size = sorted(glyph.size for glyph in glyphs)[len(glyphs) // 2]
+    for line in _glyph_lines(glyphs):
+        before = [glyph.right for glyph in line if glyph.x < x]
+        after = [glyph.left for glyph in line if glyph.x >= x]
+        if before and after and min(after) - max(before) < size * _MIN_BLANK_COLUMN_EM:
+            return False
+    return True
+
+
+def _reads_as_one_cell_value(part: Sequence[PlacedGlyph]) -> bool:
+    """한 칸의 값처럼 이어진 글인가. 글줄마다 글자 하나뿐인 글(자간을 벌린 단어의 한 글자)과 안에 넓은 빈칸이 있는 글줄(양쪽 맞춤 문장)은 아니다."""
+    lines = _glyph_lines(part)
+    if all(len(line) == 1 and line[0].char.isalpha() for line in lines):
+        return False
+    size = sorted(glyph.size for glyph in part)[len(part) // 2]
+    return not any(
+        after.left - before.right >= size * _MIN_BLANK_COLUMN_EM
+        for line in lines
+        for before, after in itertools.pairwise(line)
+    )
+
+
+def _text_extent(glyphs: Sequence[PlacedGlyph]) -> tuple[float, float]:
+    return min(glyph.left for glyph in glyphs), max(glyph.right for glyph in glyphs)
+
+
+def _set_like_its_column(
+    part: Sequence[PlacedGlyph], column: tuple[float, float], others: Sequence[tuple[float, float]]
+) -> bool:
+    """칸 글이 그 열의 다른 칸 글과 왼쪽 끝이나 오른쪽 끝이 맞거나, 열 가운데에 놓였는가."""
+    left, right = _text_extent(part)
+    if abs((left + right) / 2 - (column[0] + column[1]) / 2) <= _SAME_COLUMN_PT:
+        return True
+    return any(abs(left - other[0]) <= _SAME_COLUMN_PT or abs(right - other[1]) <= _SAME_COLUMN_PT for other in others)
+
+
+def with_spanning_cells_split(grid: Grid, glyphs: Sequence[PlacedGlyph]) -> Grid:
+    """세로선이 빠져 여러 열이 합쳐진 칸을 열마다 나눈다.
+
+    칸 글이 안쪽 열 경계마다 글자 크기보다 넓게 갈려 있고, 나뉜 글이 열마다 한 칸의 값으로 있으며 저마다 그 열의 다른 칸 글처럼 놓였을 때만 나눈다.
+    경계를 건너는 글(가운데 맞춘 머리글), 일부 열에만 있는 글, 열과 맞지 않게 늘어놓은 글(양식 칸의 선택지), 자간을 벌린 단어, 양쪽 맞춤 문장은 그대로 둔다.
+    측정함: ODL 밖 940건에서 이 규칙으로 바뀐 표는 기록 문서 docs/mission/pdftable21.md의 판정 표에 있다.
+    """
+    glyphs_of_cell: dict[int, list[PlacedGlyph]] = {}
+    for glyph in glyphs:
+        index = grid.cell_index_at(glyph.x, glyph.y)
+        if index is not None:
+            glyphs_of_cell.setdefault(index, []).append(glyph)
+    extents_in_column: dict[int, list[tuple[float, float]]] = {}
+    for index, inside in glyphs_of_cell.items():
+        if grid.cells[index].col_span == 1:
+            extents_in_column.setdefault(grid.cells[index].col, []).append(_text_extent(inside))
+    cells: list[GridCell] = []
+    for index, cell in enumerate(grid.cells):
+        inside = glyphs_of_cell.get(index, [])
+        columns = range(cell.col, cell.col + cell.col_span)
+        parts = [[glyph for glyph in inside if grid.xs[col] <= glyph.x < grid.xs[col + 1]] for col in columns]
+        if (
+            cell.col_span == 1
+            or not all(parts)
+            or not all(_reads_as_one_cell_value(part) for part in parts)
+            or not all(_text_parts_at(inside, grid.xs[col]) for col in columns[1:])
+            or not all(
+                _set_like_its_column(part, (grid.xs[col], grid.xs[col + 1]), extents_in_column.get(col, ()))
+                for col, part in zip(columns, parts, strict=True)
+            )
+        ):
+            cells.append(cell)
+            continue
+        for col in columns:
+            borders = replace(
+                cell.borders,
+                left=cell.borders.left if col == columns[0] else _NO_BORDER,
+                right=cell.borders.right if col == columns[-1] else _NO_BORDER,
+            )
+            box = (round(grid.xs[col], 3), cell.box[1], round(grid.xs[col + 1], 3), cell.box[3])
+            cells.append(replace(cell, col=col, col_span=1, box=box, borders=borders))
+    if len(cells) == len(grid.cells):
+        return grid
+    return _grid_of_cells(grid.xs, grid.ys, cells)
 
 
 def _empty_narrow_columns_merged(grid: Grid, points: Sequence[tuple[float, float]]) -> Grid:
