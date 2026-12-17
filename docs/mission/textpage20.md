@@ -143,6 +143,8 @@ f45a720의 첫 점검 평균은 95ad725의 1.01배다. 시험은 `tests/unit/ser
 - 95ad725 사본(`PYTHONPATH`)에서 24건 가운데 15건이 단언 실패(쪽 없음, 이은 글 없음, `RENDER_DEGRADED` 없음)하고 9건(백엔드 없음 8건, 대조군 1건)이 통과했다. 이 9건은 0.0.6에서도 맞아야 하는 동작이다. 링크 시험 2건은 d95ef46에서 단언 실패했다. 지금은 26건이 `DOCENGINE_TEST_LO_COMMAND`를 준 환경에서 건너뜀 0건으로 통과한다.
 - 바꾼 기존 시험 기대값은 하나다. `test_req_srv_043_office_renderer_signature.py`의 LibreOffice 켜짐 서버에서 md는 이제 쪽을 내므로, hwpx와 함께 묶여 있던 반복문에서 md를 떼어 docx와 같은 단언(쪽 있음, `flow.html` 없음, `pm1:vo1:lo26.2`)으로 바꿨다(지휘자 승인 letter-1458). hwpx 단언은 그대로 두었다.
 
+- 노드 끝 전체 pytest(89d5606, 시험 환경 변수와 실제 LibreOffice 명령을 줌)는 4546건 통과, 30건 건너뜀이다. 건너뛴 30건은 모두 이 노드 전부터 있던 조건(사용자 hwp 말뭉치 변수 없음, 한글 2022 설치 없음, 정의서 평문 파일 없음)이다. 계획의 공통 확인 명령 184건과 `ruff check`·`ruff format --check`·`mypy src`도 통과했다.
+
 ## 8. 한계와 확인하지 못한 것
 
 - 글 층(`text/*.json`)은 문단·제목·목록 항목·캡션만 담는다(`TEXT_BLOCK_KINDS`). csv 칸은 xlsx처럼 글 층에 없고, 칸 요소의 `anchors`·`glyph_map`으로 쪽 글자와 이어진다.
