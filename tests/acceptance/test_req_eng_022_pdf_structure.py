@@ -141,6 +141,29 @@ def test_req_eng_022_many_lines_on_a_page_order_quickly() -> None:
     assert group_paragraphs(lines) == [list(range(20000))]
 
 
+def test_req_eng_022_raised_mark_at_the_end_of_a_line_is_read_after_the_line() -> None:
+    line = LineLayout((56.7, 58.1, 138.7, 72.5), 14.4, False)
+    mark = LineLayout((142.2, 54.9, 146.7, 63.4), 8.5, False)
+    assert reading_order([mark, line]) == [1, 0]
+
+
+def test_req_eng_022_footnote_mark_after_a_heading_follows_the_heading_in_the_body() -> None:
+    end = 50 + pymupdf.get_text_length("Fact Checking", fontname="helv", fontsize=14)
+    lines = [
+        (50, 100, "Fact Checking", 14, "helv"),
+        (end + 1, 94, "2", 8, "helv"),
+        *[(50, 140 + 14 * row, "plain body text of the page goes on here", 10, "helv") for row in range(6)],
+    ]
+    assert body_of(convert(pdf_of(lines)).canonical)[:2] == ["Fact Checking", "2"]
+
+
+def test_req_eng_022_lines_beside_a_tall_initial_letter_keep_their_order() -> None:
+    initial = LineLayout((50.0, 100.0, 80.0, 150.0), 40.0, False)
+    beside = [LineLayout((85.0, 100.0 + 14 * row, 300.0, 112.0 + 14 * row), 12.0, False) for row in range(3)]
+    below = LineLayout((50.0, 142.0, 300.0, 154.0), 12.0, False)
+    assert reading_order([initial, *beside, below]) == [0, 1, 2, 3, 4]
+
+
 def test_req_eng_023_size_ranks_headings_over_the_whole_document() -> None:
     body = {element.text: element for element in convert(report_pdf()).canonical.document.body}
     assert body["Annual Report"].kind == Kind.HEADING

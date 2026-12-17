@@ -20,6 +20,10 @@ _BLOCK_GAP_RATIO = 1.0
 #: 측정함: ODL 200건에서 1.0이면 글자 크기보다 좁은 단 사이 틈을 못 나눠 두 단을 한 줄씩 번갈아 읽었다. 0.6·0.4는 NID가 떨어지는 문서가 늘었다.
 _COLUMN_GAP_RATIO = 0.8
 _LINE_GAP_RATIO = 0.1
+#: 세로로 낮은 쪽 높이의 이 비율 넘게 겹치면 같은 줄의 조각이다. 검증 안 됨: 위 첨자 각주 번호(ODL 156은 62%)가 본문 줄과 묶이고 이웃 줄(겹침 20% 안팎)은 안 묶이는 값으로 골랐다.
+_SAME_LINE_OVERLAP = 0.5
+#: 높이가 이 비율보다 더 차이 나면 같은 줄의 조각이 아니다. 측정함: 여러 줄에 걸친 장식 큰 글자(ODL 007·079·080)를 옆 줄들과 묶으면 줄 차례가 뒤섞였다. 위 첨자는 본문의 0.59배(156), 두 줄 높이 큰 글자는 0.45배 아래다.
+_SAME_LINE_HEIGHT_RATIO = 0.5
 #: 문단 묶기: 글자 크기 차이(pt)와 기준선 거리(글자 크기 배수)의 상한. 측정함.
 _SAME_SIZE_PT = 0.6
 _PARAGRAPH_LEADING_RATIO = 1.6
@@ -138,10 +142,29 @@ def reading_order(lines: Sequence[LineLayout]) -> list[int]:
         if len(parts) == 1:
             parts = _bands(rows, size * _LINE_GAP_RATIO)
         if len(parts) == 1:
-            order.extend(sorted(region, key=lambda i: (lines[i].box[1], lines[i].box[0])))
+            order.extend(_pieces_of_a_line_left_to_right(region, lines))
         else:
             stack.extend(reversed(parts))
     return order
+
+
+def _pieces_of_a_line_left_to_right(region: Sequence[int], lines: Sequence[LineLayout]) -> list[int]:
+    """빈 띠로 더 못 나눈 줄을 위에서 아래로 두되, 같은 줄에 걸친 조각은 왼쪽부터 둔다. 위 첨자는 윗변이 높아도 앞 글 뒤에 읽는다."""
+    order: list[int] = []
+    row: list[int] = []
+    for index in sorted(region, key=lambda i: (lines[i].box[1], lines[i].box[0])):
+        if row and not _on_the_same_line(lines[row[0]].box, lines[index].box):
+            order.extend(sorted(row, key=lambda i: (lines[i].box[0], lines[i].box[1])))
+            row = []
+        row.append(index)
+    order.extend(sorted(row, key=lambda i: (lines[i].box[0], lines[i].box[1])))
+    return order
+
+
+def _on_the_same_line(first: Box, second: Box) -> bool:
+    low, high = sorted((first[3] - first[1], second[3] - second[1]))
+    overlap = min(first[3], second[3]) - max(first[1], second[1])
+    return low >= high * _SAME_LINE_HEIGHT_RATIO and overlap > _SAME_LINE_OVERLAP * low
 
 
 def _bold_heading_line_above_body(previous: LineLayout, line: LineLayout) -> bool:
