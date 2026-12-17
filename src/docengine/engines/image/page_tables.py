@@ -287,16 +287,18 @@ def _open_side_rules(horizontal: Sequence[Box], vertical: Sequence[Box], page_wi
 
 
 def _collinear_joined(horizontal: Sequence[Box]) -> list[Box]:
-    """한 줄 위에서 세로선 자리에 끊긴 가로선 조각을 잇는다(틈 _OPEN_SIDE_SNAP_PT 이하)."""
+    """한 줄 위(높이 차 _OPEN_SIDE_SNAP_PT/2 이하)에서 세로선 자리에 끊긴 가로선 조각을 왼쪽부터 잇는다(틈 _OPEN_SIDE_SNAP_PT 이하)."""
     joined: list[Box] = []
-    for rule in sorted(horizontal, key=lambda box: (round((box[1] + box[3]) / 2), box[0])):
-        last = joined[-1] if joined else None
-        if (
-            last is not None
-            and abs((last[1] + last[3]) / 2 - (rule[1] + rule[3]) / 2) <= _OPEN_SIDE_SNAP_PT / 2
-            and rule[0] - last[2] <= _OPEN_SIDE_SNAP_PT
-        ):
-            joined[-1] = (last[0], min(last[1], rule[1]), max(last[2], rule[2]), max(last[3], rule[3]))
+    # 가로선은 쪽마다 수십 개라 이은 선 전체와 비교한다. 수천 개가 되면 높이로 묶은 뒤 비교한다.
+    for rule in sorted(horizontal, key=lambda box: box[0]):
+        middle = (rule[1] + rule[3]) / 2
+        for index, last in enumerate(joined):
+            if (
+                abs((last[1] + last[3]) / 2 - middle) <= _OPEN_SIDE_SNAP_PT / 2
+                and rule[0] - last[2] <= _OPEN_SIDE_SNAP_PT
+            ):
+                joined[index] = (last[0], min(last[1], rule[1]), max(last[2], rule[2]), max(last[3], rule[3]))
+                break
         else:
             joined.append(rule)
     return joined
