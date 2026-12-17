@@ -558,3 +558,78 @@ def test_libreoffice_debs_keep_packages_whose_names_only_start_with_libxml2(
 def test_hash_list_file_name_carries_a_txt_extension(tmp_path: Path) -> None:
     (tmp_path / "requirements.txt").write_bytes(b"abc")
     assert bundle.write_hash_list(tmp_path).name == "SHA256SUMS.txt"
+
+
+def fake_server_bundle_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lo_extra_files: list[str]) -> Path:
+    """wheel·apt·LibreOffice 받기를 가짜로 바꾼다. lo_extra_files는 LibreOffice를 담을 때 묶음에 더 남길 파일이다."""
+    apt_debs = {
+        "init": "tini_0.19.0-3+b8_amd64.deb",
+        "perl": "perl-base_5.40.1-6+deb13u1_amd64.deb",
+        "libreoffice": "libcairo2_1.18.4-1+b1_amd64.deb",
+    }
+
+    def fake_docker_apt(command: list[str], cwd: Path) -> str:
+        host_dir = Path(command[command.index("-v") + 1].split(":", 1)[0])
+        (host_dir / apt_debs[host_dir.name]).write_bytes(b"abc")
+        return ""
+
+    def fake_project_wheel(ref: str, workdir: Path, out_dir: Path) -> tuple[Path, str]:
+        path = out_dir / "docengine-0.0.6-py3-none-any.whl"
+        path.write_bytes(b"abc")
+        return path, "0" * 40
+
+    source = tmp_path / "lo-src.tar.gz"
+    sha256 = lo_tarball(source, LO_TARBALL_MEMBERS)
+    real_stage = bundle.stage_libreoffice_debs
+
+    def stage_with_test_hash(out: Path, workdir: Path, *, local_tarball: Path | None = None) -> dict[str, Any]:
+        staged = real_stage(out, workdir, local_tarball=local_tarball, expected_sha256=sha256)
+        for name in lo_extra_files:
+            (out / name).parent.mkdir(parents=True, exist_ok=True)
+            (out / name).write_bytes(b"readme")
+        return staged
+
+    monkeypatch.setattr(bundle, "export_lock", lambda extras: [])
+    monkeypatch.setattr(bundle, "build_project_wheel", fake_project_wheel)
+    monkeypatch.setattr(bundle, "run_checked", fake_docker_apt)
+    monkeypatch.setattr(bundle, "stage_libreoffice_debs", stage_with_test_hash)
+    return source
+
+
+def build_server_bundle(out: Path, source: Path) -> dict[str, Any]:
+    return bundle.build_bundle(
+        out, bundle.SERVER_IMAGE_EXTRAS, "2.28", "HEAD", False, server_image=True, libreoffice_tarball=source
+    )
+
+
+def test_finished_server_bundle_has_no_file_without_an_extension_but_the_dockerfile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = fake_server_bundle_sources(tmp_path, monkeypatch, [])
+    out = tmp_path / "bundle"
+    build_server_bundle(out, source)
+    files = sorted(path.relative_to(out).as_posix() for path in out.rglob("*") if path.is_file())
+    assert [name for name in files if Path(name).suffix == ""] == ["Dockerfile"]
+    assert "SHA256SUMS.txt" in files and "libreoffice/DEBS/libreoffice26.2_26.2.6.3-3_amd64.deb" in files
+
+
+def test_server_bundle_fails_when_a_file_without_an_extension_is_left_in_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = fake_server_bundle_sources(tmp_path, monkeypatch, ["libreoffice/readmes/README_en-US"])
+    with pytest.raises(bundle.BundleFailed, match="libreoffice/readmes/README_en-US"):
+        build_server_bundle(tmp_path / "bundle", source)
+
+
+def test_files_without_an_extension_allow_only_the_top_level_dockerfile(tmp_path: Path) -> None:
+    for name in (
+        "Dockerfile",
+        "apt/Dockerfile",
+        ".hidden",
+        "SHA256SUMS",
+        "SHA256SUMS.txt",
+        "apt/init/tini_0.19_amd64.deb",
+    ):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(b"")
+    assert bundle.files_without_extension(tmp_path) == [".hidden", "SHA256SUMS", "apt/Dockerfile"]

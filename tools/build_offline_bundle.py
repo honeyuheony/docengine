@@ -46,6 +46,8 @@ DEFAULT_GLIBC = "2.28"
 #: PEP 600 이전 이름은 같은 glibc의 새 이름과 같은 플랫폼이다
 LEGACY_MANYLINUX = {17: "manylinux2014", 12: "manylinux2010", 5: "manylinux1"}
 HASH_LIST_NAME = "SHA256SUMS.txt"
+#: 반입 검사 정책은 확장자 없는 파일을 막는다. 빌드 파일 Dockerfile(묶음 최상위)만 예외다
+EXTENSIONLESS_ALLOWED = ("Dockerfile",)
 #: --ocr-models로 받은 모델을 두는 묶음 안 폴더
 OCR_MODEL_FOLDER = "ocr-models"
 #: OCR을 돌리는 onnxruntime·numpy·pillow가 든 extras. --ocr-models를 주면 함께 넣는다
@@ -498,6 +500,12 @@ def write_hash_list(bundle: Path) -> Path:
     return hash_list
 
 
+def files_without_extension(bundle: Path) -> list[str]:
+    """묶음 폴더 파일 가운데 이름에 확장자가 없는 것(최상위 Dockerfile 제외). .whl·.deb 같은 압축 파일 내부는 보지 않는다."""
+    names = sorted(path.relative_to(bundle).as_posix() for path in bundle.rglob("*") if path.is_file())
+    return [name for name in names if PurePosixPath(name).suffix == "" and name not in EXTENSIONLESS_ALLOWED]
+
+
 def install_guide(
     extras: Sequence[str],
     glibc: str,
@@ -657,6 +665,9 @@ def build_bundle(
         manifest["server_image"] = server_manifest
     (out / "bundle.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     write_hash_list(out)
+    extensionless = files_without_extension(out)
+    if extensionless:
+        raise BundleFailed(f"묶음에 확장자 없는 파일이 있어 반입 검사에 막힌다: {', '.join(extensionless)}")
     return manifest
 
 
