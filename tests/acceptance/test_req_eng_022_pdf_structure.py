@@ -623,6 +623,27 @@ def test_req_eng_022_line_in_capitals_that_fills_its_line_runs_on_into_the_next(
     assert len(body_of(convert(pdf_of(lines)).canonical)) == 1
 
 
+def test_req_eng_022_short_marker_in_capitals_on_its_own_line_stays_with_the_text_below() -> None:
+    lines = [
+        (50, 100, "A.", 10, "helv"),
+        (50, 114, "Each grower brings one basket to the shed on Monday", 10, "helv"),
+        (50, 160, "XIV.", 10, "helv"),
+        (50, 174, "Every plot is checked for weeds before the rain comes", 10, "helv"),
+    ]
+    assert body_of(convert(pdf_of(lines)).canonical) == [
+        "A. Each grower brings one basket to the shed on Monday",
+        "XIV. Every plot is checked for weeds before the rain comes",
+    ]
+
+
+def test_req_eng_022_word_of_four_capitals_above_a_sentence_is_a_paragraph_of_its_own() -> None:
+    lines = [
+        (50, 100, "NOTE", 10, "helv"),
+        (50, 114, "Each grower brings one basket to the shed on Monday", 10, "helv"),
+    ]
+    assert body_of(convert(pdf_of(lines)).canonical) == ["NOTE", "Each grower brings one basket to the shed on Monday"]
+
+
 def test_req_eng_022_korean_line_with_a_capital_word_runs_on_into_the_korean_line_below() -> None:
     lines = [
         (50, 100, "마을 도서관의 IT 교실", 10, "korea"),
@@ -907,6 +928,12 @@ def test_req_eng_022_larger_text_under_column_headings_is_not_a_heading() -> Non
     assert _page_headings(*_row_of(200, 13, _COLUMN_LABELS), *_row_of(230, 18, statements)) == list(_COLUMN_LABELS)
 
 
+def test_req_eng_022_larger_text_with_notes_below_under_column_headings_is_not_a_heading() -> None:
+    statements = ("Grown Nearby", "Picked By Hand", "Sold Fresh")
+    lines = [*_row_of(200, 13, _COLUMN_LABELS), *_row_of(230, 18, statements), *_row_of(252, 10, _COLUMN_NOTES)]
+    assert _page_headings(*lines) == list(_COLUMN_LABELS)
+
+
 def test_req_eng_022_smaller_headings_under_column_headings_stay_headings() -> None:
     large, small = ("Spring", "Summer", "Autumn"), ("Early Apples", "Late Pears", "Wild Plums")
     lines = [*_row_of(200, 23, large), *_row_of(226, 13, small), *_row_of(246, 10, _COLUMN_NOTES)]
@@ -939,6 +966,11 @@ def test_req_eng_022_small_heading_above_a_larger_one_below_other_text_stays_a_h
         (60, 126, "Caring for young fruit trees", 22, "helv"),
     ]
     assert _page_headings(*lines) == ["Orchard Guide", "Caring for young fruit trees"]
+
+
+def test_req_eng_022_small_heading_at_the_top_with_a_larger_title_below_off_to_the_side_stays_a_heading() -> None:
+    lines = [(60, 50, "Orchard Guide", 13, "helv"), (330, 76, "Young fruit trees", 22, "helv")]
+    assert _page_headings(*lines) == ["Orchard Guide", "Young fruit trees"]
 
 
 def _labels_down_the_page(count: int) -> list[tuple[float, float, str, float, str]]:
