@@ -172,7 +172,7 @@ class DocInfoRecords:
             alt_name=substitute.get("face", ""),
         )
 
-    def _border_line(self, element: Element | None) -> models.BorderLine:
+    def _side_line_model(self, element: Element | None) -> models.BorderLine:
         if element is None:
             return models.BorderLine(0, 0, 0)
         return models.BorderLine(
@@ -240,8 +240,8 @@ class DocInfoRecords:
         return encode(
             models.BorderFill,
             attr=attr,
-            borders=[self._border_line(child(fill, side)) for side in sides],
-            diagonal=self._border_line(child(fill, "diagonal")),
+            borders=[self._side_line_model(child(fill, side)) for side in sides],
+            diagonal=self._side_line_model(child(fill, "diagonal")),
             **self.fill_values(child(fill, "fillBrush")),
         )
 
