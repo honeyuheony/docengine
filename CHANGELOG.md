@@ -2,6 +2,12 @@
 
 판마다 바뀐 판 종류, 영향받는 형식·요소 종류, 점수판 차이를 적는다(REQ-VER-005).
 
+## 0.0.7 / 스키마 1.2 그대로
+
+- hwpx 쪽 보기: hwpx도 hwp5와 같은 내장 한글 조판(`docengine.engines.hwp_layout`)으로 쪽 SVG·글 층·`search.json`을 낸다. HWPX XML을 hwp5 레코드로 옮겨 같은 조판에 넣으며, 같은 문서를 hwp5·hwpx로 저장한 짝 44쌍에서 쪽 수와 글자 위치가 모두 같다. 쪽 보기가 생긴 hwpx 패키지에는 `flow.html`·`flow.css`를 담지 않고 `view_signature`는 `pm1:vo1`이 된다. 정본 요소의 글·제목·표는 0.0.6과 같고, markdown 그림 줄에 그림 주소가 채워지며 청크에 쪽 범위가 생긴다. 조판할 수 없는 hwpx(쪽 정의 없음, 조판 전 크기 기준 초과, 레코드 예산 초과)는 0.0.6과 같은 흐름 보기와 `RENDER_DEGRADED`로 끝난다. hwpx 메모리 상한은 hwp5와 같은 6,144MiB다.
+- txt·html·md·csv 쪽 보기: LibreOffice가 있으면 오피스 문서와 같은 경로로 쪽을 낸다. html·md는 스크립트·외부 자원을 걷어 낸 HTML만 LibreOffice에 넘긴다. csv는 인쇄 쪽과 시트 흐름 보기를 함께 담는다(`view_signature` `:fl2:lo<판>`), txt·html·md는 `:lo<판>`이다. LibreOffice가 없거나 꺼져 있으면 0.0.6과 바이트까지 같은 흐름 보기를 경고 없이 낸다. LibreOffice가 있으면 이 네 형식도 조판 시간이 들며, 끄려면 `DOCENGINE_OFFICE_RENDERER=none`을 준다.
+- 서버 이미지와 오프라인 묶음: perl을 미리 뺀 기반 이미지로도 빌드할 수 있게, 묶음에 `perl-base` `.deb`를 넣고 한 `RUN` 안에서 설치·LibreOffice 설치·제거를 끝낸 뒤 완성 이미지를 한 층으로 편다(모든 층에 perl 파일 없음). 반입 검사 정책에 맞춰 시스템 `libxml2`를 묶음에서 빼고(LibreOffice는 자체 libxml2를 씀), 체크섬 파일 이름을 `SHA256SUMS.txt`로 바꾸고, LibreOffice tarball 대신 해시를 확인한 `.deb`만 `libreoffice/DEBS/`에 담는다. 묶음 안 확장자 없는 파일은 `Dockerfile` 하나뿐이다. 상세 설명과 검증 기록 경로는 `docs/release/0.0.7.md`에 있다.
+
 ## 0.0.6 / 스키마 1.2 그대로
 
 - hwp 읽기·조판 코드 흡수: 외부 git 의존성이던 rea-hwp 0.2.22의 HWP 5.0 읽기 코드를 `docengine.engines.hwp.binary`로, 한글 조판·SVG·수식 코드와 수치 표 8개를 `docengine.engines.hwp_layout`으로 옮겼다. `[hwp]` extra는 PyPI 패키지 `cryptography>=50.0`·`olefile>=0.47`만 받고, `pyproject.toml`·`uv.lock`에 git 주소가 남지 않는다. 옮긴 코드의 출처와 MIT 고지는 `NOTICE`·`THIRD_PARTY.md`에 있다.
