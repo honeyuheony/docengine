@@ -114,6 +114,16 @@ def test_req_eng_023_parenthesized_note_is_not_a_heading() -> None:
     assert headings(structure([(100, 100, "(if required)", 24, True), *body_below(160)])) == []
 
 
+@pytest.mark.parametrize("text", ["(1) 추진 배경 (안)", "(가) 신청 자격 (필수)", "(주)가나산업 연혁 (개정)"])
+def test_req_eng_023_numbered_or_suffixed_heading_in_two_parentheses_stays_a_heading(text: str) -> None:
+    # 괄호 번호·괄호 접미사는 괄호 둘이라 줄 전체를 감싸는 한 쌍이 아니다.
+    assert headings(structure([(100, 100, text, 24, True), *body_below(160)])) == [text]
+
+
+def test_req_eng_023_note_wrapped_in_nested_parentheses_is_not_a_heading() -> None:
+    assert headings(structure([(100, 100, "(see (a) below)", 24, True), *body_below(160)])) == []
+
+
 def ruled_table(picture: Image.Image, top: int, rows: int) -> list[OcrLine]:
     draw = ImageDraw.Draw(picture)
     bottom = top + 40 * rows

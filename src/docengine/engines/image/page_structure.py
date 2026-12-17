@@ -75,8 +75,9 @@ _KOREAN_SENTENCE_END = re.compile(r"(?:니다|(?:있|없|었|았|였|했|됐|겠
 _KOREAN_NOT_HEADING_END = re.compile(r"(?:[가-힣](?:은|는)|귀하|귀중)\s*$")
 #: 모든 행이 목록 표지(「①」「1 」「○」「•」)로 시작하는 여러 행 문단은 목록이다. 측정함: parse-gold 한국어 굵은 ①②③ 목록이 제목 하나로 잡혔다.
 _LIST_ITEM_START = re.compile(r"^\s*(?:[①-⑳]|\d{1,2}(?=[^\d.)])|[○●◦▪•·∙□■◆◇※])")
-#: 괄호로만 된 글(「(필요시)」)은 덧붙인 설명이다.
-_PARENTHESIZED = re.compile(r"^\s*[(（].*[)）]\s*$")
+#: 괄호 한 쌍이 글 전체를 감싸면(「(필요시)」) 덧붙인 설명이다. 괄호 번호·접미사가 따로 있는 글(「(1) 추진 배경 (안)」)은 아니다.
+_OPENING_PARENTHESES = "(（"
+_CLOSING_PARENTHESES = ")）"
 #: 줄표로 감싼 부제(「- … -」). 큰 제목 바로 아래 부제는 OCR이 앞 줄표를 놓쳐도 뒤 줄표로 본다.
 _DASHED_SUBTITLE = re.compile(r"^\s*[-–—].*[-–—]\s*$")
 _DASH_END = re.compile(r"[-–—]\s*$")
@@ -244,6 +245,21 @@ def _reads_as_a_list(members: Sequence[OcrLine]) -> bool:
     return len(rows) >= 2 and all(_LIST_ITEM_START.match(_row_text(row)) for row in rows)
 
 
+def _wrapped_in_parentheses(text: str) -> bool:
+    stripped = text.strip()
+    if len(stripped) < 2 or stripped[0] not in _OPENING_PARENTHESES or stripped[-1] not in _CLOSING_PARENTHESES:
+        return False
+    depth = 0
+    for index, char in enumerate(stripped):
+        if char in _OPENING_PARENTHESES:
+            depth += 1
+        elif char in _CLOSING_PARENTHESES:
+            depth -= 1
+            if depth == 0 and index < len(stripped) - 1:
+                return False
+    return depth == 0
+
+
 def _heading_candidates(
     paragraphs: Sequence[tuple[Element, list[OcrLine]]], inks: dict[int, LineInk], body: _Style
 ) -> tuple[dict[str, float], set[str]]:
@@ -263,7 +279,7 @@ def _heading_candidates(
             or _KOREAN_NOT_HEADING_END.search(text)
             or any(_KOREAN_SENTENCE_END.search(_row_text(row)) for row in rows_of_lines(members))
             or _reads_as_a_list(members)
-            or _PARENTHESIZED.match(text)
+            or _wrapped_in_parentheses(text)
             or _DASHED_SUBTITLE.match(text)
             or (under_a_title and _DASH_END.search(text))
             or _laid_out_like_a_row_of_cells(members)
