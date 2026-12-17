@@ -468,3 +468,15 @@ def test_req_srv_031_serve_cli_flags_and_env_vars_validate_limits(monkeypatch: p
     )
     assert bad_env_proc.returncode == 2
     assert bad_env_proc.stderr.strip()
+
+
+def test_req_srv_031_worker_leaves_its_startup_objects_out_of_garbage_collection() -> None:
+    """작업 뒤 gc.collect가 시작 객체(수만 개)를 다시 순회하지 않도록 작업자는 시작 직후 그 객체를 고정한다."""
+    from docengine.server.pool import WorkerPool
+
+    pool = WorkerPool(1, max_jobs_per_worker=10, preload_ocr=False)
+    try:
+        frozen = pool.call(gc.get_freeze_count, (), None).result()
+    finally:
+        pool.close()
+    assert frozen > 10_000, frozen

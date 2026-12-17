@@ -10,13 +10,16 @@
 - DOCENGINE_RENDER_TIMEOUT: 백엔드 한 번의 시간 상한(초). DOCENGINE_FONT_DIR: 원본 글꼴 폴더.
 """
 
+import logging
 import os
 import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
+import threading
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
@@ -173,6 +176,54 @@ def _read_output(path: Path) -> bytes:
     return path.read_bytes()
 
 
+#: 프로필 템플릿을 만드는 LibreOffice 한 번의 시간 상한. 측정함(2026-12-17): 시험 환경 docker run 포함 약 0.8초.
+_PROFILE_TEMPLATE_SECONDS = 60.0
+#: 참이면 이 프로세스는 LibreOffice 첫 시작 프로필 템플릿을 메모리에 두고 쓴다. 변환 서버 작업자만 켠다(문서마다 프로세스가 바뀌는 경로에서는 LibreOffice를 한 번 더 부르게 될 뿐이다).
+_keep_profile_templates = False
+#: 실행 명령 틀 → 템플릿 항목((프로필 기준 상대 경로, 파일 바이트 또는 폴더면 None, 권한) 목록). 만들지 못했으면 None.
+_profile_templates: dict[str, tuple[tuple[str, bytes | None, int], ...] | None] = {}
+#: 실행 명령 틀별 이 프로세스의 LibreOffice 변환 수. 두 번째 변환부터 템플릿을 쓴다(한 번만 변환하는 작업자는 템플릿 때문에 LibreOffice를 더 부르지 않는다).
+_libreoffice_conversions: dict[str, int] = {}
+_profile_template_lock = threading.Lock()
+_logger = logging.getLogger(__name__)
+
+
+def keep_profile_templates() -> None:
+    """변환 서버 작업자가 시작할 때 부른다. 템플릿은 프로세스 메모리에만 두고, 문서마다 그 요청의 임시 폴더에 풀어 쓴다."""
+    global _keep_profile_templates
+    _keep_profile_templates = True
+
+
+def _snapshot(root: Path, prefix: str) -> list[tuple[str, bytes | None, int]]:
+    entries: list[tuple[str, bytes | None, int]] = []
+    for directory, subdirectories, names in os.walk(root):
+        subdirectories.sort()
+        relative = Path(prefix) / Path(directory).relative_to(root)
+        entries.append((relative.as_posix(), None, stat.S_IMODE(os.stat(directory).st_mode)))
+        for name in sorted(names):
+            path = Path(directory) / name
+            if not path.is_file() or path.is_symlink():
+                # LibreOffice 첫 시작 프로필에는 일반 파일과 폴더만 있다(26.2.6에서 확인함). 다른 항목은 템플릿에 넣지 않는다.
+                continue
+            entries.append(((relative / name).as_posix(), path.read_bytes(), stat.S_IMODE(path.stat().st_mode)))
+    return entries
+
+
+def _restore(entries: Sequence[tuple[str, bytes | None, int]], workdir: Path) -> None:
+    folders: list[tuple[Path, int]] = []
+    for relative, content, mode in entries:
+        path = workdir / relative
+        if content is None:
+            path.mkdir(parents=True, exist_ok=True)
+            folders.append((path, mode))
+        else:
+            path.write_bytes(content)
+            path.chmod(mode)
+    # 폴더 권한은 그 안의 파일을 다 쓴 뒤에 건다(쓰기 권한이 없는 폴더가 있어도 풀 수 있게).
+    for path, mode in reversed(folders):
+        path.chmod(mode)
+
+
 def _memory_limit_mib(extension: str) -> int:
     """원본 확장자 형식의 변환 프로세스 메모리 상한. LibreOffice는 그 형식의 엔진 프로세스 안에서 불린다."""
     try:
@@ -281,18 +332,23 @@ class LibreOfficeBackend(RenderBackend):
         font_files: Sequence[Path] = (),
         input_filter: str | None = None,
     ) -> tuple[bytes, str]:
+        template = self._profile_template()
         with tempfile.TemporaryDirectory(prefix="docengine-render-") as name:
             workdir = Path(name)
             source_name = f"input{extension}"
             (workdir / source_name).write_bytes(source)
             user = workdir / "profile" / "user"
-            user.mkdir(parents=True)
+            if template is None:
+                user.mkdir(parents=True)
+            else:
+                # 문서마다 새 프로필이되, 첫 시작 산출물(확장 등록 캐시, HOME이 작업 폴더인 명령 틀의 fontconfig 캐시)은 빈 입력으로 만든 템플릿을 풀어 쓴다. 설정 파일은 아래에서 새로 쓴다.
+                _restore(template, workdir)
             (user / "registrymodifications.xcu").write_text(
                 _PROFILE_SETTINGS.replace("</oor:items>", settings + "</oor:items>"), "utf-8"
             )
             # LibreOffice는 프로필의 user/fonts에 둔 글꼴도 읽는다. 컨테이너에도 작업 폴더가 그대로 마운트되므로 이미지를 바꾸지 않아도 된다.
             if font_files:
-                (user / "fonts").mkdir()
+                (user / "fonts").mkdir(exist_ok=True)
                 for font_file in font_files:
                     shutil.copyfile(font_file, user / "fonts" / font_file.name)
             env = dict(os.environ)
@@ -305,6 +361,42 @@ class LibreOfficeBackend(RenderBackend):
             content = _read_output(workdir / "out" / f"input.{target.partition(':')[0]}")
         match = _LO_VERSION.search(content[-4096:] + content[:4096])
         return content, match.group(1).decode("ascii") if match else "unknown"
+
+    def _profile_template(self) -> Sequence[tuple[str, bytes | None, int]] | None:
+        """이 실행 명령 틀의 첫 시작 프로필 템플릿. 변환 서버 작업자가 아니거나, 첫 변환이거나, 만들지 못했으면 None(빈 프로필)."""
+        if not _keep_profile_templates:
+            return None
+        with _profile_template_lock:
+            if self._command in _profile_templates:
+                return _profile_templates[self._command]
+            seen = _libreoffice_conversions.get(self._command, 0) + 1
+            _libreoffice_conversions[self._command] = seen
+            if seen < 2:
+                return None
+            try:
+                template: tuple[tuple[str, bytes | None, int], ...] | None = self._build_profile_template()
+            except (RenderFailed, OSError) as error:
+                # 템플릿은 시간만 줄인다. 만들지 못하면 이 프로세스는 빈 프로필로 변환하고, 변환 자체의 실패는 그 변환이 올린다.
+                _logger.warning("LibreOffice 프로필 템플릿을 만들지 못해 문서마다 빈 프로필로 변환한다: %s", error)
+                template = None
+            _profile_templates[self._command] = template
+            return template
+
+    def _build_profile_template(self) -> tuple[tuple[str, bytes | None, int], ...]:
+        """우리가 쓴 빈 txt 하나만 변환해 첫 시작 프로필을 만들고, 그 파일을 메모리로 읽은 뒤 폴더는 지운다. 문서 내용은 들어가지 않는다."""
+        with tempfile.TemporaryDirectory(prefix="docengine-profile-") as name:
+            building = Path(name)
+            user = building / "profile" / "user"
+            user.mkdir(parents=True)
+            (user / "registrymodifications.xcu").write_text(_PROFILE_SETTINGS, "utf-8")
+            (building / "input.txt").write_bytes(b"")
+            command = self.command_line(building, _PROFILE_TEMPLATE_SECONDS, "pdf", "input.txt", _INPUT_FILTERS[".txt"])
+            _run(command, _PROFILE_TEMPLATE_SECONDS + PROCESS_GRACE_SECONDS, env=dict(os.environ))
+            _read_output(building / "out" / "input.pdf")
+            entries = _snapshot(building / "profile", "profile")
+            if (building / ".cache").is_dir():
+                entries += _snapshot(building / ".cache", ".cache")
+        return tuple(entries)
 
     def render(
         self,
