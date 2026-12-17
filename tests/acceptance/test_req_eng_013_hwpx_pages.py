@@ -100,13 +100,17 @@ def section_xml(first_run: str, more_paragraphs: str = "", definition: str = SEC
     )
 
 
-def hwpx_bytes(section: str, header: str | None = None, app_version: str | None = None) -> bytes:
+def hwpx_bytes(
+    section: str, header: str | None = None, app_version: str | None = None, parts: dict[str, str] | None = None
+) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("mimetype", "application/hwp+zip")
         archive.writestr("Contents/content.hpf", "<opf:package xmlns:opf='http://www.idpf.org/2007/opf/'/>")
         archive.writestr("Contents/header.xml", header or header_xml())
         archive.writestr("Contents/section0.xml", section)
+        for name, content in (parts or {}).items():
+            archive.writestr(name, content)
         if app_version is not None:
             archive.writestr(
                 "version.xml",
@@ -340,12 +344,12 @@ def test_hwpx_without_page_definition_keeps_the_flow_view_and_says_why() -> None
     assert "flow.html" in dict(api.build_package(hwpx.canonical, hwpx.images))
 
 
-def three_paragraphs(last_text: str) -> bytes:
+def three_paragraphs(last_text: str, header: str | None = None) -> bytes:
     more = "".join(
         f'<hp:p id="{index}" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>{text}</hp:t></hp:run></hp:p>'
         for index, text in enumerate(("나" * 10, last_text), 1)
     )
-    return hwpx_bytes(section_xml(f"<hp:t>{'가' * 10}</hp:t>", more))
+    return hwpx_bytes(section_xml(f"<hp:t>{'가' * 10}</hp:t>", more), header)
 
 
 def synthesis_is_forbidden(*_arguments: object) -> None:
@@ -390,6 +394,241 @@ def test_empty_paragraphs_count_toward_the_layout_size(monkeypatch: pytest.Monke
     assert "문단 5개" in hwpx.canonical.warnings[0].message and "글자 0자" in hwpx.canonical.warnings[0].message
 
 
+def test_letters_larger_than_20pt_count_by_their_area_toward_the_layout_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 40pt 글자는 (40 ÷ 20)² = 4배로 센다: 글자 30자 × 4 + 문단 3개 × 20 = 180
+    monkeypatch.setattr("docengine.engines.hwpx.engine.HWPX_LAYOUT_MAX_CHARS", 179, raising=False)
+    monkeypatch.setattr("docengine.engines.hwpx.engine.synthesize", synthesis_is_forbidden, raising=False)
+
+    hwpx = Converted(three_paragraphs("다" * 10, header_xml().replace('height="1000"', 'height="4000"')))
+
+    assert hwpx.emitted_pages == []
+    assert "글자 30자" in hwpx.canonical.warnings[0].message and "크기 180" in hwpx.canonical.warnings[0].message
+
+
+def synthesized_records(data: bytes) -> list:
+    from docengine.engines.hwpx.document import open_hwpx, read_source
+    from docengine.engines.hwpx.hwp_document import synthesize
+
+    guard = LimitGuard(DEFAULT_LIMITS[FormatCode.HWPX])
+    with open_hwpx(data, guard) as archive:
+        document = synthesize(archive, guard, read_source(archive, guard)).document
+        return list(document.sections[0].stream.records)
+
+
+def master_page(page_id: str, inner: str) -> str:
+    return (
+        f'<hp:masterPage xmlns:hp="{HP}" id="{page_id}" type="BOTH"><hp:subList>'
+        f'<hp:p id="0" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{inner}</hp:run></hp:p>'
+        "</hp:subList></hp:masterPage>"
+    )
+
+
+def definition_with_master(page_id: str) -> str:
+    return SECTION_DEFINITION.replace(
+        "</hp:pagePr></hp:secPr>", f'</hp:pagePr><hp:masterPage idRef="{page_id}"/></hp:secPr>'
+    )
+
+
+def test_section_definition_inside_a_master_page_does_not_expand_master_pages_again() -> None:
+    nested = '<hp:secPr><hp:masterPage idRef="m{0}"/></hp:secPr>' * 2
+    parts = {
+        f"Contents/masterpage{depth}.xml": master_page(f"m{depth}", nested.format(depth + 1)) for depth in range(3)
+    }
+    parts["Contents/masterpage3.xml"] = master_page("m3", "<hp:t>leaf</hp:t>")
+
+    records = synthesized_records(
+        hwpx_bytes(section_xml("<hp:t>본문</hp:t>", definition=definition_with_master("m0")), parts=parts)
+    )
+
+    definitions = [
+        record
+        for record in records
+        if record.tag == tags.CTRL_HEADER and int.from_bytes(record.payload[:4], "little") == tags.SECTION_DEF_CTRL
+    ]
+    # 본문의 구역 정의 하나와 바탕쪽 m0 안에 적힌 구역 정의 둘. m0 안의 구역 정의는 바탕쪽을 다시 펼치지 않는다.
+    assert len(definitions) == 3
+
+
+def test_only_the_first_section_definition_of_a_section_expands_its_master_page() -> None:
+    again = (
+        f'<hp:p id="1" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{definition_with_master("m0")}'
+        "<hp:t>둘째</hp:t></hp:run></hp:p>"
+    )
+    parts = {"Contents/masterpage0.xml": master_page("m0", "<hp:t>leaf</hp:t>")}
+
+    records = synthesized_records(
+        hwpx_bytes(section_xml("<hp:t>첫째</hp:t>", again, definition=definition_with_master("m0")), parts=parts)
+    )
+
+    leaf = "leaf".encode("utf-16-le")
+    assert sum(1 for record in records if record.tag == tags.PARA_TEXT and leaf in record.payload) == 1
+
+
+def test_record_budget_counts_the_records_of_every_writer_that_shares_it() -> None:
+    from docengine.engines.hwpx.record_writer import RecordBudget, RecordWriter, SynthesisTooLarge
+
+    budget = RecordBudget(
+        LimitGuard(DEFAULT_LIMITS[FormatCode.HWPX]), 3, 1 << 20, max_row_span_cost=0, max_control_cost=0
+    )
+    doc_info, section = RecordWriter(budget), RecordWriter(budget)
+    doc_info.add(tags.PARA_TEXT, 0, b"")
+    doc_info.add(tags.PARA_TEXT, 0, b"")
+    section.add(tags.PARA_TEXT, 0, b"")
+
+    with pytest.raises(SynthesisTooLarge, match="레코드 4개"):
+        section.add(tags.PARA_TEXT, 0, b"")
+
+
+def test_record_budget_counts_the_bytes_of_every_writer_that_shares_it() -> None:
+    from docengine.engines.hwpx.record_writer import RecordBudget, RecordWriter, SynthesisTooLarge
+
+    budget = RecordBudget(
+        LimitGuard(DEFAULT_LIMITS[FormatCode.HWPX]), 100, 100, max_row_span_cost=0, max_control_cost=0
+    )
+    doc_info, section = RecordWriter(budget), RecordWriter(budget)
+    doc_info.add(tags.PARA_TEXT, 0, bytes(60))
+
+    with pytest.raises(SynthesisTooLarge, match="바이트"):
+        section.add(tags.PARA_TEXT, 0, bytes(60))
+
+
+def test_hwpx_whose_synthesized_records_pass_the_container_limit_keeps_the_flow_view(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from docengine.engines.hwp.binary.container import Limits
+
+    monkeypatch.setattr("docengine.engines.hwpx.hwp_document.SYNTHESIS_LIMITS", Limits(max_records=60), raising=False)
+    more = "".join(
+        f'<hp:p id="{index}" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>문단</hp:t></hp:run></hp:p>'
+        for index in range(1, 40)
+    )
+
+    hwpx = Converted(hwpx_bytes(section_xml("<hp:t>첫 문단</hp:t>", more)))
+
+    assert hwpx.emitted_pages == [] and hwpx.canonical.pages == ()
+    assert [warning.code for warning in hwpx.canonical.warnings] == [WarningCode.RENDER_DEGRADED]
+    assert "레코드 61개" in hwpx.canonical.warnings[0].message and "60" in hwpx.canonical.warnings[0].message
+    assert len([element for element in iter_all_elements(hwpx.canonical.document) if element.text]) == 40
+
+
+def one_cell_table(row_count: str = "1", col_count: str = "1", col_span: str = "1", row_span: str = "1") -> str:
+    return (
+        f'<hp:tbl id="1" rowCnt="{row_count}" colCnt="{col_count}" cellSpacing="0" borderFillIDRef="1" pageBreak="CELL">'
+        '<hp:sz width="42000" height="1000" widthRelTo="ABSOLUTE" heightRelTo="ABSOLUTE"/>'
+        '<hp:pos treatAsChar="0" flowWithText="1" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT"/>'
+        '<hp:tr><hp:tc borderFillIDRef="1"><hp:subList><hp:p id="0" paraPrIDRef="0" styleIDRef="0">'
+        '<hp:run charPrIDRef="0"><hp:t>칸</hp:t></hp:run></hp:p></hp:subList>'
+        f'<hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="{col_span}" rowSpan="{row_span}"/>'
+        '<hp:cellSz width="42000" height="1000"/><hp:cellMargin left="141" right="141" top="141" bottom="141"/>'
+        "</hp:tc></hp:tr></hp:tbl>"
+    )
+
+
+def table_and_cell(records: list) -> tuple:
+    from docengine.engines.hwp.binary.models import controls as models
+
+    table = models.Table.decode(next(record.payload for record in records if record.tag == tags.TABLE))
+    cell = models.CellListHeader.decode(next(record.payload for record in records if record.tag == tags.LIST_HEADER))
+    return table, cell
+
+
+def test_table_rows_are_the_rows_present_not_the_row_count_attribute() -> None:
+    table, _ = table_and_cell(synthesized_records(hwpx_bytes(section_xml(one_cell_table(row_count="65535")))))
+
+    assert (table.rows, list(table.row_cell_counts)) == (1, [1])
+
+
+def test_negative_table_columns_and_cell_spans_become_one() -> None:
+    hostile = one_cell_table(col_count="-1", col_span="-1", row_span="-1")
+
+    table, cell = table_and_cell(synthesized_records(hwpx_bytes(section_xml(hostile))))
+
+    assert (table.rows, table.cols) == (1, 1)
+    assert (cell.col, cell.row, cell.col_span, cell.row_span) == (0, 0, 1, 1)
+
+
+def test_cell_span_larger_than_the_grid_is_cut_at_the_grid_edge() -> None:
+    hostile = one_cell_table(col_count="2", col_span="60000", row_span="60000")
+
+    table, cell = table_and_cell(synthesized_records(hwpx_bytes(section_xml(hostile))))
+
+    assert (table.rows, table.cols) == (1, 2)
+    assert (cell.col_span, cell.row_span) == (2, 1)
+
+
+def table_with_one_cell_over_four_rows() -> str:
+    # 칸 하나가 4행을 병합하고 나머지 3행은 비어 있다. 행 병합 비용 = (4 - 1) × 4행 = 12
+    return one_cell_table(row_count="4", row_span="4").replace(
+        "</hp:tr></hp:tbl>", "</hp:tr><hp:tr/><hp:tr/><hp:tr/></hp:tbl>"
+    )
+
+
+def test_row_spans_at_the_row_span_cost_limit_are_laid_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("docengine.engines.hwpx.hwp_document.HWPX_LAYOUT_MAX_ROW_SPAN_COST", 12, raising=False)
+
+    hwpx = Converted(hwpx_bytes(section_xml(table_with_one_cell_over_four_rows())))
+
+    assert len(hwpx.emitted_pages) == 1 and hwpx.canonical.warnings == ()
+
+
+def test_row_spans_over_the_row_span_cost_limit_keep_the_flow_view(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("docengine.engines.hwpx.hwp_document.HWPX_LAYOUT_MAX_ROW_SPAN_COST", 11, raising=False)
+
+    hwpx = Converted(hwpx_bytes(section_xml(table_with_one_cell_over_four_rows())))
+
+    assert hwpx.emitted_pages == [] and hwpx.canonical.pages == ()
+    assert [warning.code for warning in hwpx.canonical.warnings] == [WarningCode.RENDER_DEGRADED]
+    assert "행 병합" in hwpx.canonical.warnings[0].message and "12" in hwpx.canonical.warnings[0].message
+    assert [e.text for e in iter_all_elements(hwpx.canonical.document) if e.text and not e.children] == ["칸"]
+
+
+def paragraph_with_three_tables() -> str:
+    # 첫 문단의 컨트롤 2개(구역 정의, 단 정의)와 둘째 문단의 표 3개: 컨트롤 비용 = 2² + 3² = 13
+    tables = one_cell_table() * 3
+    return f'<hp:p id="1" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{tables}</hp:run></hp:p>'
+
+
+def test_controls_of_a_paragraph_at_the_control_cost_limit_are_laid_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("docengine.engines.hwpx.hwp_document.HWPX_LAYOUT_MAX_CONTROL_COST", 13, raising=False)
+
+    hwpx = Converted(hwpx_bytes(section_xml("<hp:t>첫 문단</hp:t>", paragraph_with_three_tables())))
+
+    assert len(hwpx.emitted_pages) == 1 and hwpx.canonical.warnings == ()
+
+
+def test_controls_of_a_paragraph_over_the_control_cost_limit_keep_the_flow_view(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("docengine.engines.hwpx.hwp_document.HWPX_LAYOUT_MAX_CONTROL_COST", 12, raising=False)
+
+    hwpx = Converted(hwpx_bytes(section_xml("<hp:t>첫 문단</hp:t>", paragraph_with_three_tables())))
+
+    assert hwpx.emitted_pages == [] and hwpx.canonical.pages == ()
+    assert [warning.code for warning in hwpx.canonical.warnings] == [WarningCode.RENDER_DEGRADED]
+    assert "컨트롤" in hwpx.canonical.warnings[0].message and "13" in hwpx.canonical.warnings[0].message
+
+
+def test_negative_outline_level_is_laid_out_as_the_first_level() -> None:
+    header = header_xml().replace(
+        '<hh:heading type="NONE" idRef="0" level="0"/>', '<hh:heading type="OUTLINE" idRef="0" level="-3"/>'
+    )
+
+    hwpx = Converted(hwpx_bytes(section_xml("<hp:t>개요 문단</hp:t>"), header))
+
+    assert len(hwpx.emitted_pages) == 1
+    assert [warning.code for warning in hwpx.canonical.warnings if warning.code is WarningCode.RENDER_DEGRADED] == []
+
+
+@pytest.mark.parametrize("part", ["version.xml", "Contents/masterpage0.xml"])
+def test_broken_optional_part_keeps_the_flow_view_instead_of_failing_the_document(part: str) -> None:
+    hwpx = Converted(hwpx_bytes(section_xml("<hp:t>본문은 읽힌다</hp:t>"), parts={part: "<broken><xml"}))
+
+    assert hwpx.emitted_pages == [] and hwpx.canonical.pages == ()
+    assert [warning.code for warning in hwpx.canonical.warnings] == [WarningCode.RENDER_DEGRADED]
+    assert part in hwpx.canonical.warnings[0].message
+    assert [e.text for e in iter_all_elements(hwpx.canonical.document) if e.text] == ["본문은 읽힌다"]
+
+
 def test_layout_failure_after_the_first_page_keeps_the_flow_view_and_emits_no_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -409,7 +648,14 @@ def test_layout_failure_after_the_first_page_keeps_the_flow_view_and_emits_no_pa
     assert [e.text for e in iter_all_elements(hwpx.canonical.document) if e.text] == ["그리다 실패"]
 
 
-@pytest.mark.parametrize("error", [ParseError(ErrorCode.LIMIT_EXCEEDED, "시간 상한"), MemoryError("메모리")])
+@pytest.mark.parametrize(
+    "error",
+    [
+        ParseError(ErrorCode.LIMIT_EXCEEDED, "쪽 수 상한"),
+        ParseError(ErrorCode.TIMEOUT, "시간 상한"),
+        MemoryError("메모리"),
+    ],
+)
 def test_limit_and_memory_errors_during_layout_are_not_turned_into_a_flow_view(
     monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:

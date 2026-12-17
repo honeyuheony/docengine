@@ -35,7 +35,7 @@ from .owpml_values import (
     unsigned,
     width_index,
 )
-from .record_writer import RecordWriter, encode
+from .record_writer import RecordBudget, RecordWriter, encode
 
 #: 그림자 색 속성이 없을 때의 값. 한글이 새 글자 모양에 넣는 기본 그림자 색(0xB2B2B2)이다.
 _DEFAULT_SHADOW_COLOR = 0xB2B2B2
@@ -68,9 +68,10 @@ def without_switch(element: Element) -> list[Element]:
 class DocInfoRecords:
     """header.xml 한 부품. 본문이 참조하는 id를 hwp5 순번으로 바꾸는 표를 함께 가진다."""
 
-    def __init__(self, head: Element, bin_parts: list[tuple[str, str]], colors: Colors) -> None:
+    def __init__(self, head: Element, bin_parts: list[tuple[str, str]], colors: Colors, budget: RecordBudget) -> None:
         self.head = head
         self.colors = colors
+        self.budget = budget
         references = child(head, "refList")
         self._references = references if references is not None else Element("refList")
         #: manifest 차례의 (항목 id, BinData 부품 경로). hwp5 BinData 번호는 이 차례의 1부터다.
@@ -101,7 +102,7 @@ class DocInfoRecords:
         return self.border_fill_ids.get(reference or "", 0)
 
     def build(self) -> bytes:
-        out = RecordWriter()
+        out = RecordWriter(self.budget)
         begin = child(self.head, "beginNum")
         out.add(
             tags.DOCUMENT_PROPERTIES,
@@ -122,16 +123,17 @@ class DocInfoRecords:
         )
         faces = {face.get("lang", ""): children(face, "font") for face in self._items("fontfaces", "fontface")}
         face_lists = [faces.get(language, []) for language in FONT_LANGUAGES]
+        # 아래에서 내보내는 레코드 수와 같아야 한다. id가 겹친 항목도 레코드는 하나씩 나간다.
         counts = [
             len(self.bin_parts),
             *(len(fonts) for fonts in face_lists),
-            len(self.border_fill_ids),
-            len(self.char_shape_ids),
-            len(self.tab_def_ids),
-            len(self.numbering_ids),
-            len(self.bullet_ids),
-            len(self.para_shape_ids),
-            len(self.style_ids),
+            len(self._items("borderFills", "borderFill")),
+            len(self._items("charProperties", "charPr")),
+            len(self._items("tabProperties", "tabPr")),
+            len(self._items("numberings", "numbering")),
+            len(self._items("bullets", "bullet")),
+            len(self._items("paraProperties", "paraPr")),
+            len(self._items("styles", "style")),
             0,
         ]
         out.add(tags.ID_MAPPINGS, 0, encode(models.IdMappings, counts=counts))
@@ -366,7 +368,7 @@ class DocInfoRecords:
         attr1 |= {"BASELINE": 0, "TOP": 1, "CENTER": 2, "BOTTOM": 3}.get(text_attribute(align, "vertical"), 0) << 20
         attr1 |= flag(shape, "fontLineHeight") << 22 | HEADING_TYPES.get(heading_type, 0) << 23
         # 속성의 수준 3비트는 6에서 멈춘다. 7 이상은 뒤의 개요 수준 필드가 담는다(ParaShape.level).
-        attr1 |= min(level, 6) << 25 | flag(border, "connect") << 28 | flag(border, "ignoreMargin") << 29
+        attr1 |= min(max(level, 0), 6) << 25 | flag(border, "connect") << 28 | flag(border, "ignoreMargin") << 29
         reference = text_attribute(heading, "idRef", "0")
         if heading_type == "BULLET":
             numbering_id = self.bullet_ids.get(reference, 0)

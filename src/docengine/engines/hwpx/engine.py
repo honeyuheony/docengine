@@ -3,6 +3,7 @@
 import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from xml.etree import ElementTree
 
 from docengine.engines.base import Engine, EngineContext, EngineOptions
 from docengine.engines.flow_document import flow_canonical, flow_element
@@ -15,8 +16,14 @@ from docengine.engines.hwp_layout import Page as ScenePage
 from docengine.engines.hwp_layout import RenderOptions, render_pages
 from docengine.engines.hwpx.document import HwpxNode, HwpxSource, open_hwpx, read_source
 from docengine.engines.hwpx.hwp_document import synthesize
-from docengine.engines.limits import HWPX_LAYOUT_CHARS_PER_PARAGRAPH, HWPX_LAYOUT_MAX_CHARS
-from docengine.errors import ParseError, WarningCode
+from docengine.engines.hwpx.owpml_values import integer
+from docengine.engines.hwpx.record_writer import SynthesisTooLarge
+from docengine.engines.limits import (
+    HWPX_LAYOUT_CHARS_PER_PARAGRAPH,
+    HWPX_LAYOUT_LARGE_LETTER_PT,
+    HWPX_LAYOUT_MAX_CHARS,
+)
+from docengine.errors import ErrorCode, ParseError, WarningCode
 from docengine.model import (
     Anchor,
     Canonical,
@@ -45,16 +52,31 @@ class _Layout:
     unsupported: tuple[tuple[str, int], ...] = ()
 
 
+def _letter_weights(header: ElementTree.Element) -> dict[str, float]:
+    """글자 모양 id → 글자 하나를 몇 자로 셀지. 큰 글자는 쪽 깨짐 신호가 글자 상자 넓이만큼 격자를 돌아 넓이에 비례해 센다."""
+    weights: dict[str, float] = {}
+    for shape in header.iter("charPr"):
+        relative = shape.find("relSz")
+        percents = [integer(relative, language, 100) for language in relative.attrib] if relative is not None else [100]
+        points = integer(shape, "height", 1000) / 100 * max(percents, default=100) / 100
+        weights[shape.get("id", "")] = max(1.0, (points / HWPX_LAYOUT_LARGE_LETTER_PT) ** 2)
+    return weights
+
+
 def _too_large_to_lay_out(source: HwpxSource) -> str:
     """조판 시간·메모리가 문단 수와 글자 수에 비례하므로 그 둘로 크기를 본다. 기준 안이면 빈 문자열, 넘으면 이유다."""
+    weights = _letter_weights(source.header)
     paragraphs = chars = 0
+    weighted = 0.0
     for _, root in source.sections:
         for element in root.iter():
             if element.tag == "p":
                 paragraphs += 1
-            elif element.tag == "t":
-                chars += sum(map(len, element.itertext()))
-    size = chars + paragraphs * HWPX_LAYOUT_CHARS_PER_PARAGRAPH
+            elif element.tag == "run":
+                letters = sum(len(text) for child in element if child.tag == "t" for text in child.itertext())
+                chars += letters
+                weighted += letters * weights.get(element.get("charPrIDRef", ""), 1.0)
+    size = round(weighted) + paragraphs * HWPX_LAYOUT_CHARS_PER_PARAGRAPH
     if size <= HWPX_LAYOUT_MAX_CHARS:
         return ""
     return (
@@ -90,9 +112,15 @@ def _lay_out(archive: zipfile.ZipFile, source: HwpxSource, ctx: EngineContext) -
             ctx.guard.check_pages(len(collected.pages))
 
         render_pages(synthesized.document, options=RenderOptions.from_environment(), on_page=add_page)
-    except (ParseError, MemoryError):
-        # 상한·시간 초과와 메모리 부족은 문서 전체의 실패다.
+    except MemoryError:
         raise
+    except ParseError as error:
+        # 상한·시간 초과는 문서 전체의 실패다. 조판만 읽는 부품(version.xml, 바탕쪽)이 깨진 것은 흐름 보기로 낸다.
+        if error.code in (ErrorCode.LIMIT_EXCEEDED, ErrorCode.TIMEOUT):
+            raise
+        return _Layout(None, str(error))
+    except SynthesisTooLarge as error:
+        return _Layout(None, str(error))
     except Exception as error:  # noqa: BLE001 - 조판만 못 한 문서는 읽은 문서 모델을 버리지 않고 흐름 보기로 낸다(경고에 이유를 남김).
         return _Layout(None, f"{type(error).__name__}: {error}")
     return _Layout(collected, unsupported=tuple(sorted(synthesized.unsupported.items())))

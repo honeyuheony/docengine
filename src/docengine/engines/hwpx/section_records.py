@@ -45,7 +45,7 @@ from .owpml_values import (
     unsigned,
     width_index,
 )
-from .record_writer import RecordWriter, encode
+from .record_writer import RecordBudget, RecordWriter, encode
 
 #: hp:t 안의 빈 요소 → hwp5 문단 글의 1글자 제어 문자(줄바꿈 10, 하이픈 24, 묶음 빈칸 30, 고정폭 빈칸 31).
 _INLINE_CHARS = {"lineBreak": "\n", "hyphen": "\x18", "nbSpace": "\x1e", "fwSpace": "\x1f"}
@@ -81,6 +81,8 @@ _OVERLAP_BORDERS = {
     "SHAPE_TRIANGLE": 5, "SHAPE_REVERSAL_TIRANGLE": 6, "SHAPE_LIGHT": 7, "SHAPE_RHOMBUS": 8,
     "SHAPE_REVERSAL_RHOMBUS": 9, "SHAPE_ROUNDED_RECTANGLE": 10,
 }  # fmt: skip
+#: 표 하나의 행 수 상한(TABLE 레코드의 행 수가 u16).
+_MAX_TABLE_ROWS = 0xFFFF
 #: 바탕쪽 종류 → 구역 정의 속성 비트(hwp_layout/decor.py master_pages가 읽는 비트).
 _MASTER_PAGE_BITS = {"BOTH": 29, "EVEN": 30, "ODD": 31}
 _TEXT_DIRECTIONS = {"HORIZONTAL": 0, "VERTICAL": 1, "VERTICALALL": 2}
@@ -98,12 +100,14 @@ def control_char(code: int, ctrl_id: int = 0, data: bytes | None = None) -> text
 class SectionRecords:
     """구역 하나의 레코드 목록과, 조판이 알려 주는 원본 위치를 XML 요소로 되돌리는 표."""
 
-    def __init__(self, info: DocInfoRecords, master_pages: dict[str, Element]) -> None:
+    def __init__(self, info: DocInfoRecords, master_pages: dict[str, Element], budget: RecordBudget) -> None:
         self.info = info
         self.colors = info.colors
-        self.out = RecordWriter()
+        self.out = RecordWriter(budget)
         #: masterPage id → 그 부품(masterpageN.xml)의 뿌리 요소.
         self.master_pages = master_pages
+        #: 바탕쪽은 구역의 첫 구역 정의에서 한 번만 펼친다. 바탕쪽 안이나 뒤 문단의 구역 정의가 다시 펼치면 작은 입력이 레코드를 불린다.
+        self._master_pages_expanded = False
         #: 레코드 위치 → 그 레코드가 나타내는 XML 요소(문단 p, 표 tbl, 요소를 만드는 컨트롤, 그림을 담은 맨 위 개체).
         self.located: dict[int, Element] = {}
         #: 표 칸 첫 문단의 레코드 위치 → 칸 요소(tc).
@@ -182,6 +186,7 @@ class SectionRecords:
         self.out.add(tags.PARA_CHAR_SHAPE, level + 1, encode(text_models.ParaCharShape, runs=text.runs))
         if segments:
             self.out.add(tags.PARA_LINE_SEG, level + 1, encode(text_models.ParaLineSeg, segments=segments))
+        self.out.budget.charge_controls(len(text.controls))
         for control in text.controls:
             self.control(control, level + 1)
 
@@ -293,7 +298,9 @@ class SectionRecords:
         attr |= flag(visibility, "hideFirstEmptyLine") << 19
         attr |= enum_value(APPLY_PAGE_TYPES, start, "pageStartsOn") << 20
         masters: dict[str, Element] = {}
-        for reference in children(section, "masterPage"):
+        references = [] if self._master_pages_expanded else children(section, "masterPage")
+        self._master_pages_expanded = True
+        for reference in references:
             master = self.master_pages.get(reference.get("idRef", ""))
             if master is not None:
                 masters.setdefault(master.get("type", "BOTH"), master)
@@ -445,23 +452,25 @@ class SectionRecords:
     def _table(self, table: Element, level: int) -> None:
         self.located[self.object_header(table, tags.TABLE_CTRL, level)] = table
         self.captions(table, level + 1)
-        rows = children(table, "tr")
-        row_count = min(max(integer(table, "rowCnt", len(rows)), 0), 0xFFFF)
+        # 행 수는 실제 행만 센다. rowCnt·colCnt·칸 주소·병합 수는 믿을 수 없는 값이라 격자 안으로 자른다(조판이 그 수만큼 돈다).
+        rows = children(table, "tr")[:_MAX_TABLE_ROWS]
+        row_count = len(rows)
+        col_count = min(max(integer(table, "colCnt"), 1), 0xFFFF)
         margin = child(table, "inMargin")
         attr = {"NONE": 0, "TABLE": 1, "CELL": 2}.get(table.get("pageBreak", "CELL"), 2)
         attr |= flag(table, "repeatHeader") << 2 | flag(table, "noAdjust") << 3
         zones = [
             models.CellZone(
-                integer(zone, "startRowAddr") & 0xFFFF,
-                integer(zone, "startColAddr") & 0xFFFF,
-                integer(zone, "endRowAddr") & 0xFFFF,
-                integer(zone, "endColAddr") & 0xFFFF,
+                _within(integer(zone, "startRowAddr"), row_count),
+                _within(integer(zone, "startColAddr"), col_count),
+                _within(integer(zone, "endRowAddr"), row_count),
+                _within(integer(zone, "endColAddr"), col_count),
                 self.info.border_fill_id(zone.get("borderFillIDRef")) & 0xFFFF,
             )
             for zone_list in children(table, "cellzoneList")
             for zone in children(zone_list, "cellzone")
         ][:0xFFFF]
-        cell_counts = [len(children(row, "tc")) & 0xFFFF for row in rows[:row_count]]
+        cell_counts = [min(len(children(row, "tc")), 0xFFFF) for row in rows]
         record = self.out.add(
             tags.TABLE,
             level + 1,
@@ -469,10 +478,10 @@ class SectionRecords:
                 models.Table,
                 attr=attr,
                 rows=row_count,
-                cols=integer(table, "colCnt") & 0xFFFF,
+                cols=col_count,
                 cell_spacing=integer(table, "cellSpacing") & 0xFFFF,
                 margins=[integer(margin, side) & 0xFFFF for side in ("left", "right", "top", "bottom")],
-                row_cell_counts=cell_counts + [0] * (row_count - len(cell_counts)),
+                row_cell_counts=cell_counts,
                 border_fill_id=self.info.border_fill_id(table.get("borderFillIDRef")) & 0xFFFF,
                 zone_count=len(zones),
                 zones=zones,
@@ -480,24 +489,27 @@ class SectionRecords:
         )
         self.located[record] = table
         for row in rows:
-            for cell in children(row, "tc"):
-                self._cell(cell, level + 1)
+            for cell in children(row, "tc")[:0xFFFF]:
+                self._cell(cell, level + 1, row_count, col_count)
 
-    def _cell(self, cell: Element, level: int) -> None:
+    def _cell(self, cell: Element, level: int, row_count: int, col_count: int) -> None:
         count, attr = self.list_attributes(cell)
         attr |= flag(cell, "hasMargin") << 16 | flag(cell, "protect") << 17 | flag(cell, "header") << 18
         attr |= flag(cell, "editable") << 19
         address, span, size = child(cell, "cellAddr"), child(cell, "cellSpan"), child(cell, "cellSz")
         margin = child(cell, "cellMargin")
+        col, row = _within(integer(address, "colAddr"), col_count), _within(integer(address, "rowAddr"), row_count)
+        row_span = min(max(integer(span, "rowSpan", 1), 1), row_count - row)
+        self.out.budget.charge_row_span(row_span, row_count)
         header = encode(
             models.CellListHeader,
             para_count=count,
             unknown=0,
             attr=attr,
-            col=integer(address, "colAddr") & 0xFFFF,
-            row=integer(address, "rowAddr") & 0xFFFF,
-            col_span=integer(span, "colSpan", 1) & 0xFFFF,
-            row_span=integer(span, "rowSpan", 1) & 0xFFFF,
+            col=col,
+            row=row,
+            col_span=min(max(integer(span, "colSpan", 1), 1), col_count - col),
+            row_span=row_span,
             width=unsigned(integer(size, "width")),
             height=unsigned(integer(size, "height")),
             margins=[integer(margin, side) & 0xFFFF for side in ("left", "right", "top", "bottom")],
@@ -718,6 +730,11 @@ _CONTROL_WRITERS = {
     "compose": SectionRecords._overlap,
     "dutmal": SectionRecords._dutmal,
 }
+
+
+def _within(index: int, count: int) -> int:
+    """격자 주소를 0..count-1 안으로 자른다. 음수에 & 0xFFFF를 걸면 65,535가 된다."""
+    return min(max(index, 0), max(count - 1, 0))
 
 
 def _switch_controls(switch: Element) -> list[Element]:

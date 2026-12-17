@@ -15,11 +15,12 @@ from xml.etree.ElementTree import Element
 from docengine.engines.hwp.binary import HwpDocument, LimitExceededError, record_id
 from docengine.engines.hwp.binary.container import SIGNATURE, HwpContainer, Limits
 from docengine.engines.hwp.binary.models import load_all
-from docengine.engines.limits import LimitGuard
+from docengine.engines.limits import HWPX_LAYOUT_MAX_CONTROL_COST, HWPX_LAYOUT_MAX_ROW_SPAN_COST, LimitGuard
 
 from .docinfo_records import DocInfoRecords, extension_of
 from .document import HwpxSource, _parsed_part, picture_budget_bytes, read_member_within
 from .owpml_values import BGR_APP_VERSION, Colors, integer
+from .record_writer import RecordBudget
 from .section_records import SectionRecords
 
 _VERSION_PART = "version.xml"
@@ -100,12 +101,23 @@ def _version(
     return numbers, root.get("appVersion", "")
 
 
+#: 옮긴 레코드에 거는 상한. hwp5 파일을 읽을 때와 같은 값(레코드 100만 개, 스트림 100MB)이다.
+SYNTHESIS_LIMITS = Limits()
+
+
 def synthesize(archive: zipfile.ZipFile, guard: LimitGuard, source: HwpxSource) -> SynthesizedDocument:
     """source의 header·구역 XML을 레코드 스트림으로 옮겨 HwpDocument를 만든다. BinData는 archive에서 필요할 때 읽는다."""
     load_all()
     names = frozenset(archive.namelist())
     version, app_version = _version(archive, names, guard)
-    info = DocInfoRecords(source.header, source.bin_parts, Colors(bgr=app_version.startswith(BGR_APP_VERSION)))
+    budget = RecordBudget(
+        guard,
+        SYNTHESIS_LIMITS.max_records,
+        SYNTHESIS_LIMITS.max_stream_bytes,
+        HWPX_LAYOUT_MAX_ROW_SPAN_COST,
+        HWPX_LAYOUT_MAX_CONTROL_COST,
+    )
+    info = DocInfoRecords(source.header, source.bin_parts, Colors(bgr=app_version.startswith(BGR_APP_VERSION)), budget)
     master_pages: dict[str, Element] = {}
     for name in sorted(names):
         if _MASTER_PAGE_PART.fullmatch(name):
@@ -122,7 +134,7 @@ def synthesize(archive: zipfile.ZipFile, guard: LimitGuard, source: HwpxSource) 
     unsupported: Counter[str] = Counter()
     has_page_definition = bool(source.sections)
     for number, root in source.sections:
-        section = SectionRecords(info, master_pages)
+        section = SectionRecords(info, master_pages, budget)
         streams[f"BodyText/Section{number}"] = section.build(root)
         located.update((record_id(number, index), element) for index, element in section.located.items())
         cell_firsts.update((record_id(number, index), element) for index, element in section.cell_firsts.items())
