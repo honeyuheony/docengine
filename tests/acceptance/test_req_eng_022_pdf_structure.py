@@ -918,6 +918,11 @@ def test_req_eng_022_title_set_in_two_sizes_is_one_heading() -> None:
     assert _page_headings(*lines) == ["SEAGRASS IN SOUTH FLORIDA"]
 
 
+def test_req_eng_022_two_large_lines_drawn_over_each_other_are_not_one_heading() -> None:
+    lines = [(60, 100, "SEAGRASS", 33, "hebo"), (60, 104, "IN SOUTH", 24, "hebo")]
+    assert _page_headings(*lines) == ["SEAGRASS", "IN SOUTH"]
+
+
 def test_req_eng_022_large_number_a_wide_gap_above_the_title_stays_apart() -> None:
     lines = [(60, 100, "2", 30, "helv"), (60, 160, "The Lost Homeland", 24, "hebo")]
     canonical = convert(

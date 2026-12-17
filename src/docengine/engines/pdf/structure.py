@@ -43,6 +43,9 @@ _PARAGRAPH_LEADING_RATIO = 1.6
 #: 쪽 글줄 크기 중앙값의 이 배수 이상인 줄은 표제용 큰 글씨다. 크기가 달라도 붙어 있으면 한 표제로 묶는다.
 #: 측정함: ODL 200건에서 두 크기로 쓴 표제(035·080·163)의 작은 쪽은 1.58~2.4배, 묶으면 안 되는 표제 위 꼬리표(103)는 1.40배였다.
 _DISPLAY_SIZE_RATIO = 1.5
+#: 세로로 작은 쪽 크기의 이 비율 넘게 겹친 두 줄은 겹쳐 그린 것이라 한 표제로 묶지 않는다. 묶으면 두 줄의 겹침이 한 글줄 안의 일이 되어 쪽 깨짐 신호의 겹침 비율에서 빠진다.
+#: 측정함: ODL 200건에서 두 크기 표제로 이은 줄 쌍의 겹침은 0.014배(163)가 가장 컸고, 오피스 조판 PDF에서 겹쳐 그려진 두 줄은 1.05~1.15배였다. 검증 안 됨: 0.1은 그 사이에서 골랐다.
+_MAX_STACKED_LINE_OVERLAP = 0.1
 #: 제목: 본문보다 이 배수 넘게 크고 이 글자 수보다 짧으면 제목이다. 측정함.
 _HEADING_SIZE_RATIO = 1.08
 _HEADING_MAX_CHARS = 160
@@ -366,6 +369,8 @@ def _continues_title_in_another_size(previous: LineLayout, line: LineLayout, dis
     if previous.rotated or line.rotated or previous.standalone or line.standalone:
         return False
     if abs(previous.size - line.size) < _SAME_SIZE_PT or min(previous.size, line.size) < display_size:
+        return False
+    if previous.box[3] - line.box[1] > min(previous.size, line.size) * _MAX_STACKED_LINE_OVERLAP:
         return False
     leading = line.box[3] - previous.box[3]
     overlaps = line.box[0] < previous.box[2] and previous.box[0] < line.box[2]
