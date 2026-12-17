@@ -38,7 +38,12 @@ from docengine.engines.limits import (
     limits_for,
     memory_limit_bytes,
 )
-from docengine.engines.render.backends import ENV_OFFICE_RENDERER
+from docengine.engines.render.backends import (
+    ENV_OFFICE_RENDERER,
+    acquire_profile_template_root,
+    release_profile_template_root,
+    use_parent_profile_template_root,
+)
 from docengine.engines.render.pages import observe_layout_backend
 from docengine.engines.worker import (
     _CHANNEL_CLOSED,
@@ -415,6 +420,7 @@ def _run_pooled_call_job(
 def _pool_worker_loop(inputs: Connection, channel: Connection, preload_ocr: bool) -> None:
     _limit_blas_threads()
     configure_worker_allocator()
+    use_parent_profile_template_root()
     ocr_preloaded = _preload_ocr_session() if preload_ocr else False
     # 작업자 시작과 모델 적재 직후 주소 공간을 한 번 고정해, 뒤 작업이 남긴 힙만큼 상한이 오르지 않게 막는다.
     startup_vm = _current_vm_bytes()
@@ -1263,6 +1269,8 @@ class WorkerPool:
             if self._started or self._closed:
                 return
             self._started = True
+            # 작업자가 LibreOffice 첫 시작 프로필을 한 번만 만들어 문서마다 복사하도록, 작업자를 띄우기 전에 템플릿 폴더를 만든다.
+            acquire_profile_template_root()
             self._supervisor = threading.Thread(target=self._supervisor_loop, name="docengine-pool", daemon=True)
             self._supervisor.start()
         self._wake_supervisor.set()
@@ -1673,6 +1681,8 @@ class WorkerPool:
             self._busy.clear()
         for worker in leftover:
             worker.terminate_and_reap(graceful=False)
+        if self._started:
+            release_profile_template_root()
 
 
 def _close_pool_ref(ref: weakref.ReferenceType[WorkerPool]) -> None:

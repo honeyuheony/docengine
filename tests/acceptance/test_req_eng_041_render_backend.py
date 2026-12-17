@@ -1059,3 +1059,51 @@ def test_req_eng_046_real_external_link_makes_no_network_request(
     finally:
         server.shutdown()
         thread.join()
+
+
+#: 실행마다 (프로필 경로, 시작할 때 첫 시작 산출물이 있었는지, 설정 파일)을 기록하고 첫 시작 산출물을 남기는 가짜 LibreOffice.
+_FIRST_START_RECORDING_SOFFICE = """\
+import json, pathlib, sys
+arg = next(a for a in sys.argv if a.startswith('-env:UserInstallation='))
+profile = pathlib.Path(arg.split('file://', 1)[1])
+artifact = profile / 'user' / 'first-start-artifact'
+record = {{'profile': str(profile), 'had_artifact': artifact.exists(),
+          'settings': (profile / 'user' / 'registrymodifications.xcu').read_text('utf-8')}}
+with open({log!r}, 'a', encoding='utf-8') as log:
+    log.write(json.dumps(record) + chr(10))
+artifact.write_text('created by first start', encoding='utf-8')
+outdir = pathlib.Path(sys.argv[sys.argv.index('--outdir') + 1])
+outdir.mkdir(parents=True, exist_ok=True)
+(outdir / 'input.pdf').write_bytes(b'%PDF-1.4 fake')
+"""
+
+
+def render_with_configured_libreoffice(source: bytes, extension: str) -> bytes:
+    return LibreOfficeBackend().render(source, extension, None, 30.0).pdf
+
+
+def test_req_eng_046_pool_workers_copy_first_start_profile_from_one_template_into_new_profiles(
+    tmp_path: Path, clean_environment: pytest.MonkeyPatch
+) -> None:
+    from docengine.server.pool import WorkerPool
+
+    log = tmp_path / "runs.jsonl"
+    script = tmp_path / "fake"
+    script.write_text(f"#!{sys.executable}\n" + _FIRST_START_RECORDING_SOFFICE.format(log=str(log)), "utf-8")
+    script.chmod(0o755)
+    clean_environment.setenv("DOCENGINE_SOFFICE_COMMAND", str(script))
+    direct = render_with_configured_libreoffice(b"x", ".docx")
+    direct_settings = json.loads(log.read_text("utf-8").splitlines()[0])["settings"]
+    log.unlink()
+    pool = WorkerPool(1, max_jobs_per_worker=10, preload_ocr=False)
+    try:
+        outputs = [pool.call(render_with_configured_libreoffice, (b"x", ".docx"), None).result() for _ in range(2)]
+    finally:
+        pool.close()
+    runs = [json.loads(line) for line in log.read_text("utf-8").splitlines()]
+    template, documents = runs[0], runs[1:]
+    assert outputs == [direct, direct] and len(documents) == 2
+    assert not template["had_artifact"] and all(run["had_artifact"] for run in documents)
+    assert [run["settings"] for run in documents] == [direct_settings, direct_settings]
+    profiles = [run["profile"] for run in runs]
+    assert len(set(profiles)) == 3 and not any(Path(profile).exists() for profile in profiles)
