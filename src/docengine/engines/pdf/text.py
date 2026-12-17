@@ -505,6 +505,7 @@ def _text_line(line: list[_Glyph]) -> TextLine:
         _dominant_size(line),
         all(glyph.style.bold for glyph in glyphs),
         tuple((glyph.x, glyph.x + glyph.advance) for glyph in glyphs),
+        "".join(glyph.char for glyph in glyphs),
     )
 
 

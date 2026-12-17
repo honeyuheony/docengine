@@ -1316,6 +1316,8 @@ class TextLine:
     size: float
     bold: bool
     spans: tuple[tuple[float, float], ...]
+    #: 빈칸을 뺀 글. 같은 쪽에서 되풀이된 머리 행을 알아볼 때만 쓴다.
+    text: str = ""
 
 
 def _text_line_rows(lines: Sequence[TextLine]) -> list[list[TextLine]]:
@@ -1404,10 +1406,12 @@ def _crossed_by_rule(box: Box, vertical_rules: Sequence[Box]) -> bool:
 def find_text_grids(lines: Sequence[TextLine], taken: Sequence[Grid], vertical_rules: Sequence[Box] = ()) -> list[Grid]:
     """선 없는 표: 온통 굵은 머리 행 바로 아래에 넓은 틈으로 나뉜 행이 이어지고 열이 셋 이상이면 표로 본다.
 
+    본문은 _MIN_TEXT_TABLE_ROWS행 이상이어야 하지만, 머리 행 글이 이 쪽에서 먼저 찾은 선 없는 표의 머리 행과 같으면 한 행이어도 받는다.
     taken과 겹치거나 그린 세로선이 지나가면 버린다. 세로선이 있는 곳은 선 격자를 찾지 못한 선 있는 표라 열을 글로 짐작하면 틀린다.
     """
     rows = _text_line_rows(lines)
     grids: list[Grid] = []
+    header_texts: set[str] = set()
     index = 0
     while index < len(rows):
         header = rows[index]
@@ -1420,7 +1424,9 @@ def find_text_grids(lines: Sequence[TextLine], taken: Sequence[Grid], vertical_r
             body.append(row)
             previous = row[0].baseline
         grid = None
-        if all(line.bold for line in header) and len(body) >= _MIN_TEXT_TABLE_ROWS:
+        header_text = "".join(line.text for line in header)
+        min_rows = 1 if header_text and header_text in header_texts else _MIN_TEXT_TABLE_ROWS
+        if all(line.bold for line in header) and len(body) >= min_rows:
             grid = _text_grid(header, body)
         if (
             grid is None
@@ -1430,6 +1436,7 @@ def find_text_grids(lines: Sequence[TextLine], taken: Sequence[Grid], vertical_r
             index += 1
             continue
         grids.append(grid)
+        header_texts.add(header_text)
         index += 1 + len(body)
     return grids
 

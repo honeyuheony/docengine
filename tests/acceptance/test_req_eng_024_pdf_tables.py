@@ -1337,3 +1337,29 @@ def test_req_eng_024_single_row_with_two_values_under_a_wide_heading_keeps_one_c
         ["gamma", "0.70"],
         ["delta", "0.66"],
     ]
+
+
+def _two_borderless_tables(second_header: str) -> list[tuple[int, int]]:
+    """선 없는 표 아래에 굵은 머리 행과 본문 한 행을 더 둔 쪽에서 찾은 표마다 (행 수, 열 수)."""
+    columns = _label_columns(_BORDERLESS_LABELS)
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((80, 100), _BORDERLESS_HEADER, fontsize=10, fontname="hebo")
+    for index, row in enumerate(_BORDERLESS_BODY):
+        for col, text in enumerate(row):
+            page.insert_text((columns[col], 116 + index * 16), text, fontsize=10, fontname="helv")
+    page.insert_text((80, 220), "A sentence between the two tables.", fontsize=10, fontname="helv")
+    page.insert_text((80, 260), second_header, fontsize=10, fontname="hebo")
+    for col, text in enumerate(["1", "16 ml", "12 ml", "0 ml"]):
+        page.insert_text((columns[col], 276), text, fontsize=10, fontname="helv")
+    tables = tables_of(convert(document.tobytes()).canonical)
+    return [(table.table.rows, table.table.cols) for table in tables if table.table]
+
+
+def test_req_eng_024_header_of_an_earlier_borderless_table_over_a_single_row_makes_a_second_table() -> None:
+    assert _two_borderless_tables(_BORDERLESS_HEADER) == [(4, 4), (2, 4)]
+
+
+def test_req_eng_024_new_bold_line_over_a_single_row_after_a_borderless_table_makes_no_table() -> None:
+    # 두 글자만 자리를 바꿔 단어 폭과 뒤 단어의 자리가 앞 표 머리 행과 같다. 글이 달라 되풀이된 머리 행이 아니다.
+    assert _two_borderless_tables(_BORDERLESS_HEADER.replace("number", "numbre")) == [(4, 4)]
