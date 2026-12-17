@@ -22,6 +22,8 @@ class EngineOptions:
     picture_layout: bool = False
     #: 끄면 머리말·꼬리말 그림은 OCR하지 않고 그림 목록에 furniture_skipped로 남긴다. 지금은 hwp5만 쓴다.
     ocr_furniture_pictures: bool = True
+    #: 끄면 흐름 보기가 본래 보기인 txt·html·md·csv는 조판 백엔드를 부르지 않는다. 서버 준비 점검이 엔진만 점검할 때 쓴다.
+    flow_format_pages: bool = True
 
 
 class EngineContext:

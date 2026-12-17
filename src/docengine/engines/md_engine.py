@@ -12,10 +12,10 @@ from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
 from docengine.engines.base import Engine, EngineContext, EngineOptions
-from docengine.engines.flow_document import decoded_text, flow_canonical, flow_element
+from docengine.engines.flow_document import decoded_text, flow_canonical, flow_element, flow_format_pages_wanted
 from docengine.engines.html_tree import HtmlTree, layout_html
 from docengine.engines.limits import LimitGuard
-from docengine.engines.render import layout_backend_available, with_rendered_pages
+from docengine.engines.render import with_rendered_pages
 from docengine.errors import ErrorCode, ParseError
 from docengine.model import (
     Border,
@@ -63,8 +63,7 @@ class MdEngine(Engine):
             # 그림 대체 글처럼 깊이 상한이 닿지 않는 인라인 중첩이 여기로 온다.
             raise ParseError(ErrorCode.LIMIT_EXCEEDED, "md 중첩이 너무 깊어 읽지 못했다") from error
         canonical = flow_canonical(data, FormatCode.MD, ENGINE_NAME, ENGINE_VERSION, tuple(body))
-        # 흐름 보기가 이 형식의 본래 보기라, 시도할 조판 백엔드가 없으면 RENDER_DEGRADED 없이 흐름 보기만 낸다.
-        if not layout_backend_available(FormatCode.MD):
+        if not flow_format_pages_wanted(FormatCode.MD, options):
             return canonical
         source = _layout_source(parser, tokens, ctx.guard)
         return with_rendered_pages(canonical, source, FormatCode.MD, ctx, extension=".html")

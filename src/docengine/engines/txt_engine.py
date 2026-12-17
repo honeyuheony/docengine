@@ -1,9 +1,9 @@
 """txt를 공백뿐인 줄로 나눈 문단들로 읽는다(REQ-ENG-063)."""
 
 from docengine.engines.base import Engine, EngineContext, EngineOptions
-from docengine.engines.flow_document import decoded_text, flow_canonical, flow_element
+from docengine.engines.flow_document import decoded_text, flow_canonical, flow_element, flow_format_pages_wanted
 from docengine.engines.limits import LimitGuard
-from docengine.engines.render import layout_backend_available, with_rendered_pages
+from docengine.engines.render import with_rendered_pages
 from docengine.model import Canonical, Element, FormatCode, Kind, address
 
 ENGINE_NAME = "docengine-txt"
@@ -19,8 +19,7 @@ class TxtEngine(Engine):
         ctx.guard.add_expanded(len(data))
         text = decoded_text(data, ctx)
         canonical = flow_canonical(data, FormatCode.TXT, ENGINE_NAME, ENGINE_VERSION, _paragraphs(text, ctx.guard))
-        # 흐름 보기가 이 형식의 본래 보기라, 시도할 조판 백엔드가 없으면 RENDER_DEGRADED 없이 흐름 보기만 낸다.
-        if not layout_backend_available(FormatCode.TXT):
+        if not flow_format_pages_wanted(FormatCode.TXT, options):
             return canonical
         return with_rendered_pages(canonical, text.encode("utf-8"), FormatCode.TXT, ctx)
 
