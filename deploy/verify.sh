@@ -28,8 +28,8 @@ cleanup() {
 trap cleanup EXIT
 
 echo "[1/5] 묶음 해시 확인: ${BUNDLE_DIR}"
-(cd "${BUNDLE_DIR}" && sha256sum -c SHA256SUMS >/dev/null)
-echo "      SHA256SUMS 통과"
+(cd "${BUNDLE_DIR}" && sha256sum -c SHA256SUMS.txt >/dev/null)
+echo "      SHA256SUMS.txt 통과"
 
 echo "[2/5] 오프라인 이미지 빌드(--network none): ${IMAGE_TAG} (LO=${INCLUDE_LIBREOFFICE}, OCR=${INCLUDE_OCR_MODELS}, BASE_IMAGE=${BASE_IMAGE:-Dockerfile 기본값})"
 build_args=(--build-arg "INCLUDE_LIBREOFFICE=${INCLUDE_LIBREOFFICE}" --build-arg "INCLUDE_OCR_MODELS=${INCLUDE_OCR_MODELS}")
@@ -65,7 +65,7 @@ docker run -d \
     -e DOCENGINE_SERVER_DRAIN_SECONDS=20 \
     "${IMAGE_TAG}" >/dev/null
 
-echo "[4/5] /v1/ready 대기 및 짧은 동시 부하(hwp·docx 포함) 확인"
+echo "[4/5] /v1/ready 대기, hwp5·hwpx·docx·txt 변환, 짧은 동시 부하 확인"
 python3 - "${PORT}" "${CONTAINER_NAME}" "${INCLUDE_LIBREOFFICE}" <<'PY'
 import base64
 import concurrent.futures
@@ -78,6 +78,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+import zipfile
 
 port = int(sys.argv[1])
 container = sys.argv[2]
@@ -121,6 +122,50 @@ probe_raw = subprocess.check_output(
 probes = json.loads(probe_raw)
 hwp_bytes = base64.b64decode(probes["hwp"])
 docx_bytes = base64.b64decode(probes["docx"])
+
+
+def verify_hwpx() -> bytes:
+    """쪽 정의(hp:pagePr)가 있는 한 문단 hwpx. readiness의 최소 hwpx는 쪽 정의가 없어 흐름 보기로 끝난다."""
+    hh, hc, hs, hp = (f"http://www.hancom.co.kr/hwpml/2011/{part}" for part in ("head", "core", "section", "paragraph"))
+    per = 'hangul="{0}" latin="{0}" hanja="{0}" japanese="{0}" other="{0}" symbol="{0}" user="{0}"'
+    langs = ("HANGUL", "LATIN", "HANJA", "JAPANESE", "OTHER", "SYMBOL", "USER")
+    fonts = "".join(f'<hh:fontface lang="{l}" fontCnt="1"><hh:font id="0" face="바탕" type="TTF"/></hh:fontface>' for l in langs)
+    border = "".join(f'<hh:{s} type="NONE" width="0.1 mm" color="#000000"/>' for s in ("leftBorder", "rightBorder", "topBorder", "bottomBorder", "diagonal"))
+    header = (
+        f'<hh:head xmlns:hh="{hh}" xmlns:hc="{hc}" xmlns:hp="{hp}" version="1.2" secCnt="1"><hh:refList>'
+        f'<hh:fontfaces itemCnt="7">{fonts}</hh:fontfaces>'
+        f'<hh:borderFills itemCnt="1"><hh:borderFill id="1">{border}</hh:borderFill></hh:borderFills>'
+        f'<hh:charProperties itemCnt="1"><hh:charPr id="0" height="1000" textColor="#000000" shadeColor="none" borderFillIDRef="1">'
+        f'<hh:fontRef {per.format(0)}/><hh:ratio {per.format(100)}/><hh:spacing {per.format(0)}/>'
+        f'<hh:relSz {per.format(100)}/><hh:offset {per.format(0)}/></hh:charPr></hh:charProperties>'
+        '<hh:tabProperties itemCnt="1"><hh:tabPr id="0" autoTabLeft="0" autoTabRight="0"/></hh:tabProperties>'
+        '<hh:paraProperties itemCnt="1"><hh:paraPr id="0" tabPrIDRef="0"><hh:align horizontal="LEFT" vertical="BASELINE"/>'
+        '<hh:heading type="NONE" idRef="0" level="0"/><hh:margin><hc:intent value="0"/><hc:left value="0"/>'
+        '<hc:right value="0"/><hc:prev value="0"/><hc:next value="0"/></hh:margin><hh:lineSpacing type="PERCENT" value="160"/>'
+        '<hh:border borderFillIDRef="1" offsetLeft="0" offsetRight="0" offsetTop="0" offsetBottom="0"/></hh:paraPr></hh:paraProperties>'
+        '<hh:styles itemCnt="1"><hh:style id="0" type="PARA" name="바탕글" engName="Normal" paraPrIDRef="0" charPrIDRef="0" '
+        'nextStyleIDRef="0" langID="1042"/></hh:styles></hh:refList></hh:head>'
+    )
+    section = (
+        f'<hs:sec xmlns:hs="{hs}" xmlns:hp="{hp}" xmlns:hc="{hc}"><hp:p id="0" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">'
+        '<hp:secPr textDirection="HORIZONTAL" spaceColumns="1134" tabStop="8000" outlineShapeIDRef="0">'
+        '<hp:pagePr landscape="WIDELY" width="59528" height="84188" gutterType="LEFT_ONLY">'
+        '<hp:margin header="4252" footer="4252" gutter="0" left="8504" right="8504" top="5668" bottom="4252"/></hp:pagePr></hp:secPr>'
+        '<hp:ctrl><hp:colPr type="NEWSPAPER" layout="LEFT" colCount="1" sameSz="1" sameGap="0"/></hp:ctrl>'
+        "<hp:t>검증 문단입니다.</hp:t></hp:run></hp:p></hs:sec>"
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(zipfile.ZipInfo("mimetype"), "application/hwp+zip", compress_type=zipfile.ZIP_STORED)
+        archive.writestr("Contents/content.hpf", "<opf:package xmlns:opf='http://www.idpf.org/2007/opf/'/>")
+        archive.writestr("Contents/header.xml", header)
+        archive.writestr("Contents/section0.xml", section)
+    return buffer.getvalue()
+
+
+
+hwpx_bytes = verify_hwpx()
+txt_bytes = "문서 변환 검증 본문입니다.\n둘째 줄입니다.\n".encode("utf-8")
 
 
 def post_multipart(path: str, filename: str, payload: bytes, outputs: str = "markdown") -> tuple[int, bytes]:
@@ -172,13 +217,34 @@ if not include_lo and not degraded:
     raise SystemExit(f"LibreOffice 제외 이미지에서 RENDER_DEGRADED 미기록: info={docx_info}")
 print(f"      /v1/convert docx 경로 통과 (LO={include_lo}, pages={docx_info['pages']}, degraded={degraded})")
 
+hwpx_status, hwpx_tar = post_multipart("/v1/convert", "verify.hwpx", hwpx_bytes, "package")
+hwpx_info = inspect_tar(hwpx_tar)
+if hwpx_status != 200 or not hwpx_info["complete"] or hwpx_info["pages"] < 1 or "RENDER_DEGRADED" in hwpx_info["warnings"]:
+    raise SystemExit(f"hwpx 쪽 보기 변환 실패: status={hwpx_status}, info={hwpx_info}")
+print(f"      /v1/convert hwpx 경로 통과 (pages={hwpx_info['pages']})")
+
+txt_status, txt_tar = post_multipart("/v1/convert", "verify.txt", txt_bytes, "package")
+txt_info = inspect_tar(txt_tar)
+if txt_status != 200 or not txt_info["complete"] or "RENDER_DEGRADED" in txt_info["warnings"]:
+    raise SystemExit(f"txt 변환 실패: status={txt_status}, info={txt_info}")
+# LibreOffice가 없으면 txt·html·md·csv는 경고 없는 흐름 보기, 있으면 LibreOffice 조판 쪽 보기를 낸다.
+if include_lo and txt_info["pages"] < 1:
+    raise SystemExit(f"LibreOffice 포함 이미지에서 txt 쪽 보기 실패: info={txt_info}")
+if not include_lo and txt_info["pages"] != 0:
+    raise SystemExit(f"LibreOffice 제외 이미지에서 txt가 흐름 보기가 아니다: info={txt_info}")
+txt_md_status, txt_md = post_multipart("/v1/convert", "verify.txt", txt_bytes, "markdown")
+if txt_md_status != 200 or "둘째 줄입니다." not in txt_md.decode("utf-8"):
+    raise SystemExit(f"txt markdown에 본문이 없다: status={txt_md_status}")
+print(f"      /v1/convert txt 경로 통과 (pages={txt_info['pages']}, warnings={txt_info['warnings']})")
+
 
 samples = [
-    ("sample.txt", "문서 변환 검증 본문입니다.\n둘째 줄입니다.\n".encode("utf-8")),
+    ("sample.txt", txt_bytes),
     ("sample.csv", "항목,값\n가,100\n나,200\n".encode("utf-8")),
     ("sample.md", "# 제목\n\n본문 문단입니다.\n".encode("utf-8")),
     ("sample.html", "<html><body><h1>제목</h1><p>본문</p></body></html>".encode("utf-8")),
     ("sample.hwp", hwp_bytes),
+    ("sample.hwpx", hwpx_bytes),
     ("sample.docx", docx_bytes),
 ]
 
@@ -190,8 +256,8 @@ def run_convert(idx: int) -> int:
     return status
 
 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-    statuses = list(pool.map(run_convert, range(12)))
-print(f"      /v1/convert 동시 4 짧은 부하(hwp·docx 포함): {len(statuses)}/12 성공")
+    statuses = list(pool.map(run_convert, range(14)))
+print(f"      /v1/convert 동시 4 짧은 부하(hwp·hwpx·docx 포함): {len(statuses)}/14 성공")
 
 status, job_raw = post_multipart("/v1/jobs", "job-sample.md", b"# job\n\nasync check\n", "markdown")
 if status != 202:
