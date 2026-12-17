@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from packaging.markers import Marker
@@ -71,6 +71,8 @@ LIBREOFFICE_URL = (
     f"{LIBREOFFICE_VERSION}/deb/x86_64/{LIBREOFFICE_TARBALL_NAME}"
 )
 LIBREOFFICE_SHA256 = "fd0e8f8f2408dd2e5b90286e60f3f97cf566ba441cd48cfc5bcc68067303e0bc"
+#: tarball 안 <최상위>/DEBS/*.deb만 풀어 두는 묶음 안 폴더. 나머지(readmes/ 등)는 담지 않는다
+LIBREOFFICE_DEB_FOLDER = "libreoffice/DEBS"
 #: Debian 13(python:3.12-slim)에서 LibreOffice 26.2.6.3 실행에 필요한 공유 라이브러리
 LIBREOFFICE_APT_PACKAGES = (
     "fontconfig",
@@ -359,26 +361,47 @@ def fetch_libreoffice_tarball(
     raise BundleFailed(f"{url} 받기가 {LIBREOFFICE_DOWNLOAD_RETRIES}회 실패했다: {last_error}") from last_error
 
 
-def stage_libreoffice_tarball(
+def unpack_libreoffice_debs(tarball: Path, out: Path) -> list[dict[str, Any]]:
+    destination = out / LIBREOFFICE_DEB_FOLDER
+    destination.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(tarball, mode="r:gz") as archive:
+        for member in archive:
+            parts = PurePosixPath(member.name).parts
+            if member.isfile() and len(parts) == 3 and parts[1] == "DEBS" and parts[2].endswith(".deb"):
+                source = archive.extractfile(member)
+                if source is None:
+                    raise BundleFailed(f"{tarball.name}의 {member.name}을 읽지 못했다")
+                with source, (destination / parts[2]).open("wb") as target:
+                    shutil.copyfileobj(source, target)
+    debs = sorted(destination.glob("*.deb"))
+    if not debs:
+        raise BundleFailed(f"{tarball.name}에 <최상위>/DEBS/*.deb가 없다")
+    return [
+        {"file": path.relative_to(out).as_posix(), "sha256": sha256_of(path), "bytes": path.stat().st_size}
+        for path in debs
+    ]
+
+
+def stage_libreoffice_debs(
     out: Path,
+    workdir: Path,
     *,
     local_tarball: Path | None = None,
     url: str = LIBREOFFICE_URL,
     expected_sha256: str = LIBREOFFICE_SHA256,
 ) -> dict[str, Any]:
-    """LibreOffice 26.2.6.3 deb tarball을 준비하고 고정 SHA-256과 대조한다."""
-    lo_dir = out / "libreoffice"
-    lo_dir.mkdir(parents=True, exist_ok=True)
-    destination = lo_dir / LIBREOFFICE_TARBALL_NAME
-    origin = fetch_libreoffice_tarball(
-        destination, local_tarball=local_tarball, url=url, expected_sha256=expected_sha256
-    )
+    """LibreOffice 26.2.6.3 tarball을 workdir에 받아 고정 SHA-256과 대조하고 그 안의 .deb만 묶음에 담는다."""
+    workdir.mkdir(parents=True, exist_ok=True)
+    tarball = workdir / LIBREOFFICE_TARBALL_NAME
+    origin = fetch_libreoffice_tarball(tarball, local_tarball=local_tarball, url=url, expected_sha256=expected_sha256)
     return {
-        "file": destination.relative_to(out).as_posix(),
-        "version": LIBREOFFICE_VERSION,
-        "sha256": expected_sha256,
-        "bytes": destination.stat().st_size,
-        "origin": origin,
+        "source_tarball": {
+            "name": LIBREOFFICE_TARBALL_NAME,
+            "sha256": expected_sha256,
+            "bytes": tarball.stat().st_size,
+            "origin": origin,
+        },
+        "debs": unpack_libreoffice_debs(tarball, out),
     }
 
 
@@ -581,11 +604,13 @@ def build_bundle(
         lo_info: dict[str, Any]
         if include_libreoffice:
             lo_debs = download_libreoffice_runtime_debs(out, base_image=base_image)
-            tarball_info = stage_libreoffice_tarball(out, local_tarball=libreoffice_tarball)
+            with tempfile.TemporaryDirectory(prefix="docengine-libreoffice-") as lo_workdir:
+                staged = stage_libreoffice_debs(out, Path(lo_workdir), local_tarball=libreoffice_tarball)
             lo_info = {
                 "included": True,
                 "version": LIBREOFFICE_VERSION,
-                "tarball": tarball_info,
+                "source_tarball": staged["source_tarball"],
+                "libreoffice_debs": staged["debs"],
                 "debs": lo_debs,
                 "fonts": list(FONT_APT_PACKAGES),
             }
@@ -654,7 +679,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--skip-libreoffice",
         action="store_true",
-        help="--server-image에서 LibreOffice tarball과 런타임·글꼴 deb를 뺀다",
+        help="--server-image에서 LibreOffice deb와 런타임·글꼴 deb를 뺀다",
     )
     parser.add_argument(
         "--base-image",
@@ -665,7 +690,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--libreoffice-tarball",
         type=Path,
         default=None,
-        help="--server-image에서 이미 받아 둔 LibreOffice 26.2.6.3 deb tarball 경로(SHA-256 대조)",
+        help="--server-image에서 이미 받아 둔 LibreOffice 26.2.6.3 deb tarball 경로(SHA-256 대조 뒤 DEBS/*.deb만 담는다)",
     )
     return parser.parse_args(argv)
 

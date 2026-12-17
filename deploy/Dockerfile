@@ -19,8 +19,6 @@ FROM ${BASE_IMAGE} AS runtime
 
 ARG INCLUDE_LIBREOFFICE=1
 ARG INCLUDE_OCR_MODELS=1
-ARG LIBREOFFICE_TARBALL=LibreOffice_26.2.6.3_Linux_x86-64_deb.tar.gz
-ARG LIBREOFFICE_SHA256=fd0e8f8f2408dd2e5b90286e60f3f97cf566ba441cd48cfc5bcc68067303e0bc
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -36,7 +34,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # .deb 설치와 perl-base 제거를 한 RUN에서 끝낸다. RUN을 나누면 perl 파일이 든 중간 층이 이미지에 남는다.
 # - perl 없는 기반 이미지: 묶음의 perl-base를 먼저 깐다(x11-common·fontconfig-config 설치 스크립트가 debconf(perl)를 부른다).
 # - tini: PID 1 init(SIGTERM 전달과 soffice 손자 좀비 회수).
-# - 선택: LibreOffice 26.2.6.3 + 런타임 공유 라이브러리 + 글꼴 6종.
+# - 선택: LibreOffice 26.2.6.3(묶음의 libreoffice/DEBS, SHA256SUMS.txt와 대조) + 런타임 공유 라이브러리 + 글꼴 6종.
 # - 마지막: 런타임에 쓰지 않는 perl-base 제거(취약점 검사 대응).
 RUN --mount=type=bind,target=/tmp/bundle,readonly \
     set -eu; \
@@ -56,15 +54,16 @@ RUN --mount=type=bind,target=/tmp/bundle,readonly \
     rm -rf /tmp/debs-init /var/lib/apt/lists/* /var/cache/apt/archives/*.deb; \
     if [ "${INCLUDE_LIBREOFFICE}" = "1" ]; then \
         ls /tmp/bundle/apt/libreoffice/*.deb >/dev/null 2>&1 || { echo "apt/libreoffice/*.deb가 묶음에 없다" >&2; exit 1; }; \
-        tarball="/tmp/bundle/libreoffice/${LIBREOFFICE_TARBALL}"; \
-        [ -f "${tarball}" ] || { echo "${tarball}이 묶음에 없다" >&2; exit 1; }; \
-        echo "${LIBREOFFICE_SHA256}  ${tarball}" | sha256sum -c -; \
-        mkdir -p /tmp/debs-lo /tmp/lo-extract; \
+        set -- /tmp/bundle/libreoffice/DEBS/*.deb; \
+        [ -f "$1" ] || { echo "libreoffice/DEBS/*.deb가 묶음에 없다" >&2; exit 1; }; \
+        listed="$(grep -c '  libreoffice/DEBS/[^/]*\.deb$' /tmp/bundle/SHA256SUMS.txt)"; \
+        [ "${listed}" -eq "$#" ] || { echo "SHA256SUMS.txt의 libreoffice/DEBS 항목 ${listed}개와 .deb $#개가 다르다" >&2; exit 1; }; \
+        (cd /tmp/bundle && grep '  libreoffice/DEBS/' SHA256SUMS.txt | sha256sum -c --quiet --strict -); \
+        mkdir -p /tmp/debs-lo; \
         cp /tmp/bundle/apt/libreoffice/*.deb /tmp/debs-lo/; \
         apt-get install -y --no-install-recommends -o APT::Sandbox::User=root /tmp/debs-lo/*.deb; \
-        tar -xzf "${tarball}" -C /tmp/lo-extract --strip-components=1; \
-        dpkg -i /tmp/lo-extract/DEBS/*.deb; \
-        rm -rf /tmp/debs-lo /tmp/lo-extract /var/lib/apt/lists/* /var/cache/apt/archives/*.deb; \
+        dpkg -i /tmp/bundle/libreoffice/DEBS/*.deb; \
+        rm -rf /tmp/debs-lo /var/lib/apt/lists/* /var/cache/apt/archives/*.deb; \
         ln -sf /opt/libreoffice*/program/soffice /usr/local/bin/soffice; \
         test -x /usr/local/bin/soffice; \
         fc-cache -f; \

@@ -1,5 +1,7 @@
 import hashlib
+import io
 import sys
+import tarfile
 import tempfile
 import tomllib
 from pathlib import Path
@@ -316,43 +318,98 @@ def test_server_image_option_adds_server_extras_and_validates_glibc_before_creat
     assert not out.exists()
 
 
-def test_stage_libreoffice_tarball_accepts_local_file_with_matching_sha256(tmp_path: Path) -> None:
+def lo_tarball(path: Path, members: dict[str, bytes]) -> str:
+    with tarfile.open(path, "w:gz") as archive:
+        for name, content in members.items():
+            info = tarfile.TarInfo(f"LibreOffice_26.2.6.3_Linux_x86-64_deb/{name}")
+            info.size = len(content)
+            archive.addfile(info, io.BytesIO(content))
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+#: 원본 tarball과 같은 배치: DEBS/의 .deb와 확장자 없는 readmes/README_en-US
+LO_TARBALL_MEMBERS = {
+    "readmes/README_en-US": b"readme",
+    "DEBS/libreoffice26.2_26.2.6.3-3_amd64.deb": b"abc",
+    "DEBS/libobasis26.2-core_26.2.6.3-3_amd64.deb": b"",
+}
+
+
+def test_staged_libreoffice_keeps_only_the_debs_of_the_verified_tarball(tmp_path: Path) -> None:
     source = tmp_path / "lo-src.tar.gz"
-    source.write_bytes(b"abc")
+    sha256 = lo_tarball(source, LO_TARBALL_MEMBERS)
     out = tmp_path / "bundle"
     out.mkdir()
-    info = bundle.stage_libreoffice_tarball(out, local_tarball=source, expected_sha256=SHA256_ABC)
-    staged = out / info["file"]
-    assert staged.is_file()
-    assert staged.read_bytes() == b"abc"
-    assert info["sha256"] == SHA256_ABC
-    assert info["bytes"] == 3
+    info = bundle.stage_libreoffice_debs(out, tmp_path / "work", local_tarball=source, expected_sha256=sha256)
+    assert sorted(path.relative_to(out).as_posix() for path in out.rglob("*") if path.is_file()) == [
+        "libreoffice/DEBS/libobasis26.2-core_26.2.6.3-3_amd64.deb",
+        "libreoffice/DEBS/libreoffice26.2_26.2.6.3-3_amd64.deb",
+    ]
+    assert info["debs"] == [
+        {"file": "libreoffice/DEBS/libobasis26.2-core_26.2.6.3-3_amd64.deb", "sha256": SHA256_EMPTY, "bytes": 0},
+        {"file": "libreoffice/DEBS/libreoffice26.2_26.2.6.3-3_amd64.deb", "sha256": SHA256_ABC, "bytes": 3},
+    ]
 
 
-def test_stage_libreoffice_tarball_rejects_mismatched_sha256_and_leaves_nothing(tmp_path: Path) -> None:
+def test_staged_libreoffice_records_the_source_tarball_name_and_hash(tmp_path: Path) -> None:
     source = tmp_path / "lo-src.tar.gz"
-    source.write_bytes(b"abc")
+    sha256 = lo_tarball(source, LO_TARBALL_MEMBERS)
     out = tmp_path / "bundle"
     out.mkdir()
-    with pytest.raises(bundle.BundleFailed, match=SHA256_ABC):
-        bundle.stage_libreoffice_tarball(out, local_tarball=source, expected_sha256=SHA256_EMPTY)
-    assert not list((out / "libreoffice").glob("*"))
+    info = bundle.stage_libreoffice_debs(out, tmp_path / "work", local_tarball=source, expected_sha256=sha256)
+    assert info["source_tarball"] == {
+        "name": bundle.LIBREOFFICE_TARBALL_NAME,
+        "sha256": sha256,
+        "bytes": source.stat().st_size,
+        "origin": "local lo-src.tar.gz",
+    }
 
 
-def test_stage_libreoffice_tarball_downloads_from_url_and_verifies_sha256(tmp_path: Path) -> None:
+def test_staged_libreoffice_debs_go_into_the_hash_list(tmp_path: Path) -> None:
+    source = tmp_path / "lo-src.tar.gz"
+    sha256 = lo_tarball(source, LO_TARBALL_MEMBERS)
+    out = tmp_path / "bundle"
+    out.mkdir()
+    bundle.stage_libreoffice_debs(out, tmp_path / "work", local_tarball=source, expected_sha256=sha256)
+    assert bundle.write_hash_list(out).read_text(encoding="utf-8") == (
+        f"{SHA256_EMPTY}  libreoffice/DEBS/libobasis26.2-core_26.2.6.3-3_amd64.deb\n"
+        f"{SHA256_ABC}  libreoffice/DEBS/libreoffice26.2_26.2.6.3-3_amd64.deb\n"
+    )
+
+
+def test_staged_libreoffice_with_a_different_tarball_hash_fails_and_leaves_nothing(tmp_path: Path) -> None:
+    source = tmp_path / "lo-src.tar.gz"
+    sha256 = lo_tarball(source, LO_TARBALL_MEMBERS)
+    out = tmp_path / "bundle"
+    out.mkdir()
+    with pytest.raises(bundle.BundleFailed, match=sha256):
+        bundle.stage_libreoffice_debs(out, tmp_path / "work", local_tarball=source, expected_sha256=SHA256_EMPTY)
+    assert [path for path in out.rglob("*") if path.is_file()] == []
+
+
+def test_staged_libreoffice_downloads_the_tarball_and_verifies_its_hash(tmp_path: Path) -> None:
     source = tmp_path / "served.tar.gz"
-    source.write_bytes(b"abc")
+    sha256 = lo_tarball(source, LO_TARBALL_MEMBERS)
     out = tmp_path / "bundle"
     out.mkdir()
-    info = bundle.stage_libreoffice_tarball(out, url=source.as_uri(), expected_sha256=SHA256_ABC)
-    assert (out / info["file"]).read_bytes() == b"abc"
-    assert info["sha256"] == SHA256_ABC
+    info = bundle.stage_libreoffice_debs(out, tmp_path / "work", url=source.as_uri(), expected_sha256=sha256)
+    assert info["source_tarball"]["origin"] == source.as_uri()
+    assert len(info["debs"]) == 2
 
     out_bad = tmp_path / "bundle-bad"
     out_bad.mkdir()
-    with pytest.raises(bundle.BundleFailed, match=SHA256_ABC):
-        bundle.stage_libreoffice_tarball(out_bad, url=source.as_uri(), expected_sha256=SHA256_EMPTY)
-    assert not list((out_bad / "libreoffice").glob("*"))
+    with pytest.raises(bundle.BundleFailed, match=sha256):
+        bundle.stage_libreoffice_debs(out_bad, tmp_path / "work-bad", url=source.as_uri(), expected_sha256=SHA256_EMPTY)
+    assert [path for path in out_bad.rglob("*") if path.is_file()] == []
+
+
+def test_staged_libreoffice_fails_when_the_tarball_has_no_debs(tmp_path: Path) -> None:
+    source = tmp_path / "lo-src.tar.gz"
+    sha256 = lo_tarball(source, {"readmes/README_en-US": b"readme"})
+    out = tmp_path / "bundle"
+    out.mkdir()
+    with pytest.raises(bundle.BundleFailed, match="DEBS"):
+        bundle.stage_libreoffice_debs(out, tmp_path / "work", local_tarball=source, expected_sha256=sha256)
 
 
 def test_download_apt_packages_invokes_docker_and_hashes_downloaded_debs(

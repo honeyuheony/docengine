@@ -20,13 +20,13 @@ uv run --python 3.12 python tools/build_offline_bundle.py \
 
 | 옵션 | 역할 |
 |---|---|
-| `--server-image` | 서버 실행에 필요한 파이썬 extras(`hwp`, `md`, `pdf`, `image`, `server`)의 wheel(점수판 전용 `bench` 제외), `python:3.12-slim`(Debian 13) 기준 `tini`·`perl-base`·LibreOffice 런타임 라이브러리·글꼴 6종 `.deb`, TDF 공식 LibreOffice 26.2.6.3 deb tarball(SHA-256 고정), `deploy/` 빌드 파일(`Dockerfile`, `entrypoint.sh`, `healthcheck.py`)을 한 폴더에 모은다 |
+| `--server-image` | 서버 실행에 필요한 파이썬 extras(`hwp`, `md`, `pdf`, `image`, `server`)의 wheel(점수판 전용 `bench` 제외), `python:3.12-slim`(Debian 13) 기준 `tini`·`perl-base`·LibreOffice 런타임 라이브러리·글꼴 6종 `.deb`, TDF 공식 LibreOffice 26.2.6.3 deb tarball에서 꺼낸 `.deb`(tarball SHA-256 고정), `deploy/` 빌드 파일(`Dockerfile`, `entrypoint.sh`, `healthcheck.py`)을 한 폴더에 모은다 |
 | `--ocr-models` | 그림·이미지 글자 인식용 PP-OCRv5 ONNX 모델 두 파일과 인식 문자 사전(`.yml`)을 `ocr-models/`에 함께 넣는다(고정 SHA-256 대조) |
-| `--skip-libreoffice` | `--server-image`에서 LibreOffice tarball과 런타임·글꼴 `.deb`를 뺀 소형 묶음을 만든다(`INCLUDE_LIBREOFFICE=0` 전용) |
+| `--skip-libreoffice` | `--server-image`에서 LibreOffice `.deb`와 런타임·글꼴 `.deb`를 뺀 소형 묶음을 만든다(`INCLUDE_LIBREOFFICE=0` 전용) |
 | `--base-image <이미지>` | `.deb`를 수집할 기반 이미지(기본값 `python:3.12-slim`). 운영 기계에 옮길 기반 이미지와 같은 Debian 버전을 쓴다. perl을 뺀 기반 이미지를 운영에 쓰더라도 여기에는 기본값(perl이 있는 원본)을 준다. perl을 뺀 이미지로 `.deb`를 수집하는 경우는 확인하지 못했다 |
-| `--libreoffice-tarball <경로>` | 이미 받아 둔 `LibreOffice_26.2.6.3_Linux_x86-64_deb.tar.gz`가 있으면 다시 받지 않고 고정 SHA-256(`fd0e8f8f2408dd2e5b90286e60f3f97cf566ba441cd48cfc5bcc68067303e0bc`)을 대조한 뒤 복사한다 |
+| `--libreoffice-tarball <경로>` | 이미 받아 둔 `LibreOffice_26.2.6.3_Linux_x86-64_deb.tar.gz`가 있으면 다시 받지 않고 고정 SHA-256(`fd0e8f8f2408dd2e5b90286e60f3f97cf566ba441cd48cfc5bcc68067303e0bc`)을 대조한 뒤 그 안의 `DEBS/*.deb`만 꺼내 담는다 |
 
-묶음 폴더에는 `wheelhouse/`, `requirements.txt`, `apt/init/`, `apt/perl/`, `apt/libreoffice/`, `libreoffice/`, `ocr-models/`, `Dockerfile`, `entrypoint.sh`, `healthcheck.py`, `bundle.json`, `SHA256SUMS.txt`, `INSTALL.md`, `compat_digest.py`가 생성된다. 모든 wheel 해시는 `uv.lock`에, LibreOffice 26.2.6.3 tarball과 OCR 모델 해시는 코드에 고정돼 있다. `.deb`는 묶음을 만들 때 기반 이미지의 apt 저장소가 내는 버전을 받고, 그 버전과 SHA-256을 `bundle.json`(`server_image`)과 `SHA256SUMS.txt`에 적어 고정한다.
+묶음 폴더에는 `wheelhouse/`, `requirements.txt`, `apt/init/`, `apt/perl/`, `apt/libreoffice/`, `libreoffice/DEBS/`, `ocr-models/`, `Dockerfile`, `entrypoint.sh`, `healthcheck.py`, `bundle.json`, `SHA256SUMS.txt`, `INSTALL.md`, `compat_digest.py`가 생성된다. 모든 wheel 해시는 `uv.lock`에, LibreOffice 26.2.6.3 tarball과 OCR 모델 해시는 코드에 고정돼 있다. LibreOffice는 tarball을 묶음 밖 임시 폴더에 받아 SHA-256을 대조한 뒤 `DEBS/*.deb`만 `libreoffice/DEBS/`로 꺼내 담고, tarball 자체와 `readmes/` 등 나머지 항목은 담지 않는다. 꺼낸 `.deb`마다 SHA-256이 `SHA256SUMS.txt`와 `bundle.json`의 `server_image.libreoffice.libreoffice_debs`에 들어가고, 원본 tarball의 이름·SHA-256·출처는 `server_image.libreoffice.source_tarball`에 남는다. 빌드 중 `deploy/Dockerfile`은 `libreoffice/DEBS/*.deb`를 `SHA256SUMS.txt`의 해당 줄과 다시 대조하고(파일 수와 해시) 설치한다. `.deb`는 묶음을 만들 때 기반 이미지의 apt 저장소가 내는 버전을 받고, 그 버전과 SHA-256을 `bundle.json`(`server_image`)과 `SHA256SUMS.txt`에 적어 고정한다.
 
 ### 1.2 반입과 해시 확인(인터넷이 막힌 기계)
 

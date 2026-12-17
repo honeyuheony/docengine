@@ -29,7 +29,6 @@ def test_dockerfile_enforces_offline_build_and_container_hardening_defaults() ->
     assert "curl " not in text and "wget " not in text
     assert "ARG INCLUDE_LIBREOFFICE=1" in text
     assert "ARG INCLUDE_OCR_MODELS=1" in text
-    assert f"ARG LIBREOFFICE_SHA256={bundle.LIBREOFFICE_SHA256}" in text
     assert "--no-index" in text and "--require-hashes" in text
     assert 'ENTRYPOINT ["/usr/bin/tini", "-e", "143", "--", "/usr/local/bin/docengine-entrypoint"]' in text
     assert "STOPSIGNAL SIGTERM" in text
@@ -83,6 +82,21 @@ def test_dockerfile_installs_bundled_perl_base_only_when_the_base_image_has_no_p
     install = body.find(f"dpkg -i /tmp/bundle/{bundle.PERL_DEB_FOLDER}/")
     guard_end = body.find("fi;", guard)
     assert -1 < guard < install < guard_end
+
+
+def test_dockerfile_installs_libreoffice_from_the_bundled_debs_without_a_tarball() -> None:
+    lo_runs = [b for b in dockerfile_instructions() if f"/tmp/bundle/{bundle.LIBREOFFICE_DEB_FOLDER}/" in b]
+    assert len(lo_runs) == 1, lo_runs
+    assert f"dpkg -i /tmp/bundle/{bundle.LIBREOFFICE_DEB_FOLDER}/*.deb" in lo_runs[0]
+    assert "tar " not in DOCKERFILE.read_text(encoding="utf-8")
+    assert "LIBREOFFICE_TARBALL" not in DOCKERFILE.read_text(encoding="utf-8")
+
+
+def test_dockerfile_checks_bundled_libreoffice_debs_against_the_hash_list_before_installing() -> None:
+    body = next(b for b in dockerfile_instructions() if f"/tmp/bundle/{bundle.LIBREOFFICE_DEB_FOLDER}/" in b)
+    check = body.find(f"{bundle.HASH_LIST_NAME} | sha256sum -c")
+    install = body.find(f"dpkg -i /tmp/bundle/{bundle.LIBREOFFICE_DEB_FOLDER}/")
+    assert -1 < check < install
 
 
 def dockerfile_stages() -> list[list[str]]:
