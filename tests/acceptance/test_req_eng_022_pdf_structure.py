@@ -853,6 +853,36 @@ def test_req_eng_022_large_number_a_wide_gap_above_the_title_stays_apart() -> No
     assert body_of(canonical.canonical)[:2] == ["2", "The Lost Homeland"]
 
 
+def _name_before_a_comma(gap: float) -> list[tuple[float, float, str, float, str]]:
+    """굵은 이름 끝에 위 첨자 표지를 달고 gap만큼 띄워 쉼표로 시작하는 다음 이름을 둔다."""
+    end = 50 + pymupdf.get_text_length("Dahyun Kim", fontname="hebo", fontsize=11.5)
+    return [
+        (50, 100, "Dahyun Kim", 11.5, "hebo"),
+        (end, 95, "*", 7, "helv"),
+        (end + gap, 100, ", Chanjun Park", 11.5, "hebo"),
+    ]
+
+
+def test_req_eng_022_bold_name_followed_by_a_comma_on_its_line_is_not_a_heading() -> None:
+    assert _page_headings(*_name_before_a_comma(gap=6)) == []
+
+
+def test_req_eng_022_bold_heading_with_a_comma_far_to_its_right_stays_a_heading() -> None:
+    assert _page_headings(*_name_before_a_comma(gap=200)) == ["Dahyun Kim"]
+
+
+def _number_above_a_title(title_y: float) -> list[str]:
+    return _page_headings((200, 150, "2", 30, "helv"), (110, title_y, "The Lost Homeland", 24, "hebo"))
+
+
+def test_req_eng_022_large_number_close_above_a_title_is_a_chapter_number_heading() -> None:
+    assert _number_above_a_title(200) == ["2", "The Lost Homeland"]
+
+
+def test_req_eng_022_large_number_far_above_a_title_is_not_a_heading() -> None:
+    assert _number_above_a_title(260) == ["The Lost Homeland"]
+
+
 def test_req_eng_022_section_number_and_title_with_a_wide_gap_stay_one_line() -> None:
     document = pymupdf.open()
     page = document.new_page(width=600, height=800)

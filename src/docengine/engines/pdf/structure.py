@@ -5,10 +5,11 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 import statistics
 import unicodedata
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -97,6 +98,13 @@ _DIVISION_LABEL = re.compile(
     r"\s*(?:(?:chapter|part|section|unit|lesson|module|appendix|book|volume)\s+\S{1,6}|제\s*\d{1,3}\s*[장절편부과])\s*\.?\s*",
     re.IGNORECASE,
 )
+#: 쉼표·쌍반점으로 시작하는 글은 앞 글에 이어지는 나열이다.
+_LIST_CONTINUATION = re.compile(r"\s*[,;]")
+#: 숫자나 로마 숫자만 있는 글. 표제 바로 위에 크게 놓이면 장 번호다.
+_BARE_NUMBER = re.compile(r"\s*(?:\d{1,3}|[IVXLC]{1,6})\.?\s*")
+#: 장 번호로 보는 크기(본문 대비)와 아래 표제까지의 틈(번호 줄 높이 배수). 측정함: ODL 021의 장 번호는 본문의 2.7배, 틈은 0.5배였다. 검증 안 됨: 1.5배와 2배는 다른 값과 비교하지 않았다.
+_CHAPTER_NUMBER_SIZE_RATIO = 1.5
+_CHAPTER_NUMBER_GAP_RATIO = 2.0
 #: 달 이름과 해만 적힌 글(「June 2023」「30 June 2023」)은 표지·머리말의 날짜다. 숫자와 「년·월·일」만 있는 날짜는 can_be_heading이 숫자 위주 글로 거른다.
 _DATE_ONLY = re.compile(
     r"\s*(?:\d{1,2}\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(?:\d{1,2},?\s+)?\d{4}\s*",
@@ -479,6 +487,46 @@ def _large_text_under_headings(row: Sequence[Element], above: Sequence[Element],
     return aligned >= 2 and sizes[row[0].id] >= sizes[above[0].id]
 
 
+def _ids_continued_by_a_comma(elements: Sequence[Element], candidates: set[str]) -> set[str]:
+    """끝 줄 바로 오른쪽(줄 높이 두 배 안)에 쉼표로 시작하는 글이 같은 높이로 이어지는 후보는 나열의 한 조각이다(위 첨자로 끊긴 저자 이름)."""
+    starts: dict[int, list[Box]] = {}
+    for element in elements:
+        if _LIST_CONTINUATION.match(element.text or "") and element.anchors and element.anchors[0].boxes:
+            starts.setdefault(element.anchors[0].page, []).append(element.anchors[0].boxes[0])
+    by_top = {page: sorted(boxes, key=lambda box: box[1]) for page, boxes in starts.items()}
+    tops = {page: [box[1] for box in boxes] for page, boxes in by_top.items()}
+    found: set[str] = set()
+    for element in elements:
+        if element.id not in candidates or not element.anchors or not element.anchors[-1].boxes:
+            continue
+        page, last = element.anchors[-1].page, element.anchors[-1].boxes[-1]
+        if page not in tops:
+            continue
+        first = bisect_left(tops[page], last[1] - _SAME_ROW_PT)
+        for start in by_top[page][first : first + _MAX_BOXES_SCANNED_BELOW]:
+            if start[1] > last[1] + _SAME_ROW_PT:
+                break
+            if 0 <= start[0] - last[2] <= 2 * (last[3] - last[1]):
+                found.add(element.id)
+                break
+    return found
+
+
+def _chapter_numbers(
+    elements: Sequence[Element], numbers: dict[str, float], enlarged: dict[str, float]
+) -> dict[str, float]:
+    """크게 쓴 숫자 바로 아래 요소가 제목 후보이고 틈이 좁으면 그 숫자는 장 번호다. 요소 id → 크기를 돌려준다."""
+    found: dict[str, float] = {}
+    for element, below in itertools.pairwise(elements):
+        if element.id not in numbers or below.id not in enlarged or not below.anchors or not below.anchors[0].boxes:
+            continue
+        number, title = element.anchors[0].boxes[0], below.anchors[0].boxes[0]
+        same_page = element.anchors[0].page == below.anchors[0].page
+        if same_page and 0 <= title[1] - number[3] <= _CHAPTER_NUMBER_GAP_RATIO * (number[3] - number[1]):
+            found[element.id] = numbers[element.id]
+    return found
+
+
 def _crowded_label_ids(elements: Sequence[Element], styles: dict[str, tuple[float, bool]]) -> set[str]:
     """한 쪽에 같은 크기·굵기로 많이 흩어진 큰 후보는 제목이 아니라 도표·양식의 이름표다."""
     groups: dict[tuple[int, float, bool], list[str]] = {}
@@ -718,13 +766,17 @@ def mark_headings(elements: Sequence[Element]) -> list[Element]:
     enlarged: dict[str, float] = {}
     enlarged_styles: dict[str, tuple[float, bool]] = {}
     emphasized: set[str] = set()
+    large_numbers: dict[str, float] = {}
     for element in candidates:
         text = element.text or ""
+        styles = _style_chars(element)
+        (size, bold), _ = min(styles.items(), key=lambda item: (-item[1], item[0]))
+        one_line = len(element.anchors) == 1 and len(element.anchors[0].boxes) == 1
+        if one_line and _BARE_NUMBER.fullmatch(text) and size >= body * _CHAPTER_NUMBER_SIZE_RATIO:
+            large_numbers[element.id] = size
         # 쪽을 넘어 이어 붙인 요소는 문단이다.
         if not can_be_heading(text) or len(element.anchors) > 1 or _DATE_ONLY.fullmatch(text):
             continue
-        styles = _style_chars(element)
-        (size, bold), _ = min(styles.items(), key=lambda item: (-item[1], item[0]))
         if _all_capitals(text):
             # 작은 대문자로 쓴 글은 단어 첫 글자만 제 크기다. 가장 큰 글자가 그 글의 크기다.
             size = max(run_size for run_size, _ in styles)
@@ -738,10 +790,13 @@ def mark_headings(elements: Sequence[Element]) -> list[Element]:
             emphasized.add(element.id)
     for element_id in _crowded_label_ids(elements, enlarged_styles):
         del enlarged[element_id]
+    enlarged.update(_chapter_numbers(elements, large_numbers, enlarged))
     emphasized = _without_emphasized_blocks(elements, emphasized)
     found = {*enlarged, *emphasized}
-    excluded = _side_by_side_ids_on_drawn_pages(elements, enlarged, emphasized, body) | _ids_that_are_not_headings(
-        elements, found
+    excluded = (
+        _side_by_side_ids_on_drawn_pages(elements, enlarged, emphasized, body)
+        | _ids_continued_by_a_comma(elements, found)
+        | _ids_that_are_not_headings(elements, found)
     )
     # 꼬리표는 남은 제목 위에 놓인 것만 뺀다. 빠진 후보(단 제목 아래 큰 본문)는 표제가 아니다.
     titles = {element_id: size for element_id, size in enlarged.items() if element_id not in excluded}
