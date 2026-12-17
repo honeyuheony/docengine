@@ -4,6 +4,7 @@
 """
 
 import io
+import time
 
 import pymupdf
 import pytest
@@ -15,6 +16,7 @@ from PIL import Image, ImageDraw
 
 from docengine.engines.image.ocr import OcrLine
 from docengine.engines.pdf import convert
+from docengine.engines.pdf.picture_ocr import _MAX_TABLE_OCR_LINES, _BoxesByTop, _with_lines_dropped_for_touching
 from docengine.model import Canonical, Element, GlyphRun, Kind, Method, invariant_problems
 
 PICTURE_BOX = pymupdf.Rect(100, 300, 400, 420)
@@ -225,3 +227,81 @@ def test_req_eng_024_hundred_pictures_on_a_page_get_no_table_and_keep_ids_apart(
     assert tables_of(canonical) == []
     assert len(pictures_of(canonical)) == 100
     assert invariant_problems(canonical) == []
+
+
+class CellOcrWithCaption:
+    """CellOcr의 아홉 칸 줄에, 격자 위 띠(그림 높이의 0~9%)에 높이 3화소짜리 짧은 줄을 더해 모두 total줄을 읽는다."""
+
+    name = "cell-ocr-caption"
+    version = "1"
+
+    def __init__(self, total: int) -> None:
+        self.total = total
+
+    def read_lines(self, page: Image.Image) -> list[OcrLine]:
+        cells = CellOcr().read_lines(page)
+        caption = []
+        for index in range(self.total - len(cells)):
+            left, top = 5.0 + 30.0 * (index % 41), 2.0 + 3.5 * (index // 41)
+            caption.append(OcrLine((left, top, left + 20.0, top + 3.0), "ab", (left, left + 10.0), 0.5))
+        return [*cells, *caption]
+
+
+def test_req_eng_024_picture_table_is_read_on_a_page_with_ocr_lines_up_to_the_limit() -> None:
+    canonical = convert(
+        pdf_with_pictures(ruled_png()), load_ocr=lambda: CellOcrWithCaption(_MAX_TABLE_OCR_LINES)
+    ).canonical
+    assert cell_texts(only_table(canonical)) == EVERY_CELL
+
+
+def test_req_eng_024_page_with_more_ocr_lines_than_the_limit_keeps_picture_lines_as_text() -> None:
+    canonical = convert(
+        pdf_with_pictures(ruled_png()), load_ocr=lambda: CellOcrWithCaption(_MAX_TABLE_OCR_LINES + 1)
+    ).canonical
+
+    assert tables_of(canonical) == []
+    [picture] = pictures_of(canonical)
+    assert {child.kind for child in picture.children} == {Kind.PARAGRAPH}
+    words = " ".join(child.text or "" for child in picture.children).split()
+    assert set(EVERY_CELL.values()) <= set(words)
+
+
+def touching_rows(rows: int, step: float, height: float) -> list[OcrLine]:
+    """스무 열 상자가 행마다 세로로 높이의 일부만큼 겹치는 OCR 줄(검토에서 쓴 입력의 모양)."""
+    lines = []
+    for row in range(rows):
+        for col in range(20):
+            left, top = 10.0 + 55.0 * col, 10.0 + step * row
+            lines.append(OcrLine((left, top, left + 40.0, top + height), "ab", (left, left + 20.0), 0.9))
+    return lines
+
+
+class TouchingRowsOcr:
+    name = "touching-rows"
+    version = "1"
+
+    def read_lines(self, page: Image.Image) -> list[OcrLine]:
+        return touching_rows(500, 2.2, 2.5)
+
+
+def test_req_eng_024_picking_table_lines_among_thousands_of_touching_lines_takes_well_under_a_second() -> None:
+    lines = touching_rows(250, 4.5, 5.0)
+    started = time.monotonic()
+    chosen = _with_lines_dropped_for_touching(lines[::2], lines, [], _BoxesByTop(), 1.0, 1.0)
+    assert time.monotonic() - started < 1.0
+    assert len(chosen) == len(lines)
+
+
+def test_req_eng_024_picture_with_ten_thousand_touching_ocr_lines_converts_in_seconds() -> None:
+    # 검토에서 쓴 입력(세로 12% 겹치는 상자 1만 개)이다. 0.0.7은 개발 기계에서 1.6초에 끝났다.
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((100, 100), "body text above the picture")
+    page.insert_image(pymupdf.Rect(50, 150, 550, 750), stream=blank_png((1200, 1200)), keep_proportion=False)
+    data = document.tobytes()
+    started = time.monotonic()
+    canonical = convert(data, load_ocr=TouchingRowsOcr).canonical
+    elapsed = time.monotonic() - started
+    assert tables_of(canonical) == []
+    assert len(pictures_of(canonical)) == 1
+    assert elapsed < 8.0

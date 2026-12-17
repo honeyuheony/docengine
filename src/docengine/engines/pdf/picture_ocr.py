@@ -42,6 +42,9 @@ _MAX_TABLE_LINE_OVERLAP = 0.3
 #: 선 없는 표는 그림 넓이의 이 비율 이상을 차지할 때만 표로 본다. 차트 범례·축 눈금·지도 글자·화면 갈무리의 글 묶음을 거른다.
 #: 측정함: ODL 200건에서 표 그림(110)은 0.80, 표가 아닌 그림에서 찾은 격자 다섯(059·098·134·152)은 0.09~0.39였다. 검증 안 됨: 0.5는 두 값 사이로 정했다.
 _MIN_UNRULED_TABLE_SHARE = 0.5
+#: 쪽의 그림 OCR 줄이 이보다 많으면 그림 속 표를 찾지 않고 줄을 그림의 자식 글로만 둔다(0.0.7과 같은 출력).
+#: 측정함: ODL 200건의 그림 OCR 쪽 77개에서 쪽당 최대 103줄(110). 신뢰할 수 없는 입력의 비용을 묶으려고 그 약 5배로 정했다.
+_MAX_TABLE_OCR_LINES = 500
 
 
 #: 쪽 그림에서 그림을 잘라 낸 화소 상자.
@@ -253,18 +256,27 @@ def read_pictures(
     read: list[_ReadPicture] = []
     taken: list[Box] = []
     taken_for_tables = _BoxesByTop()
-    for index, picture in enumerate(pictures, start=1):
-        crop = _pixel_box(picture.box, scale_x, scale_y, whole.width, whole.height)
+    crops = [_pixel_box(picture.box, scale_x, scale_y, whole.width, whole.height) for picture in pictures]
+    for picture, crop in zip(pictures, crops, strict=True):
         if picture.ref not in seen:
             seen[picture.ref] = ocr.read_lines(whole.crop(crop))
+    # 그림 번호 100부터는 자식 글 블록 번호(_BLOCK_STRIDE 단위)가 read_tables의 표 블록 번호(1,000,000부터)와 겹쳐 표를 찾지 않는다.
+    # OCR 줄이 _MAX_TABLE_OCR_LINES를 넘는 쪽도 표를 찾지 않는다. 표 칸 줄 고르기와 표 찾기는 줄 수보다 빠르게 늘어난다.
+    find_tables = (
+        len(pictures) * _BLOCK_STRIDE < _FIRST_TABLE_BLOCK
+        and sum(len(seen[picture.ref]) for picture in pictures) <= _MAX_TABLE_OCR_LINES
+    )
+    for index, (picture, crop) in enumerate(zip(pictures, crops, strict=True), start=1):
         shifted = [_shifted(line, crop[0], crop[1]) for line in seen[picture.ref]]
         lines = _lines_clear_of_the_page(shifted, glyph_points, taken, scale_x, scale_y)
-        table_lines = _with_lines_dropped_for_touching(lines, shifted, glyph_points, taken_for_tables, scale_x, scale_y)
+        table_lines = (
+            _with_lines_dropped_for_touching(lines, shifted, glyph_points, taken_for_tables, scale_x, scale_y)
+            if find_tables
+            else lines
+        )
         if table_lines:
             read.append(_ReadPicture(index, picture, crop, lines, table_lines))
-    # 그림 번호 100부터는 자식 글 블록 번호(_BLOCK_STRIDE 단위)가 read_tables의 표 블록 번호(1,000,000부터)와 겹쳐 표를 찾지 않는다.
-    find_tables = bool(read) and len(pictures) * _BLOCK_STRIDE < _FIRST_TABLE_BLOCK
-    tables = _tables_in_pictures(number, whole, PageScale(scale_x, scale_y), read) if find_tables else None
+    tables = _tables_in_pictures(number, whole, PageScale(scale_x, scale_y), read) if find_tables and read else None
     runs: list[GlyphRun] = [] if tables is None else list(tables.runs)
     # 표는 표 상자와 가장 넓게 겹치는 그림의 자식이다. 선과 줄이 모두 그림 자리에서 나왔으므로 겹치는 그림이 반드시 있다.
     tables_of_picture: dict[int, list[Element]] = {}
