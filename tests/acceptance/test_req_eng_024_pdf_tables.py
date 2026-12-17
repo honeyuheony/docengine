@@ -1257,3 +1257,83 @@ def test_req_eng_024_labels_beside_text_left_of_the_table_stay_outside() -> None
 
 def test_req_eng_024_single_label_centred_over_one_column_above_the_top_rule_stays_outside() -> None:
     assert _rows_of(_open_sided_table_pdf(_centred("Total", 2))) == _OPEN_BODY
+
+
+_VALUE_ROWS = [("alpha", "0.91", "1.5"), ("beta", "0.85", "2.5"), ("gamma", "0.70", "3.5"), ("delta", "0.66", "4.5")]
+
+
+def _ruled_rows(
+    *head_rows: tuple[tuple[float, str], ...],
+    second_value_x: float = 290.0,
+    value_rows: tuple[tuple[str, str, str], ...] = (),
+) -> list[list[str]]:
+    """위·머리글 아래·아래 가로선만 있는 표를 변환해 행마다 칸 글을 돌려준다. head_rows는 머리글 줄마다 (x, 글)이고,
+    본문 네 행(value_rows, 없으면 _VALUE_ROWS)은 80·200·second_value_x에 값을 둔다. 빈 값은 쓰지 않는다."""
+    value_rows = value_rows or tuple(_VALUE_ROWS)
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    rule_under_head = 106.0 + 16.0 * len(head_rows)
+    for y in (100.0, rule_under_head, rule_under_head + 16.0 * len(value_rows) + 12.0):
+        page.draw_line((70, y), (520, y), width=0.5)
+    for index, row in enumerate(head_rows):
+        for x, text in row:
+            page.insert_text((x, 115.0 + 16.0 * index), text, fontsize=10, fontname="helv")
+    for index, values in enumerate(value_rows):
+        for x, text in zip((80.0, 200.0, second_value_x), values, strict=True):
+            if text:
+                page.insert_text((x, rule_under_head + 17.0 + 16.0 * index), text, fontsize=10, fontname="helv")
+    tables = tables_of(convert(document.tobytes()).canonical)
+    assert len(tables) == 1
+    assert tables[0].table is not None
+    rows: list[list[str]] = [[] for _ in range(tables[0].table.rows)]
+    for cell in tables[0].children:
+        assert cell.cell is not None
+        rows[cell.cell.row].append(text_of(cell) + ("[2]" if cell.cell.col_span == 2 else ""))
+    return rows
+
+
+_VALUE_CELLS = [list(values) for values in _VALUE_ROWS]
+
+
+def test_req_eng_024_heading_over_two_value_columns_of_a_ruled_table_spans_them() -> None:
+    # 「Group heading wide」가 둘째·셋째 열 사이 틈 위에 놓여, 글자 없는 세로 틈으로는 두 열이 한 열로 보인다.
+    rows = _ruled_rows(
+        ((80.0, "Model"), (215.0, "Group heading wide")), ((80.0, "name"), (200.0, "first"), (290.0, "second"))
+    )
+    assert rows == [["Model", "Group heading wide[2]"], ["name", "first", "second"], *_VALUE_CELLS]
+
+
+def test_req_eng_024_text_over_the_blank_in_too_many_rows_keeps_one_column() -> None:
+    # 여섯 행 가운데 두 행(33%)의 글이 값 사이 틈을 건넌다.
+    wide = ((80.0, "Model"), (215.0, "Group heading wide"))
+    rows = _ruled_rows(wide, wide)
+    assert rows == [["Model", "Group heading wide"]] * 2 + [
+        [name, f"{first} {second}"] for name, first, second in _VALUE_ROWS
+    ]
+
+
+def test_req_eng_024_values_set_less_than_a_column_gap_apart_stay_one_column() -> None:
+    # 본문 값 사이가 8.5pt다. 값 사이 빈칸(0.5em)보다는 넓지만 열 사이 틈(10pt)보다 좁다.
+    rows = _ruled_rows(((80.0, "Model"), (200.0, "Group heading")), second_value_x=228.0)
+    assert rows == [["Model", "Group heading"]] + [[name, f"{first} {second}"] for name, first, second in _VALUE_ROWS]
+
+
+def test_req_eng_024_heading_ending_just_before_the_next_value_column_stays_in_its_own_column() -> None:
+    # 머리글이 셋째 열 값이 시작하는 자리 3pt 앞에서 끝난다. 열은 그 좁은 틈에서 나뉘고 머리글 칸은 걸치지 않는다.
+    heading = "Waterways with grade"
+    second = 200.0 + pymupdf.get_text_length(heading, fontname="helv", fontsize=10) + 3.0
+    rows = _ruled_rows(((80.0, "Model"), (200.0, heading)), second_value_x=second)
+    assert rows == [["Model", heading, ""], *_VALUE_CELLS]
+
+
+def test_req_eng_024_single_row_with_two_values_under_a_wide_heading_keeps_one_column() -> None:
+    # 값이 둘로 갈린 행이 하나뿐이다. 두 행 이상이 같은 자리에서 값을 띄워야 열로 본다.
+    values = (("alpha", "0.91", "1.5"), ("beta", "0.85", ""), ("gamma", "0.70", ""), ("delta", "0.66", ""))
+    rows = _ruled_rows(((80.0, "Model"), (215.0, "Group heading wide")), value_rows=values)
+    assert rows == [
+        ["Model", "Group heading wide"],
+        ["alpha", "0.91 1.5"],
+        ["beta", "0.85"],
+        ["gamma", "0.70"],
+        ["delta", "0.66"],
+    ]

@@ -547,13 +547,14 @@ def page_text(
             continue
         glyphs.append(glyph)
     stripped = [kept for line in _lines(glyphs) if (kept := _strip_spaces(line.glyphs))]
+    placed = _placed_glyphs(stripped)
     tables = grids_with_text(
         grids,
         [_glyph_center(g) for line in stripped for g in line if not g.char.isspace()],
         rule_bands,
         on_drawn_page=True,
+        glyphs=placed,
     )
-    placed = _placed_glyphs(stripped) if tables else []
     vertical_rules = grids.vertical_rules if isinstance(grids, GridCandidates) else ()
     # 걸친 칸의 글은 칸을 나누기 전 격자로 고른다. 나눈 뒤에도 열 나누기는 그 글을 한 열의 값으로 세지 않는다.
     tables = [

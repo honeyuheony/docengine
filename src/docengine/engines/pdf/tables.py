@@ -93,6 +93,9 @@ _MIN_BLANK_COLUMN_ROWS = 2
 #: 측정함: ODL 밖 한국어 PDF의 월별 숫자 줄은 한쪽 줄에 값 넷 이상을 0.5em 넘게 띄웠고, ODL 188·189와 보도자료 연락처 상자는 한쪽에 값이 하나나 둘이다.
 _MIN_VALUE_GAP_EM = 0.5
 _MAX_VALUES_PER_SIDE = 3
+#: 가로선 표의 열을 값 사이 틈에서 나눌 때, 그 틈을 건너는 글(여러 열에 걸친 머리글)이 있어도 되는 행의 비율.
+#: 측정함: ODL 187은 여섯 행 가운데 한 행(17%), ODL 170은 아홉 행 가운데 한 행(11%)이 건넌다. 검증 안 됨: 0.25는 이미지 엔진 선 없는 표의 같은 문턱(aligned_tables._SPANNING_ROW_SHARE)을 따랐다.
+_MAX_SPANNING_ROW_SHARE = 0.25
 #: 글줄 상자의 기준선 위·아래 높이(em). text.ASCENT·DESCENT와 같다.
 _TEXT_ASCENT, _TEXT_DESCENT = 0.8, 0.2
 #: 단어 사이 빈칸으로 보는 최소 틈(글자 크기 배수). 글자 사이 작은 틈(글자 폭 반올림)을 빈칸으로 보지 않으려는 값이다. 검증 안 됨: 보통 빈칸 폭(0.25em 안팎)보다 작게 정했다.
@@ -944,6 +947,85 @@ def _text_parts_at(glyphs: Sequence[PlacedGlyph], x: float) -> bool:
     return bool(left) and bool(right) and not left & right
 
 
+def _row_pieces(glyphs: Sequence[PlacedGlyph]) -> list[tuple[float, float]]:
+    """한 행의 글자를 글줄마다 _MIN_VALUE_GAP_EM보다 좁게 이어진 조각으로 묶어 (왼쪽 끝, 오른쪽 끝)으로 돌려준다."""
+    pieces: list[tuple[float, float]] = []
+    for line in _glyph_lines(glyphs):
+        start, end = line[0].left, line[0].right
+        for glyph in line[1:]:
+            if glyph.left - end >= glyph.size * _MIN_VALUE_GAP_EM:
+                pieces.append((start, end))
+                start = glyph.left
+            end = max(end, glyph.right)
+        pieces.append((start, end))
+    return pieces
+
+
+def _cut_between_values(pieces_of_row: Mapping[int, Sequence[tuple[float, float]]]) -> tuple[float, set[int]] | None:
+    """열 안에서 행 대부분이 값을 띄워 둔 자리와 그 자리를 건너는 글이 있는 행들을 돌려준다.
+
+    _MIN_BLANK_COLUMN_ROWS개 이상의 행이 그 자리 양쪽 값을 _MIN_COLUMN_GAP_PT 넘게 띄웠고, 건너는 행(여러 열에 걸친 머리글)이
+    행의 _MAX_SPANNING_ROW_SHARE 이하일 때만 고른다. 후보가 여럿이면 건너는 행이 적고 양쪽에 값이 갈린 행이 많은 자리다.
+    """
+    allowed = int(len(pieces_of_row) * _MAX_SPANNING_ROW_SHARE)
+    edges = sorted({edge for pieces in pieces_of_row.values() for piece in pieces for edge in piece})
+    best: tuple[tuple[int, int, float], float, set[int]] | None = None
+    for start, end in itertools.pairwise(edges):
+        middle = (start + end) / 2
+        crossing = {row for row, pieces in pieces_of_row.items() if any(a < middle < b for a, b in pieces)}
+        if len(crossing) > allowed:
+            continue
+        gaps = [
+            min(a for a, _ in pieces if a >= middle) - max(b for _, b in pieces if b <= middle)
+            for row, pieces in pieces_of_row.items()
+            if row not in crossing and any(b <= middle for _, b in pieces) and any(a >= middle for a, _ in pieces)
+        ]
+        if sum(gap >= _MIN_COLUMN_GAP_PT for gap in gaps) < _MIN_BLANK_COLUMN_ROWS:
+            continue
+        score = (-len(crossing), len(gaps), end - start)
+        if best is None or score > best[0]:
+            best = (score, middle, crossing)
+    return None if best is None else (best[1], best[2])
+
+
+def _with_value_columns_parted(grid: Grid, glyphs: Sequence[PlacedGlyph]) -> Grid:
+    """가로선 표: 여러 열에 걸친 머리글이 열 사이 틈을 메워 한 열로 합쳐진 값들을, 행 대부분이 띄워 둔 자리에서 다시 나눈다.
+
+    그 자리를 건너는 글이 있는 행의 칸은 두 열에 걸친 칸으로 둔다.
+    """
+    xs, cells = list(grid.xs), list(grid.cells)
+    in_rows = [glyph for glyph in glyphs if grid.ys[0] <= glyph.y <= grid.ys[-1]]
+    col = 0
+    while col < len(xs) - 1:
+        glyphs_of_row: dict[int, list[PlacedGlyph]] = {}
+        for glyph in in_rows:
+            if xs[col] <= glyph.x < xs[col + 1]:
+                row = min(bisect_right(grid.ys, glyph.y) - 1, len(grid.ys) - 2)
+                glyphs_of_row.setdefault(row, []).append(glyph)
+        cut = _cut_between_values({row: _row_pieces(found) for row, found in glyphs_of_row.items()})
+        if cut is None:
+            col += 1
+            continue
+        x, crossing_rows = cut
+        parted: list[GridCell] = []
+        for cell in cells:
+            if cell.col > col:
+                parted.append(replace(cell, col=cell.col + 1))
+            elif cell.col + cell.col_span <= col:
+                parted.append(cell)
+            elif cell.col_span > 1 or cell.row in crossing_rows:
+                parted.append(replace(cell, col_span=cell.col_span + 1))
+            else:
+                x0, y0, x1, y1 = cell.box
+                parted.append(replace(cell, box=(x0, y0, round(x, 3), y1)))
+                parted.append(replace(cell, col=col + 1, box=(round(x, 3), y0, x1, y1)))
+        cells = parted
+        xs.insert(col + 1, round(x, 3))
+    if len(xs) == len(grid.xs):
+        return grid
+    return _grid_of_cells(tuple(xs), grid.ys, cells)
+
+
 def _reads_as_one_cell_value(part: Sequence[PlacedGlyph]) -> bool:
     """한 칸의 값처럼 이어진 글인가. 글줄마다 글자 하나뿐인 글(자간을 벌린 단어의 한 글자)과 안에 넓은 빈칸이 있는 글줄(양쪽 맞춤 문장)은 아니다."""
     lines = _glyph_lines(part)
@@ -1185,13 +1267,17 @@ def grids_with_text(
     rule_bands: Sequence[RuleBand] = (),
     *,
     on_drawn_page: bool = False,
+    glyphs: Sequence[PlacedGlyph] = (),
 ) -> list[Grid]:
     """글자 위치(points)를 보고 표가 될 격자를 위에서 아래 차례로 고른다. 후보가 겹치면 find_grids의 앞 순위가 이긴다.
 
     on_drawn_page는 격자가 쪽에 그린 선과 면에서 나왔다는 뜻이다(find_grids). 그린 선과 면의 변을 가려 쓰는 규칙은 그때만 건다.
     스캔 그림에서 찾은 선의 격자(grids_from_rules)는 선이 모두 같은 종류라 예전 규칙만 쓴다.
+    glyphs(글자의 가로 범위와 크기)를 주면 가로선 표의 열을 값 사이 틈으로 더 나눈다.
     """
     ruled_grids = [ruled for band in rule_bands if (ruled := _ruled_grid(band, points)) is not None]
+    if glyphs:
+        ruled_grids = [_with_value_columns_parted(ruled, glyphs) for ruled in ruled_grids]
     # 버린 세 칸 띠가 같은 자리의 다른 후보(머리 행까지 그은 선 격자)를 가리지 않게, 띠를 버리면 그 띠를 빼고 다시 고른다.
     dropped: list[Grid] = []
     while True:
