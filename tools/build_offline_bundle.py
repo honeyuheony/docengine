@@ -85,8 +85,9 @@ LIBREOFFICE_APT_PACKAGES = (
     "libx11-xcb1",
     "libnss3",
     "libglib2.0-0t64",
-    "libxml2",
 )
+#: 반입 검사 정책이 막는 Debian 13 시스템 libxml2. LibreOffice 26.2.6.3은 program/libxml2.so.16을 내장한다
+REFUSED_APT_PACKAGES = ("libxml2",)
 #: tools/m0/libreoffice/Dockerfile과 같은 글꼴 패키지 목록
 FONT_APT_PACKAGES = (
     "fonts-noto-cjk",
@@ -417,6 +418,22 @@ def download_apt_packages(
     ]
 
 
+def download_libreoffice_runtime_debs(out: Path, base_image: str = DEFAULT_BASE_IMAGE) -> list[dict[str, Any]]:
+    """LibreOffice 런타임·글꼴 .deb를 받는다. 전이 의존으로 반입 금지 패키지가 끌려오면 실패한다."""
+    debs = download_apt_packages(
+        (*LIBREOFFICE_APT_PACKAGES, *FONT_APT_PACKAGES),
+        out / "apt" / "libreoffice",
+        out_root=out,
+        base_image=base_image,
+    )
+    refused = [entry["file"] for entry in debs if Path(entry["file"]).name.split("_")[0] in REFUSED_APT_PACKAGES]
+    if refused:
+        raise BundleFailed(
+            f"{base_image}의 apt가 반입 금지 패키지를 의존으로 끌어왔다: {', '.join(refused)}. 그 패키지를 부른 항목을 목록에서 빼야 한다"
+        )
+    return debs
+
+
 def bundle_perl_base(out: Path, base_image: str = DEFAULT_BASE_IMAGE) -> dict[str, Any]:
     """기반 이미지의 apt 저장소가 지금 내는 perl-base 버전을 받아 그 버전과 SHA-256을 묶음에 고정한다."""
     debs = download_apt_packages(
@@ -563,12 +580,7 @@ def build_bundle(
         perl_base = bundle_perl_base(out, base_image=base_image)
         lo_info: dict[str, Any]
         if include_libreoffice:
-            lo_debs = download_apt_packages(
-                (*LIBREOFFICE_APT_PACKAGES, *FONT_APT_PACKAGES),
-                out / "apt" / "libreoffice",
-                out_root=out,
-                base_image=base_image,
-            )
+            lo_debs = download_libreoffice_runtime_debs(out, base_image=base_image)
             tarball_info = stage_libreoffice_tarball(out, local_tarball=libreoffice_tarball)
             lo_info = {
                 "included": True,

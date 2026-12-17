@@ -475,3 +475,24 @@ def test_install_guide_for_server_image_shows_how_to_pass_a_perl_free_base_image
     guide = bundle.install_guide(bundle.SERVER_IMAGE_EXTRAS, "2.28", server_image=True, include_libreoffice=True)
     assert "--build-arg BASE_IMAGE=" in guide
     assert f"{bundle.PERL_DEB_FOLDER}/" in guide
+
+
+def test_libreoffice_runtime_packages_leave_out_system_libxml2() -> None:
+    assert "libxml2" not in bundle.LIBREOFFICE_APT_PACKAGES
+
+
+def test_libreoffice_debs_fail_when_apt_pulls_system_libxml2_in_as_a_dependency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    filenames = ["libcairo2_1.18.4-1+b1_amd64.deb", "libxml2_2.12.7+dfsg+really2.9.14-2.1+deb13u3_amd64.deb"]
+    monkeypatch.setattr(bundle, "run_checked", fake_apt_download([], filenames))
+    with pytest.raises(bundle.BundleFailed, match="libxml2_2.12.7"):
+        bundle.download_libreoffice_runtime_debs(tmp_path)
+
+
+def test_libreoffice_debs_keep_packages_whose_names_only_start_with_libxml2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bundle, "run_checked", fake_apt_download([], ["libxml2-utils_2.9.14_amd64.deb"]))
+    entries = bundle.download_libreoffice_runtime_debs(tmp_path)
+    assert [entry["file"] for entry in entries] == ["apt/libreoffice/libxml2-utils_2.9.14_amd64.deb"]
