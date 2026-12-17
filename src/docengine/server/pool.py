@@ -38,7 +38,7 @@ from docengine.engines.limits import (
     limits_for,
     memory_limit_bytes,
 )
-from docengine.engines.render.backends import ENV_OFFICE_RENDERER
+from docengine.engines.render.backends import ENV_OFFICE_RENDERER, keep_profile_templates
 from docengine.engines.render.pages import observe_layout_backend
 from docengine.engines.worker import (
     _CHANNEL_CLOSED,
@@ -415,10 +415,14 @@ def _run_pooled_call_job(
 def _pool_worker_loop(inputs: Connection, channel: Connection, preload_ocr: bool) -> None:
     _limit_blas_threads()
     configure_worker_allocator()
+    keep_profile_templates()
     ocr_preloaded = _preload_ocr_session() if preload_ocr else False
     # 작업자 시작과 모델 적재 직후 주소 공간을 한 번 고정해, 뒤 작업이 남긴 힙만큼 상한이 오르지 않게 막는다.
     startup_vm = _current_vm_bytes()
     startup_vm_for_limit = startup_vm if startup_vm > 0 else None
+    # 시작·모델 적재로 생긴 객체를 gc 순회에서 뺀다. 측정함(2026-12-17): 작업 뒤 gc.collect가 hwpx 한 건마다 12.4ms → 0.2ms, 응답이 그만큼 덜 기다린다.
+    gc.collect()
+    gc.freeze()
     try:
         channel.send(
             (
