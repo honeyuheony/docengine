@@ -56,6 +56,7 @@ _HIDDEN_ROW_PITCH = 0.9
 #: 이미지 엔진만: 점선은 _MAX_DOT_GAP 화소 이하 틈으로 이어지는 짧은 점이 _MIN_DOTS개 이상이고, 점·틈 길이의 _MIN_EVEN_DOT_SHARE 이상이 중앙값 ±_DOT_SPREAD다.
 #: 측정함: parse-gold 한국어 보도자료 머리 표의 점선은 점 1~2화소·틈 1~2화소, hwpctl 표는 점 2화소·틈 1~2화소(실선과 만나는 곳만 길어짐), kr_156369125는 대시 5화소·틈 2화소였다.
 #: 저장 OCR 줄 개발 측정: _MIN_DOTS 6·12, _MIN_EVEN_DOT_SHARE 0.7·0.9에서 parse-gold와 표본 밖 세 세트 값이 8·0.8과 같았다. 틈 2화소는 200dpi 기준이고 다른 해상도로는 측정하지 않았다.
+#: 측정함: _DOT_SPREAD 2에서는 출력이 1과 같았고, 0에서는 parse-gold 한국어 표가 0.616에서 0.576으로 내려갔고 표본 밖 세 세트의 한국어 표도 모두 내려갔다.
 _MAX_DOT_GAP = 2
 _MAX_DOT_LENGTH = 6
 _DOT_SPREAD = 1
