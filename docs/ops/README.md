@@ -26,7 +26,7 @@ uv run --python 3.12 python tools/build_offline_bundle.py \
 | `--base-image <이미지>` | `.deb`를 수집할 기반 이미지(기본값 `python:3.12-slim`). 운영 기계에 옮길 기반 이미지와 같은 Debian 버전을 쓴다. perl을 뺀 기반 이미지를 운영에 쓰더라도 여기에는 기본값(perl이 있는 원본)을 준다. perl을 뺀 이미지로 `.deb`를 수집하는 경우는 확인하지 못했다 |
 | `--libreoffice-tarball <경로>` | 이미 받아 둔 `LibreOffice_26.2.6.3_Linux_x86-64_deb.tar.gz`가 있으면 다시 받지 않고 고정 SHA-256(`fd0e8f8f2408dd2e5b90286e60f3f97cf566ba441cd48cfc5bcc68067303e0bc`)을 대조한 뒤 복사한다 |
 
-묶음 폴더에는 `wheelhouse/`, `requirements.txt`, `apt/init/`, `apt/perl/`, `apt/libreoffice/`, `libreoffice/`, `ocr-models/`, `Dockerfile`, `entrypoint.sh`, `healthcheck.py`, `bundle.json`, `SHA256SUMS`, `INSTALL.md`, `compat_digest.py`가 생성된다. 모든 wheel 해시는 `uv.lock`에, LibreOffice 26.2.6.3 tarball과 OCR 모델 해시는 코드에 고정돼 있다. `.deb`는 묶음을 만들 때 기반 이미지의 apt 저장소가 내는 버전을 받고, 그 버전과 SHA-256을 `bundle.json`(`server_image`)과 `SHA256SUMS`에 적어 고정한다.
+묶음 폴더에는 `wheelhouse/`, `requirements.txt`, `apt/init/`, `apt/perl/`, `apt/libreoffice/`, `libreoffice/`, `ocr-models/`, `Dockerfile`, `entrypoint.sh`, `healthcheck.py`, `bundle.json`, `SHA256SUMS.txt`, `INSTALL.md`, `compat_digest.py`가 생성된다. 모든 wheel 해시는 `uv.lock`에, LibreOffice 26.2.6.3 tarball과 OCR 모델 해시는 코드에 고정돼 있다. `.deb`는 묶음을 만들 때 기반 이미지의 apt 저장소가 내는 버전을 받고, 그 버전과 SHA-256을 `bundle.json`(`server_image`)과 `SHA256SUMS.txt`에 적어 고정한다.
 
 ### 1.2 반입과 해시 확인(인터넷이 막힌 기계)
 
@@ -34,7 +34,7 @@ uv run --python 3.12 python tools/build_offline_bundle.py \
 
 ```bash
 cd docengine-server-bundle
-sha256sum -c SHA256SUMS
+sha256sum -c SHA256SUMS.txt
 ```
 
 모든 줄이 `OK`여야 한다. 하나라도 `FAILED`이면 반입 도중 파일이 손상된 것이므로 묶음을 다시 옮긴다.
@@ -52,7 +52,7 @@ perl을 지운 기반에서도 빌드되는 이유와 방법은 다음과 같다
 
 세 단계가 한 `RUN`, 곧 한 층 안에서 끝나므로 perl 파일이 든 중간 층이 생기지 않는다. 이어서 최종 단계(`FROM scratch`)가 파일 시스템을 한 층으로 펴서, 기반 이미지가 원래 품고 있던 perl 층도 완성 이미지에 남지 않는다(1.3절). 이 규칙은 `INCLUDE_LIBREOFFICE=0`에서도 같다.
 
-묶음 안 `perl-base` `.deb`의 버전과 해시는 `bundle.json`의 `server_image.perl_base`(`version`, `file`, `sha256`)와 `SHA256SUMS`에 있다. 2026-12-17에 만든 묶음의 값은 `apt/perl/perl-base_5.40.1-6+deb13u1_amd64.deb`, SHA-256 `b795464137a0f4d443fc9284f4b93e883fb83883cb533adf300ac660807a352a`였다. Debian 보안 갱신이 나오면 이후 묶음의 버전이 바뀔 수 있으므로 반입한 묶음의 `bundle.json`으로 확인한다. 묶음 폴더는 빌드 중 읽기 전용으로 마운트(`RUN --mount=type=bind`)만 하고 이미지에 복사하지 않으므로, 이 `.deb` 파일 자체는 이미지에 들어가지 않는다.
+묶음 안 `perl-base` `.deb`의 버전과 해시는 `bundle.json`의 `server_image.perl_base`(`version`, `file`, `sha256`)와 `SHA256SUMS.txt`에 있다. 2026-12-17에 만든 묶음의 값은 `apt/perl/perl-base_5.40.1-6+deb13u1_amd64.deb`, SHA-256 `b795464137a0f4d443fc9284f4b93e883fb83883cb533adf300ac660807a352a`였다. Debian 보안 갱신이 나오면 이후 묶음의 버전이 바뀔 수 있으므로 반입한 묶음의 `bundle.json`으로 확인한다. 묶음 폴더는 빌드 중 읽기 전용으로 마운트(`RUN --mount=type=bind`)만 하고 이미지에 복사하지 않으므로, 이 `.deb` 파일 자체는 이미지에 들어가지 않는다.
 
 **perl을 지운 기반 이미지를 쓸 때 확인할 것**
 
@@ -434,7 +434,7 @@ OCR 모델 파일을 교체하거나 `DOCENGINE_OCR_MODEL_DIR`을 비우면 판 
 
 ### 7.3 업그레이드와 되돌리기 절차
 
-1. **사전 검증**: 새 묶음의 `sha256sum -c SHA256SUMS` 통과 후 `--network none`으로 이미지를 빌드하고 `deploy/verify.sh`로 동작을 확인한다.
+1. **사전 검증**: 새 묶음의 `sha256sum -c SHA256SUMS.txt` 통과 후 `--network none`으로 이미지를 빌드하고 `deploy/verify.sh`로 동작을 확인한다.
 2. **롤링 교체**: 새 태그 인스턴스를 띄우고 `/v1/ready`가 `200`이 된 뒤 부하 분산기에 편입한다. 기존 인스턴스에는 `SIGTERM`(`docker stop -t 330` 또는 k8s `terminationGracePeriodSeconds: 330`)을 보내 진행 중 요청이 끝난 뒤 내린다.
 3. **되돌리기(rollback) 시 확인할 것**:
    - 이미지 태그를 직전 안정 태그로 바꿔 다시 띄운다.

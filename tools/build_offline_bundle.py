@@ -45,7 +45,7 @@ REFUSED_EXTRAS = {"bench": "점수판 전용(pymupdf AGPL·playwright)이라 배
 DEFAULT_GLIBC = "2.28"
 #: PEP 600 이전 이름은 같은 glibc의 새 이름과 같은 플랫폼이다
 LEGACY_MANYLINUX = {17: "manylinux2014", 12: "manylinux2010", 5: "manylinux1"}
-HASH_LIST_NAME = "SHA256SUMS"
+HASH_LIST_NAME = "SHA256SUMS.txt"
 #: --ocr-models로 받은 모델을 두는 묶음 안 폴더
 OCR_MODEL_FOLDER = "ocr-models"
 #: OCR을 돌리는 onnxruntime·numpy·pillow가 든 extras. --ocr-models를 주면 함께 넣는다

@@ -138,7 +138,7 @@ def docker_build_args_from_verify(tmp_path: Path, extra_env: dict[str, str]) -> 
     bundle_dir = tmp_path / "bundle"
     bundle_dir.mkdir()
     (bundle_dir / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
-    subprocess.run("sha256sum Dockerfile > SHA256SUMS", shell=True, cwd=bundle_dir, check=True)
+    subprocess.run("sha256sum Dockerfile > SHA256SUMS.txt", shell=True, cwd=bundle_dir, check=True)
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     calls = tmp_path / "docker-calls"

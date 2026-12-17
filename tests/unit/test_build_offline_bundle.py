@@ -496,3 +496,8 @@ def test_libreoffice_debs_keep_packages_whose_names_only_start_with_libxml2(
     monkeypatch.setattr(bundle, "run_checked", fake_apt_download([], ["libxml2-utils_2.9.14_amd64.deb"]))
     entries = bundle.download_libreoffice_runtime_debs(tmp_path)
     assert [entry["file"] for entry in entries] == ["apt/libreoffice/libxml2-utils_2.9.14_amd64.deb"]
+
+
+def test_hash_list_file_name_carries_a_txt_extension(tmp_path: Path) -> None:
+    (tmp_path / "requirements.txt").write_bytes(b"abc")
+    assert bundle.write_hash_list(tmp_path).name == "SHA256SUMS.txt"

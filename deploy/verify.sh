@@ -28,8 +28,8 @@ cleanup() {
 trap cleanup EXIT
 
 echo "[1/5] 묶음 해시 확인: ${BUNDLE_DIR}"
-(cd "${BUNDLE_DIR}" && sha256sum -c SHA256SUMS >/dev/null)
-echo "      SHA256SUMS 통과"
+(cd "${BUNDLE_DIR}" && sha256sum -c SHA256SUMS.txt >/dev/null)
+echo "      SHA256SUMS.txt 통과"
 
 echo "[2/5] 오프라인 이미지 빌드(--network none): ${IMAGE_TAG} (LO=${INCLUDE_LIBREOFFICE}, OCR=${INCLUDE_OCR_MODELS}, BASE_IMAGE=${BASE_IMAGE:-Dockerfile 기본값})"
 build_args=(--build-arg "INCLUDE_LIBREOFFICE=${INCLUDE_LIBREOFFICE}" --build-arg "INCLUDE_OCR_MODELS=${INCLUDE_OCR_MODELS}")

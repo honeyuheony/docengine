@@ -195,14 +195,14 @@ uv run python tools/build_offline_bundle.py --out docengine-bundle --ocr-models 
 | `--extra` | `md`, `pdf`, `image`, `server`. 점수판 전용 `bench`는 거절한다 |
 | `--ocr-models` | OCR 모델 세 파일을 받아 `ocr-models/`에 넣고 `image` extras를 함께 넣는다. URL과 해시는 `--ref` 커밋의 `models.py` 값을 쓴다 |
 | `--glibc`(기본 2.28) | 설치할 기계의 glibc 판. hwp만 넣으면 2.17까지, `image`는 onnxruntime 때문에 2.28 이상 |
-| 묶음 구성 | `wheelhouse/`, `requirements.txt`(버전·SHA-256 고정), `SHA256SUMS`, `bundle.json`(만든 커밋·wheel 출처), `INSTALL.md`, `compat_digest.py` |
+| 묶음 구성 | `wheelhouse/`, `requirements.txt`(버전·SHA-256 고정), `SHA256SUMS.txt`, `bundle.json`(만든 커밋·wheel 출처), `INSTALL.md`, `compat_digest.py` |
 | 종료 코드 | 0 성공, 1 받기·빌드·해시 대조 실패, 2 잘못된 입력 |
 
 설치할 기계에는 python3.12와 묶음 폴더만 있으면 된다.
 
 ```bash
 cd docengine-bundle
-sha256sum -c SHA256SUMS
+sha256sum -c SHA256SUMS.txt
 python3.12 -m venv .venv
 .venv/bin/pip install --no-index --find-links wheelhouse --require-hashes -r requirements.txt
 .venv/bin/python compat_digest.py 문서.hwp
@@ -281,7 +281,7 @@ curl -F file=@문서.hwp -F outputs=markdown http://127.0.0.1:8000/v1/convert
 uv run --python 3.12 python tools/build_offline_bundle.py --out docengine-server-bundle --server-image --ocr-models
 
 # (나) 빌드: 인터넷이 막힌 기계(python:3.12-slim 사전 반입)
-(cd docengine-server-bundle && sha256sum -c SHA256SUMS)
+(cd docengine-server-bundle && sha256sum -c SHA256SUMS.txt)
 docker build --network none --build-arg INCLUDE_LIBREOFFICE=1 --build-arg INCLUDE_OCR_MODELS=1 \
   -t docengine-server:0.0.6 docengine-server-bundle
 # perl을 지운 기반 이미지를 쓰면 --build-arg BASE_IMAGE=<이미지>를 더한다

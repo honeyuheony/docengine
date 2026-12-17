@@ -37,13 +37,13 @@ uv run python tools/build_offline_bundle.py --out docengine-bundle
 |---|---|
 | `wheelhouse/` | wheel 5개: docengine, cryptography, cffi, pycparser, olefile. rea-hwp wheel은 없다(hwp 읽기·조판 코드가 docengine wheel 안에 있다) |
 | `requirements.txt` | 모든 wheel을 버전과 SHA-256으로 고정한 설치 목록 |
-| `SHA256SUMS` | 묶음 안 모든 파일의 해시 |
+| `SHA256SUMS.txt` | 묶음 안 모든 파일의 해시 |
 | `bundle.json` | 만든 커밋, `uv.lock`의 해시, wheel마다의 버전·해시·바이트 수·출처 |
 | `INSTALL.md` | 설치 기계에서 할 일 |
 | `compat_digest.py` | 출력 비교용 스크립트(2.4절) |
 | `ocr-models/` | `--ocr-models`를 줄 때만: OCR 모델 두 파일(2.6절) |
 
-그림·이미지 속 글을 OCR로 읽어야 하면 `--ocr-models`를 더한다. 이 옵션은 OCR 모델 두 파일(PP-OCRv5 ONNX)을 `docengine fetch-ocr-models`와 같은 코드로 받아 해시를 대조한 뒤 `ocr-models/`에 넣고, OCR을 돌리는 `image` extras(numpy·onnxruntime·pillow)를 함께 넣는다. 모델 파일은 `SHA256SUMS`와 `bundle.json`의 `ocr_models`에 들어간다. 옵션을 주지 않으면 묶음은 위 표와 같다.
+그림·이미지 속 글을 OCR로 읽어야 하면 `--ocr-models`를 더한다. 이 옵션은 OCR 모델 두 파일(PP-OCRv5 ONNX)을 `docengine fetch-ocr-models`와 같은 코드로 받아 해시를 대조한 뒤 `ocr-models/`에 넣고, OCR을 돌리는 `image` extras(numpy·onnxruntime·pillow)를 함께 넣는다. 모델 파일은 `SHA256SUMS.txt`와 `bundle.json`의 `ocr_models`에 들어간다. 옵션을 주지 않으면 묶음은 위 표와 같다.
 
 docengine wheel은 `--ref`로 준 커밋(기본 HEAD)을 `git archive`로 풀어 빌드하므로 커밋하지 않은 변경은 섞이지 않는다. 설치할 기계의 glibc가 2.28보다 낮으면 `--glibc 2.17`처럼 준다. 종료 코드는 0이 성공, 1이 받기·빌드·해시 대조 실패, 2가 잘못된 입력(모르는 선택 설치 묶음 이름, 비어 있지 않은 출력 폴더 등)이다.
 
@@ -54,7 +54,7 @@ uv run python tools/compat_digest.py 표본1.hwp 표본2.hwp > dev-digest.txt
 cp dev-digest.txt 표본1.hwp 표본2.hwp docengine-bundle/
 ```
 
-`compat_digest.py`는 파일 이름만 출력하고 폴더는 적지 않으므로, 문서를 다른 폴더로 옮겨도 비교에 영향이 없다. 묶음 폴더에 더한 이 세 파일은 `SHA256SUMS`에 들어 있지 않아 2.2절의 해시 확인 대상이 아니다.
+`compat_digest.py`는 파일 이름만 출력하고 폴더는 적지 않으므로, 문서를 다른 폴더로 옮겨도 비교에 영향이 없다. 묶음 폴더에 더한 이 세 파일은 `SHA256SUMS.txt`에 들어 있지 않아 2.2절의 해시 확인 대상이 아니다.
 
 ### 2.2 옮기기와 해시 확인
 
@@ -62,7 +62,7 @@ cp dev-digest.txt 표본1.hwp 표본2.hwp docengine-bundle/
 
 ```bash
 cd docengine-bundle
-sha256sum -c SHA256SUMS
+sha256sum -c SHA256SUMS.txt
 ```
 
 모든 줄이 `OK`여야 한다. 하나라도 `FAILED`이면 옮기는 중에 파일이 바뀐 것이므로 묶음을 다시 옮긴다.
@@ -174,7 +174,7 @@ if __name__ == "__main__":
 그림·이미지 속 글을 읽으려면 OCR 모델 두 파일과 `image` extras가 있어야 한다. 엔진은 실행 중에 모델을 받지 않고, 환경 변수 `DOCENGINE_OCR_MODEL_DIR`가 가리키는 폴더에서만 읽는다. 들여오는 방법은 둘이다.
 
 - 인터넷이 되는 기계에서 설치했다면 설치한 docengine의 명령으로 받는다: `docengine fetch-ocr-models <폴더>`. 고정한 URL에서 받아 고정한 SHA-256과 대조하고, 해시가 다르거나 받는 중 연결이 끊기거나 폴더를 만들거나 쓰지 못하면 받다 만 파일을 남기지 않고 종료 코드 1로 끝난다. 해시가 이미 맞는 파일은 다시 받지 않는다.
-- 인터넷이 막힌 기계에는 2.1절에서 `--ocr-models`를 준 묶음을 옮긴다. 모델은 묶음의 `ocr-models/`에 있고 2.2절의 `sha256sum -c SHA256SUMS`가 모델 해시도 대조한다.
+- 인터넷이 막힌 기계에는 2.1절에서 `--ocr-models`를 준 묶음을 옮긴다. 모델은 묶음의 `ocr-models/`에 있고 2.2절의 `sha256sum -c SHA256SUMS.txt`가 모델 해시도 대조한다.
 
 어느 쪽이든 서비스 환경에 그 폴더의 절대 경로를 준다. 아래는 묶음 폴더 안에서 실행할 때의 모양이다.
 
