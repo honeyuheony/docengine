@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 오프라인 묶음으로 이미지를 network none 빌드 → 실행 → /v1/ready → 짧은 부하 → 정상 정지까지 검증한다.
-# 사용법: deploy/verify.sh <오프라인 묶음 폴더> [이미지 태그]
+# 사용법: [BASE_IMAGE=<기반 이미지>] deploy/verify.sh <오프라인 묶음 폴더> [이미지 태그]
+# BASE_IMAGE를 비워 두면 Dockerfile의 기본 기반 이미지(python:3.12-slim)로 빌드한다.
 set -euo pipefail
 
 if [ "$#" -lt 1 ]; then
@@ -9,11 +10,13 @@ if [ "$#" -lt 1 ]; then
 fi
 
 BUNDLE_DIR="$(cd "$1" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IMAGE_TAG="${2:-docengine-server:verify-$(date +%Y%m%d-%H%M%S)}"
 PORT="${DOCENGINE_VERIFY_PORT:-18164}"
 MEMORY_LIMIT="${DOCENGINE_VERIFY_MEMORY:-4g}"
 INCLUDE_LIBREOFFICE="${INCLUDE_LIBREOFFICE:-1}"
 INCLUDE_OCR_MODELS="${INCLUDE_OCR_MODELS:-1}"
+BASE_IMAGE="${BASE_IMAGE:-}"
 CONTAINER_NAME="docengine-verify-$$"
 
 cleanup() {
@@ -28,18 +31,25 @@ echo "[1/5] 묶음 해시 확인: ${BUNDLE_DIR}"
 (cd "${BUNDLE_DIR}" && sha256sum -c SHA256SUMS >/dev/null)
 echo "      SHA256SUMS 통과"
 
-echo "[2/5] 오프라인 이미지 빌드(--network none): ${IMAGE_TAG} (LO=${INCLUDE_LIBREOFFICE}, OCR=${INCLUDE_OCR_MODELS})"
-docker build --network none \
-    --build-arg "INCLUDE_LIBREOFFICE=${INCLUDE_LIBREOFFICE}" \
-    --build-arg "INCLUDE_OCR_MODELS=${INCLUDE_OCR_MODELS}" \
-    -t "${IMAGE_TAG}" \
-    "${BUNDLE_DIR}"
+echo "[2/5] 오프라인 이미지 빌드(--network none): ${IMAGE_TAG} (LO=${INCLUDE_LIBREOFFICE}, OCR=${INCLUDE_OCR_MODELS}, BASE_IMAGE=${BASE_IMAGE:-Dockerfile 기본값})"
+build_args=(--build-arg "INCLUDE_LIBREOFFICE=${INCLUDE_LIBREOFFICE}" --build-arg "INCLUDE_OCR_MODELS=${INCLUDE_OCR_MODELS}")
+if [ -n "${BASE_IMAGE}" ]; then
+    build_args+=(--build-arg "BASE_IMAGE=${BASE_IMAGE}")
+fi
+docker build --network none "${build_args[@]}" -t "${IMAGE_TAG}" "${BUNDLE_DIR}"
 if docker run --rm --network none --entrypoint sh "${IMAGE_TAG}" \
     -c 'command -v perl >/dev/null 2>&1 || dpkg -s perl-base >/dev/null 2>&1'; then
     echo "이미지에 perl 또는 perl-base가 남아 있다: ${IMAGE_TAG}" >&2
     exit 1
 fi
 echo "      이미지 안 perl·perl-base 없음"
+perl_debs=("${BUNDLE_DIR}"/apt/perl/perl-base_*.deb)
+if [ "${#perl_debs[@]}" -ne 1 ] || [ ! -f "${perl_debs[0]}" ]; then
+    echo "묶음에 apt/perl/perl-base_*.deb가 하나 있어야 층 검사를 할 수 있다: ${BUNDLE_DIR}" >&2
+    exit 1
+fi
+echo "      docker save로 모든 층 tar 검사(${perl_debs[0]##*/}의 파일 목록과 dpkg 기록)"
+docker save "${IMAGE_TAG}" | python3 -I "${SCRIPT_DIR}/check_image_layers.py" --deb "${perl_debs[0]}" | sed 's/^/      /'
 
 echo "[3/5] 컨테이너 실행(--read-only, --memory ${MEMORY_LIMIT}, 포트 127.0.0.1:${PORT})"
 docker run -d \
