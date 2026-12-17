@@ -116,7 +116,7 @@ docker build --network none \
 
 전체(`1`/`1`)와 LO 제외(`0`/`1`) 크기는 층을 편 뒤 잰 값(libxml2를 뺀 묶음으로 1,851,896,369바이트, perl 없는 기반 LO 제외는 libxml2를 빼기 전 묶음으로 500,678,302바이트)이고, 나머지 두 줄은 층을 펴기 전 구조로 잰 값이다.
 
-한 명령으로 묶음 해시 대조 → `--network none` 빌드 → 이미지 안 `perl`·`perl-base` 없음 확인 → `docker save`로 모든 층 tar 검사 → `--read-only` 기동 → `/v1/ready` 대기 → `hwp5`·`hwpx`·`docx`·`txt` 변환 확인(`hwp5`·`hwpx`는 쪽 보기, LibreOffice를 넣은 이미지의 `docx`는 쪽 보기, `txt`는 패키지와 markdown 본문) → `hwp5`·`hwpx`·`docx` 포함 짧은 동시 4 부하 및 `/v1/jobs` 왕복 → 정상 정지 및 컨테이너 `ExitCode=0` 확인까지 돌리려면 저장소의 `deploy/verify.sh`를 실행한다.
+한 명령으로 묶음 해시 대조 → `--network none` 빌드 → 이미지 안 `perl`·`perl-base` 없음 확인 → `docker save`로 모든 층 tar 검사 → `--read-only` 기동 → `/v1/ready` 대기 → `hwp5`·`hwpx`·`docx`·`txt` 변환 확인(`hwp5`·`hwpx`는 쪽 보기, LibreOffice를 넣은 이미지의 `docx`·`txt`는 쪽 보기, 뺀 이미지의 `txt`는 경고 없는 흐름 보기, `txt`는 markdown 본문도 확인) → `hwp5`·`hwpx`·`docx` 포함 짧은 동시 4 부하 및 `/v1/jobs` 왕복 → 정상 정지 및 컨테이너 `ExitCode=0` 확인까지 돌리려면 저장소의 `deploy/verify.sh`를 실행한다.
 
 ```bash
 deploy/verify.sh docengine-server-bundle docengine-server:verify

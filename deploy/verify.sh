@@ -225,8 +225,13 @@ print(f"      /v1/convert hwpx 경로 통과 (pages={hwpx_info['pages']})")
 
 txt_status, txt_tar = post_multipart("/v1/convert", "verify.txt", txt_bytes, "package")
 txt_info = inspect_tar(txt_tar)
-if txt_status != 200 or not txt_info["complete"]:
+if txt_status != 200 or not txt_info["complete"] or "RENDER_DEGRADED" in txt_info["warnings"]:
     raise SystemExit(f"txt 변환 실패: status={txt_status}, info={txt_info}")
+# LibreOffice가 없으면 txt·html·md·csv는 경고 없는 흐름 보기, 있으면 LibreOffice 조판 쪽 보기를 낸다.
+if include_lo and txt_info["pages"] < 1:
+    raise SystemExit(f"LibreOffice 포함 이미지에서 txt 쪽 보기 실패: info={txt_info}")
+if not include_lo and txt_info["pages"] != 0:
+    raise SystemExit(f"LibreOffice 제외 이미지에서 txt가 흐름 보기가 아니다: info={txt_info}")
 txt_md_status, txt_md = post_multipart("/v1/convert", "verify.txt", txt_bytes, "markdown")
 if txt_md_status != 200 or "둘째 줄입니다." not in txt_md.decode("utf-8"):
     raise SystemExit(f"txt markdown에 본문이 없다: status={txt_md_status}")
