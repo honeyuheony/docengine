@@ -390,15 +390,13 @@ class _Linker:
             self._parent_runs[run.id] = (page, run)
 
     def _place_links(self, parent: Element) -> None:
-        """부모 glyph_map에서 링크 글 구간을 잘라 링크의 glyph_map과 글줄별 상자를 만든다."""
+        """부모 glyph_map에서 링크 글 구간을 잘라 링크의 글줄별 상자를 만든다. 글자 조각의 소유 요소는 부모라 링크 glyph_map은 두지 않는다."""
         for link_id, link_start, link_end in self._link_spans.get(parent.id, ()):
             for entry in self.links.glyph_maps.get(parent.id, ()):
                 start, end = max(entry.start, link_start), min(entry.end, link_end)
                 if start >= end:
                     continue
                 offset = entry.offset + start - entry.start
-                link_entry = GlyphMapEntry(start - link_start, end - link_start, entry.run, offset)
-                self.links.glyph_maps.setdefault(link_id, []).append(link_entry)
                 if (placed := self._parent_runs.get(entry.run)) is not None:
                     page, run = placed
                     self._add_box(link_id, page, run, offset, min(offset + end - start, len(run.text)))

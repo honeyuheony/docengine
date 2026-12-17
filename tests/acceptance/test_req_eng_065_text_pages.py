@@ -178,6 +178,7 @@ def test_req_eng_065_txt_in_cp949_reaches_libreoffice_as_the_engine_decoded_text
     drawn = _drawn_text(canonical)
     assert "첫문단첫줄입니다.둘째줄도같은문단입니다." in drawn
     assert "둘째문단은cp949로저장했습니다." in drawn
+    assert invariant_problems(canonical) == []
     assert WarningCode.LINK_UNRESOLVED not in _warning_codes(canonical)
 
 
@@ -195,6 +196,7 @@ def test_req_eng_065_html_and_md_blocks_link_to_page_text(fmt: str, real_libreof
     assert {heading, "본문 문단입니다.", "열", "값"} <= linked
     assert "본문 문단입니다." in _span_texts(files)
     assert f"{heading.replace(' ', '')}본문문단입니다." in _drawn_text(canonical)
+    assert invariant_problems(canonical) == []
     assert WarningCode.LINK_UNRESOLVED not in _warning_codes(canonical)
 
 
@@ -222,6 +224,7 @@ def test_req_eng_065_link_inside_list_item_does_not_leave_link_unresolved(
     assert all(element.anchors for element in items)
     assert set(_span_texts(files)) == {"첫 항목 링크", "둘째 항목"}
     assert "첫항목링크" in _drawn_text(canonical) and "둘째항목" in _drawn_text(canonical)
+    assert invariant_problems(canonical) == []
     assert _warning_codes(canonical) == []
 
 
@@ -241,8 +244,9 @@ def test_req_eng_065_link_element_is_located_inside_its_paragraph(
     paragraph = next(element for element in elements if element.kind is Kind.PARAGRAPH)
     link = next(element for element in elements if element.kind is Kind.LINK)
     assert link.text == "헌법 조문"
-    mapped = {index for entry in link.glyph_map for index in range(entry.start, entry.end)}
-    assert {index for index, char in enumerate(link.text) if not char.isspace()} <= mapped <= set(range(len(link.text)))
+    # 글자 조각의 소유 요소는 부모 문단 하나라 링크는 glyph_map 없이 상자(anchors)만 가진다.
+    assert link.glyph_map == ()
+    assert invariant_problems(canonical) == []
     (paragraph_page, paragraph_box), (link_page, link_box) = (
         api.locate(canonical, paragraph.id)[0],
         *api.locate(canonical, link.id),
@@ -272,6 +276,7 @@ def test_req_eng_065_csv_print_page_shows_original_strings_and_keeps_sheet_flow(
     assert {"Kim", "007", "2024-01-02", "=1+1"} <= printed
     assert linked == {"name", "code", "day", "formula", "Kim", "007", "2024-01-02", "=1+1"}
     assert canonical.grids is not None and canonical.grids[0].name == "Sheet1"
+    assert invariant_problems(canonical) == []
     assert b"007" in files["flow.html"]
 
 
@@ -362,6 +367,7 @@ def test_req_eng_065_conversion_runs_no_script_and_requests_no_external_address(
     drawn = _drawn_text(canonical)
     assert "본문문단입니다." in drawn
     assert "SCRIPT-RAN" not in drawn
+    assert invariant_problems(canonical) == []
     assert handler.requests == []
     assert server.connections == 0
 
