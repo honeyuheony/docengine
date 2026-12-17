@@ -324,6 +324,40 @@ def bundle_ocr_models(models: Sequence[OcrModelFile], out: Path) -> list[dict[st
     ]
 
 
+def fetch_libreoffice_tarball(
+    destination: Path,
+    *,
+    local_tarball: Path | None = None,
+    url: str = LIBREOFFICE_URL,
+    expected_sha256: str = LIBREOFFICE_SHA256,
+) -> str:
+    """LibreOffice deb tarball을 destination에 두고 고정 SHA-256과 대조한다. 다르면 파일을 남기지 않는다. 출처를 돌려준다."""
+    if local_tarball is not None:
+        partial = destination.with_name(destination.name + ".part")
+        shutil.copyfile(local_tarball, partial)
+        actual = sha256_of(partial)
+        if actual != expected_sha256:
+            partial.unlink()
+            raise BundleFailed(
+                f"{local_tarball}의 SHA-256 {actual}이 고정된 LibreOffice 해시 {expected_sha256}과 다르다"
+            )
+        partial.replace(destination)
+        return f"local {local_tarball.name}"
+    last_error: Exception | None = None
+    for attempt in range(1, LIBREOFFICE_DOWNLOAD_RETRIES + 1):
+        try:
+            fetch_wheel(url, expected_sha256, destination)
+            return url
+        except (urllib.error.URLError, OSError) as error:
+            last_error = error
+            partial = destination.with_name(destination.name + ".part")
+            if partial.exists():
+                partial.unlink()
+            if attempt < LIBREOFFICE_DOWNLOAD_RETRIES:
+                time.sleep(min(5 * attempt, 15))
+    raise BundleFailed(f"{url} 받기가 {LIBREOFFICE_DOWNLOAD_RETRIES}회 실패했다: {last_error}") from last_error
+
+
 def stage_libreoffice_tarball(
     out: Path,
     *,
@@ -335,34 +369,9 @@ def stage_libreoffice_tarball(
     lo_dir = out / "libreoffice"
     lo_dir.mkdir(parents=True, exist_ok=True)
     destination = lo_dir / LIBREOFFICE_TARBALL_NAME
-    if local_tarball is not None:
-        partial = destination.with_name(destination.name + ".part")
-        shutil.copyfile(local_tarball, partial)
-        actual = sha256_of(partial)
-        if actual != expected_sha256:
-            partial.unlink()
-            raise BundleFailed(
-                f"{local_tarball}의 SHA-256 {actual}이 고정된 LibreOffice 해시 {expected_sha256}과 다르다"
-            )
-        partial.replace(destination)
-        origin = f"local {local_tarball.name}"
-    else:
-        last_error: Exception | None = None
-        for attempt in range(1, LIBREOFFICE_DOWNLOAD_RETRIES + 1):
-            try:
-                fetch_wheel(url, expected_sha256, destination)
-                last_error = None
-                break
-            except (urllib.error.URLError, OSError) as error:
-                last_error = error
-                partial = destination.with_name(destination.name + ".part")
-                if partial.exists():
-                    partial.unlink()
-                if attempt < LIBREOFFICE_DOWNLOAD_RETRIES:
-                    time.sleep(min(5 * attempt, 15))
-        if last_error is not None:
-            raise BundleFailed(f"{url} 받기가 {LIBREOFFICE_DOWNLOAD_RETRIES}회 실패했다: {last_error}") from last_error
-        origin = url
+    origin = fetch_libreoffice_tarball(
+        destination, local_tarball=local_tarball, url=url, expected_sha256=expected_sha256
+    )
     return {
         "file": destination.relative_to(out).as_posix(),
         "version": LIBREOFFICE_VERSION,
