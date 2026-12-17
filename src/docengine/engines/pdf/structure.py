@@ -27,6 +27,9 @@ _SAME_LINE_HEIGHT_RATIO = 0.5
 #: 문단 묶기: 글자 크기 차이(pt)와 기준선 거리(글자 크기 배수)의 상한. 측정함.
 _SAME_SIZE_PT = 0.6
 _PARAGRAPH_LEADING_RATIO = 1.6
+#: 쪽 글줄 크기 중앙값의 이 배수 이상인 줄은 표제용 큰 글씨다. 크기가 달라도 붙어 있으면 한 표제로 묶는다.
+#: 측정함: ODL 200건에서 두 크기로 쓴 표제(035·080·163)의 작은 쪽은 1.58~2.4배, 묶으면 안 되는 표제 위 꼬리표(103)는 1.40배였다.
+_DISPLAY_SIZE_RATIO = 1.5
 #: 제목: 본문보다 이 배수 넘게 크고 이 글자 수보다 짧으면 제목이다. 측정함.
 _HEADING_SIZE_RATIO = 1.08
 _HEADING_MAX_CHARS = 160
@@ -225,15 +228,30 @@ def _is_bold_label(paragraph: list[int], lines: Sequence[LineLayout]) -> bool:
     )
 
 
+def _continues_title_in_another_size(previous: LineLayout, line: LineLayout, display_size: float) -> bool:
+    """둘 다 표제용 큰 글씨이고 문단 줄 간격으로 붙어 있으면 크기가 달라도 한 표제다(큰 장 번호 아래 표제, 두 크기로 쓴 표제)."""
+    if previous.rotated or line.rotated or previous.standalone or line.standalone:
+        return False
+    if abs(previous.size - line.size) < _SAME_SIZE_PT or min(previous.size, line.size) < display_size:
+        return False
+    leading = line.box[3] - previous.box[3]
+    overlaps = line.box[0] < previous.box[2] and previous.box[0] < line.box[2]
+    return 0 < leading <= line.size * _PARAGRAPH_LEADING_RATIO and overlaps
+
+
 def group_paragraphs(lines: Sequence[LineLayout]) -> list[list[int]]:
     """읽는 차례로 이어지는 줄을 문단으로 묶어 줄 번호 목록을 돌려준다."""
     paragraphs: list[list[int]] = []
+    display_size = statistics.median(line.size for line in lines) * _DISPLAY_SIZE_RATIO if lines else 0.0
     for index in reading_order(lines):
         if (
             paragraphs
             and not _is_bold_label(paragraphs[-1], lines)
             and not _capitals_heading_line_above_body(paragraphs[-1], lines, lines[index])
-            and _continues_paragraph(lines[paragraphs[-1][-1]], lines[index])
+            and (
+                _continues_paragraph(lines[paragraphs[-1][-1]], lines[index])
+                or _continues_title_in_another_size(lines[paragraphs[-1][-1]], lines[index], display_size)
+            )
         ):
             paragraphs[-1].append(index)
         else:

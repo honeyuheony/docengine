@@ -747,6 +747,24 @@ def test_req_eng_022_nine_large_headings_of_one_style_on_a_page_stay_headings() 
     assert _page_headings(*_labels_down_the_page(9)) == [f"Label number {row}" for row in range(9)]
 
 
+def test_req_eng_022_large_chapter_number_right_above_its_title_is_one_heading_with_it() -> None:
+    lines = [(60, 60, "4", 25, "hebo"), (60, 84, "Basis Fields", 17, "hebo")]
+    assert _page_headings(*lines) == ["4 Basis Fields"]
+
+
+def test_req_eng_022_title_set_in_two_sizes_is_one_heading() -> None:
+    lines = [(60, 100, "SEAGRASS", 33, "hebo"), (60, 126, "IN SOUTH FLORIDA", 24, "hebo")]
+    assert _page_headings(*lines) == ["SEAGRASS IN SOUTH FLORIDA"]
+
+
+def test_req_eng_022_large_number_a_wide_gap_above_the_title_stays_apart() -> None:
+    lines = [(60, 100, "2", 30, "helv"), (60, 160, "The Lost Homeland", 24, "hebo")]
+    canonical = convert(
+        pdf_of([*lines, *[(50, 500 + row * 14, "plain body text here", 10, "helv") for row in range(12)]])
+    )
+    assert body_of(canonical.canonical)[:2] == ["2", "The Lost Homeland"]
+
+
 def test_req_eng_022_section_number_and_title_with_a_wide_gap_stay_one_line() -> None:
     document = pymupdf.open()
     page = document.new_page(width=600, height=800)
