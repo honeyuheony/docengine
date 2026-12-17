@@ -76,6 +76,12 @@ _MIN_TWO_RULE_ROWS = 3
 _MIN_TWO_RULE_COLUMN_RATIO = 0.8
 #: 맨 위·아래 가로선 너머로 같은 높이까지 이어진 세로선이 이 수 이상이면 그 끝을 표 가장자리로 본다.
 _MIN_OPEN_EDGE_RULES = 2
+#: 맨 위 가로선 위의 머리 행: 글 가운데가 열 가운데에서 열 폭의 이 비율 넘게 벗어나면 머리 칸이 아니다.
+#: 측정함: ODL 182의 머리 글 셋은 열 가운데에서 열 폭의 0.4~3.6% 벗어난다. 검증 안 됨: 0.1은 다른 값과 비교하지 않았다.
+_MAX_HEADER_OFF_CENTRE = 0.1
+#: 쪽에 그린 표: 가장자리 너머로 늘어난 길이의 이 비율 안에서 어긋난 선 끝은 같은 자리로 본다.
+#: 측정함: ODL 182의 세로선 셋은 아래 가로선에서 121.6·138.0·140.7pt 늘어나, 먼 둘이 늘어난 길이의 1.9%(2.7pt) 어긋난다. 검증 안 됨: 0.05는 다른 값과 비교하지 않았다.
+_RAGGED_EDGE_SHARE = 0.05
 #: 선 없는 표: 최소 열 수와 머리 행 아래 행 수, 행 사이 기준선 거리 상한(글자 크기 배수). 측정함: ODL 200건.
 _MIN_TEXT_TABLE_COLUMNS = 3
 _MIN_TEXT_TABLE_ROWS = 2
@@ -333,31 +339,49 @@ def _grid_of(horizontal: list[_Segment], vertical: list[_Segment]) -> Grid | Non
     return Grid(tuple(xs), tuple(ys), tuple(cells), cell_at_position)
 
 
-def _open_edge(ends: Sequence[float], outermost: float) -> float | None:
-    """세로선 끝(ends) 가운데 outermost에서 가장 먼 끝에 _MIN_OPEN_EDGE_RULES개 이상 모이면 그 높이를 돌려준다."""
+def _open_edge(ends: Sequence[float], outermost: float, ragged: bool = False) -> float | None:
+    """선 끝(ends) 가운데 outermost에서 가장 먼 끝에 _MIN_OPEN_EDGE_RULES개 이상 모이면 그 자리를 돌려준다.
+
+    ragged면 가장 먼 끝까지 늘어난 길이의 _RAGGED_EDGE_SHARE 안에 든 끝도 모인 것으로 센다.
+    """
     if not ends:
         return None
     edge = max(ends, key=lambda end: abs(end - outermost))
-    return edge if sum(abs(end - edge) <= _SNAP_PT for end in ends) >= _MIN_OPEN_EDGE_RULES else None
+    reach = max(_SNAP_PT, abs(edge - outermost) * _RAGGED_EDGE_SHARE) if ragged else _SNAP_PT
+    return edge if sum(abs(end - edge) <= reach for end in ends) >= _MIN_OPEN_EDGE_RULES else None
 
 
 def _with_open_edges_closed(
-    horizontal: list[_Segment], vertical: list[_Segment]
+    horizontal: list[_Segment], vertical: list[_Segment], open_sides: bool = False
 ) -> tuple[list[_Segment], list[_Segment]]:
-    """머리글·합계 행에 바깥 가로선 없이 세로선만 이어지면 세로선 끝에 그리지 않은 가로 경계를 더한다."""
+    """머리글·합계 행에 바깥 가로선 없이 세로선만 이어지면 세로선 끝에 그리지 않은 가로 경계를 더한다.
+
+    open_sides면 바깥 세로선 없이 가로선만 양옆으로 이어진 표에도 가로선 끝에 그리지 않은 세로 경계를 더하고, 세로선 끝이 조금 어긋나도 받는다.
+    """
     top = min(segment.position for segment in horizontal)
     bottom = max(segment.position for segment in horizontal)
     left = min(segment.start for segment in horizontal)
     right = max(segment.end for segment in horizontal)
     edges = (
-        _open_edge([segment.start for segment in vertical if segment.start < top - _SNAP_PT], top),
-        _open_edge([segment.end for segment in vertical if segment.end > bottom + _SNAP_PT], bottom),
+        _open_edge([segment.start for segment in vertical if segment.start < top - _SNAP_PT], top, open_sides),
+        _open_edge([segment.end for segment in vertical if segment.end > bottom + _SNAP_PT], bottom, open_sides),
     )
     closed = [_Segment(edge, left, right, _NO_BORDER) for edge in edges if edge is not None]
-    return [*horizontal, *closed], vertical
+    if not open_sides:
+        return [*horizontal, *closed], vertical
+    first = min(segment.position for segment in vertical)
+    last = max(segment.position for segment in vertical)
+    sides = (
+        _open_edge([segment.start for segment in horizontal if segment.start < first - _SNAP_PT], first),
+        _open_edge([segment.end for segment in horizontal if segment.end > last + _SNAP_PT], last),
+    )
+    upper = min(top, *(segment.start for segment in vertical)) if edges[0] is not None else top
+    lower = max(bottom, *(segment.end for segment in vertical)) if edges[1] is not None else bottom
+    closed_sides = [_Segment(side, upper, lower, _NO_BORDER) for side in sides if side is not None]
+    return [*horizontal, *closed], [*vertical, *closed_sides]
 
 
-def _grids_from_segments(horizontal: list[_Segment], vertical: list[_Segment]) -> list[Grid]:
+def _grids_from_segments(horizontal: list[_Segment], vertical: list[_Segment], open_sides: bool = False) -> list[Grid]:
     # _joined가 선을 고치므로 복사본을 넘긴다. 같은 선으로 격자를 두 번 찾는다.
     joined_h, joined_v = _joined(map(replace, horizontal)), _joined(map(replace, vertical))
     if len(joined_h) > _MAX_SEGMENTS or len(joined_v) > _MAX_SEGMENTS:
@@ -366,7 +390,8 @@ def _grids_from_segments(horizontal: list[_Segment], vertical: list[_Segment]) -
     for group in _crossing_groups(joined_h, joined_v):
         # 닫기는 이미 격자인 무리만 늘린다. 칸 하나짜리 그림표 틀 아래 눈금이 표가 되지 않게 한다.
         if (grid := _grid_of(*group)) is not None:
-            closed = _grid_of(*_with_open_edges_closed(*group)) if len(grid.cells) >= _MIN_CELLS else None
+            is_grid = len(grid.cells) >= _MIN_CELLS
+            closed = _grid_of(*_with_open_edges_closed(*group, open_sides=open_sides)) if is_grid else None
             grids.append(closed or grid)
     return sorted(grids, key=lambda grid: (grid.ys[0], grid.xs[0]))
 
@@ -397,8 +422,10 @@ def find_grids(items: Iterable[DrawItem]) -> GridCandidates:
     horizontal, vertical = _segments_of(items)
     drawn_h = [segment for segment in horizontal if segment.border is not _NO_BORDER]
     drawn_v = [segment for segment in vertical if segment.border is not _NO_BORDER]
+    # 양옆이 열린 표의 가장자리 닫기는 쪽에 그린 선에만 건다. 스캔 그림의 선 격자(grids_from_rules)는 예전 규칙 그대로다.
     return GridCandidates(
-        _grids_from_segments(horizontal, vertical) + _grids_from_segments(drawn_h, drawn_v),
+        _grids_from_segments(horizontal, vertical, open_sides=True)
+        + _grids_from_segments(drawn_h, drawn_v, open_sides=True),
         ((rule.position, rule.start, rule.position, rule.end) for rule in drawn_v),
     )
 
@@ -1108,6 +1135,50 @@ def _positions(cell: GridCell) -> list[tuple[int, int]]:
     ]
 
 
+def _open_sided_with_a_ruled_top(grid: Grid) -> bool:
+    """양옆에 그린 세로선이 없고 맨 위는 그린 가로선인 격자인가."""
+    last_col = len(grid.xs) - 1
+    return all(
+        (cell.col > 0 or cell.borders.left.style == "none")
+        and (cell.col + cell.col_span < last_col or cell.borders.right.style == "none")
+        and (cell.row > 0 or cell.borders.top.style != "none")
+        for cell in grid.cells
+    )
+
+
+def _with_header_row_above_the_top_rule(grid: Grid, points: Sequence[tuple[float, float]]) -> Grid:
+    """양옆이 열린 표의 맨 위 가로선 바로 위에, 열마다 가운데 놓인 글이 두 열 이상 있으면 선 없는 머리 행으로 붙인다.
+
+    표 폭 밖까지 이어진 글줄(본문), 열 경계를 건너는 글(표 제목), 열 가운데에서 벗어난 글(왼쪽 제목·오른쪽 단위 표기)이 있으면 붙이지 않는다.
+    """
+    top = grid.ys[0]
+    if len(grid.xs) - 1 < _MIN_RULED_COLUMNS or len(grid.ys) < 3 or not _open_sided_with_a_ruled_top(grid):
+        return grid
+    above = [(x, y) for x, y in points if top - _MAX_HEADER_ROW_PT < y < top]
+    inside = sorted(x for x, _ in above if grid.xs[0] <= x <= grid.xs[-1])
+    if not inside or len(inside) != len(above):
+        return grid
+    pieces = [[inside[0]]]
+    for x in inside[1:]:
+        if x - pieces[-1][-1] >= _MIN_COLUMN_GAP_PT:
+            pieces.append([x])
+        else:
+            pieces[-1].append(x)
+    columns = set()
+    for piece in pieces:
+        col = min(bisect_right(grid.xs, piece[0]) - 1, len(grid.xs) - 2)
+        width = grid.xs[col + 1] - grid.xs[col]
+        off_centre = abs((piece[0] + piece[-1]) / 2 - (grid.xs[col] + grid.xs[col + 1]) / 2)
+        if piece[-1] >= grid.xs[col + 1] or off_centre > width * _MAX_HEADER_OFF_CENTRE:
+            return grid
+        columns.add(col)
+    if len(columns) < _MIN_RULED_COLUMNS:
+        return grid
+    ys = (min(y for _, y in above) - _SAME_TEXT_ROW_PT, *grid.ys)
+    cells = [*_borderless_rows(grid.xs, ys, 0, 1), *(replace(cell, row=cell.row + 1) for cell in grid.cells)]
+    return _grid_of_cells(grid.xs, ys, cells)
+
+
 def grids_with_text(
     grids: Sequence[Grid],
     points: Sequence[tuple[float, float]],
@@ -1142,6 +1213,8 @@ def grids_with_text(
         dropped.extend(strips)
     # 빈 열 합치기는 한 행 띠 고르기 뒤에 한다. 먼저 하면 칸 사이 빈 틈이 있는 제목 상자가 다 찬 띠가 되어 표로 늘어난다.
     settled = [_empty_narrow_columns_merged(grid, points, give_strips=on_drawn_page) for grid in kept_grids]
+    if on_drawn_page:
+        settled = [_with_header_row_above_the_top_rule(grid, points) for grid in settled]
     for ruled in ruled_grids:
         if not any(_boxes_overlap(ruled.box, kept.box) for kept in settled):
             settled.append(ruled)

@@ -1155,3 +1155,105 @@ def test_req_eng_024_narrow_empty_strip_between_rules_read_from_a_scan_stays_a_c
     assert len(scanned.xs) - 1 == 4
     [drawn] = grids_with_text(grids_from_rules(horizontal, vertical), points, on_drawn_page=True)
     assert len(drawn.xs) - 1 == 3
+
+
+_OPEN_COLUMNS = (100.0, 200.0, 300.0, 400.0, 500.0)
+_OPEN_RULES = (100.0, 130.0, 160.0)
+_OPEN_BOTTOM = 280.0
+
+
+def _centred(text: str, col: int) -> tuple[float, str]:
+    middle = (_OPEN_COLUMNS[col] + _OPEN_COLUMNS[col + 1]) / 2
+    return (middle - pymupdf.get_text_length(text, fontname="helv", fontsize=10) / 2, text)
+
+
+def _open_sided_table_pdf(
+    *above: tuple[float, str],
+    bottom_ends: tuple[float, float, float] = (_OPEN_BOTTOM, _OPEN_BOTTOM, _OPEN_BOTTOM),
+    rule_ends: tuple[tuple[float, float], ...] = ((100.0, 500.0),) * 3,
+    outer_lines: bool = False,
+) -> bytes:
+    """바깥 세로선 없이 가로선 셋이 양옆으로 이어지고, 안쪽 세로선 셋이 맨 아래 가로선보다 더 내려간 표. above는 맨 위 선 위의 (x, 글)이다."""
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    for y, (left, right) in zip(_OPEN_RULES, rule_ends, strict=True):
+        page.draw_line((left, y), (right, y))
+    for x, end in zip(_OPEN_COLUMNS[1:-1], bottom_ends, strict=True):
+        page.draw_line((x, _OPEN_RULES[0]), (x, end))
+    if outer_lines:
+        for x in (_OPEN_COLUMNS[0], _OPEN_COLUMNS[-1]):
+            page.draw_line((x, _OPEN_RULES[0]), (x, _OPEN_BOTTOM))
+        page.draw_line((_OPEN_COLUMNS[0], _OPEN_BOTTOM), (_OPEN_COLUMNS[-1], _OPEN_BOTTOM))
+    for row in range(3):
+        for col in range(4):
+            page.insert_text((_OPEN_COLUMNS[col] + 5, _OPEN_RULES[row] + 20), f"cell{row}{col}", fontsize=10)
+    for x, text in above:
+        page.insert_text((x, 90.0), text, fontsize=10)
+    return document.tobytes()
+
+
+def _rows_of(data: bytes) -> list[list[str]]:
+    tables = tables_of(convert(data).canonical)
+    assert len(tables) == 1
+    assert tables[0].table is not None
+    rows: list[list[str]] = [[] for _ in range(tables[0].table.rows)]
+    for cell in tables[0].children:
+        assert cell.cell is not None
+        rows[cell.cell.row].append(text_of(cell))
+    return rows
+
+
+_OPEN_BODY = [[f"cell{row}{col}" for col in range(4)] for row in range(3)]
+
+
+def test_req_eng_024_columns_outside_the_outer_drawn_lines_of_an_open_sided_table_belong_to_it() -> None:
+    assert _rows_of(_open_sided_table_pdf()) == _OPEN_BODY
+
+
+def test_req_eng_024_inner_lines_ending_a_little_apart_below_the_last_rule_still_close_the_last_row() -> None:
+    # 세로선 끝이 276·280으로 4pt 어긋난다(아래 가로선에서 늘어난 길이 120pt의 3.3%).
+    assert _rows_of(_open_sided_table_pdf(bottom_ends=(262.0, 276.0, 280.0))) == _OPEN_BODY
+
+
+def test_req_eng_024_single_rule_running_past_the_drawn_lines_does_not_widen_the_table() -> None:
+    data = _open_sided_table_pdf(rule_ends=((100.0, 500.0), (200.0, 400.0), (200.0, 400.0)))
+    assert _rows_of(data) == [row[1:3] for row in _OPEN_BODY]
+
+
+def test_req_eng_024_open_sided_table_read_from_a_scan_is_not_widened_past_its_outer_rules() -> None:
+    # 스캔 선 격자에는 양옆 닫기를 걸지 않는다. 끝이 모인 세로선으로 아래를 닫는 예전 규칙만 걸려 세 행 두 열이다.
+    horizontal = [(100.0, y, 500.0, y) for y in _OPEN_RULES]
+    vertical = [(x, _OPEN_RULES[0], x, _OPEN_BOTTOM) for x in _OPEN_COLUMNS[1:-1]]
+    [scanned] = grids_from_rules(horizontal, vertical)
+    assert (len(scanned.ys) - 1, len(scanned.xs) - 1) == (3, 2)
+
+
+def test_req_eng_024_labels_centred_over_the_columns_above_the_top_rule_become_the_header_row() -> None:
+    data = _open_sided_table_pdf(_centred("One", 1), _centred("Two", 2), _centred("Three", 3))
+    assert _rows_of(data) == [["", "One", "Two", "Three"], *_OPEN_BODY]
+    assert invariant_problems(convert(data).canonical) == []
+
+
+def test_req_eng_024_title_and_unit_note_at_the_table_edges_above_the_top_rule_stay_outside() -> None:
+    data = _open_sided_table_pdf((_OPEN_COLUMNS[0] + 5, "Table 1"), (_OPEN_COLUMNS[-1] - 35, "(unit)"))
+    assert _rows_of(data) == _OPEN_BODY
+
+
+def test_req_eng_024_text_running_over_a_column_edge_above_the_top_rule_stays_outside() -> None:
+    # 「m」 열세 자는 202pt에서 310pt까지라 둘째 열 가운데에 놓이면서 오른쪽 열 경계(300pt)를 넘는다.
+    data = _open_sided_table_pdf((_OPEN_COLUMNS[1] + 2, "m" * 13), _centred("Three", 3))
+    assert _rows_of(data) == _OPEN_BODY
+
+
+def test_req_eng_024_labels_above_a_table_with_drawn_sides_stay_outside() -> None:
+    data = _open_sided_table_pdf(_centred("One", 1), _centred("Two", 2), _centred("Three", 3), outer_lines=True)
+    assert _rows_of(data) == _OPEN_BODY
+
+
+def test_req_eng_024_labels_beside_text_left_of_the_table_stay_outside() -> None:
+    data = _open_sided_table_pdf((40.0, "Note"), _centred("One", 1), _centred("Two", 2), _centred("Three", 3))
+    assert _rows_of(data) == _OPEN_BODY
+
+
+def test_req_eng_024_single_label_centred_over_one_column_above_the_top_rule_stays_outside() -> None:
+    assert _rows_of(_open_sided_table_pdf(_centred("Total", 2))) == _OPEN_BODY
