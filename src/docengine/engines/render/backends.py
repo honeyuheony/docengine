@@ -60,6 +60,13 @@ _REPLACEMENT_PAIR = (
 _MAX_FONT_NAME = 128
 _MAX_REPLACEMENTS = 512
 _LO_VERSION = re.compile(rb"LibreOffice[ /]([0-9][0-9.]*)")
+#: 확장자별 LibreOffice 입력 필터. 이 확장자로 넘기는 바이트는 UTF-8이고, csv는 모든 필드를 따옴표로 감싼 쉼표 구분이다.
+#: csv의 true,false는 따옴표 필드를 글로 두고 수·날짜로 바꾸지 않는다(측정함, 26.2.6: 007·=1+1·2024-01-02가 원문 그대로 찍힌다).
+_INPUT_FILTERS = {
+    ".txt": "Text (encoded):UTF8,,,,",
+    ".csv": "CSV:44,34,76,1,,0,true,false",
+    ".html": "HTML (StarWriter)",
+}
 _FONTS_CONF = '<?xml version="1.0"?><fontconfig><dir>{font_dir}</dir><include ignore_missing="yes">/etc/fonts/fonts.conf</include></fontconfig>\n'
 
 
@@ -242,7 +249,9 @@ class LibreOfficeBackend(RenderBackend):
                 return _run_version_probe(self.version_command_line(Path(name), timeout), timeout)
         return _run_version_probe(self.version_command_line(Path("."), timeout), timeout)
 
-    def command_line(self, workdir: Path, timeout: float, target: str, source_name: str) -> list[str]:
+    def command_line(
+        self, workdir: Path, timeout: float, target: str, source_name: str, input_filter: str | None = None
+    ) -> list[str]:
         uid = os.getuid() if hasattr(os, "getuid") else 0
         gid = os.getgid() if hasattr(os, "getgid") else 0
         filled = {
@@ -257,6 +266,7 @@ class LibreOfficeBackend(RenderBackend):
             *prefix,
             "--headless", "--norestore", "--nolockcheck", "--nologo", "--nodefault", "--nofirststartwizard",
             f"-env:UserInstallation={(workdir / 'profile').as_uri()}",
+            *([f"--infilter={input_filter}"] if input_filter else []),
             "--convert-to", target, "--outdir", str(workdir / "out"), str(workdir / source_name),
         ]  # fmt: skip
 
@@ -269,6 +279,7 @@ class LibreOfficeBackend(RenderBackend):
         timeout: float,
         settings: str = "",
         font_files: Sequence[Path] = (),
+        input_filter: str | None = None,
     ) -> tuple[bytes, str]:
         with tempfile.TemporaryDirectory(prefix="docengine-render-") as name:
             workdir = Path(name)
@@ -289,7 +300,7 @@ class LibreOfficeBackend(RenderBackend):
                 config = workdir / "fonts.conf"
                 config.write_text(_FONTS_CONF.format(font_dir=font_dir), "utf-8")
                 env["FONTCONFIG_FILE"] = str(config)
-            command = self.command_line(workdir, timeout, target, source_name)
+            command = self.command_line(workdir, timeout, target, source_name, input_filter)
             _run(command, timeout + PROCESS_GRACE_SECONDS, env=env)
             content = _read_output(workdir / "out" / f"input.{target.partition(':')[0]}")
         match = _LO_VERSION.search(content[-4096:] + content[:4096])
@@ -315,7 +326,8 @@ class LibreOfficeBackend(RenderBackend):
             source = match_word_table_layout(source, guard=guard)
         elif extension.lower() == ".pptx":
             source = match_powerpoint_text_position(source, guard=guard)
-        pdf, version = self._convert(source, extension, "pdf", font_dir, timeout, settings, font_files)
+        input_filter = _INPUT_FILTERS.get(extension.lower())
+        pdf, version = self._convert(source, extension, "pdf", font_dir, timeout, settings, font_files, input_filter)
         return RenderOutput(pdf, self.name, version)
 
     def convert_binary(self, source: bytes, extension: str, target: str, timeout: float) -> bytes:
@@ -414,6 +426,11 @@ def backends_for(fmt: FormatCode) -> list[RenderBackend]:
     names = [name.strip() for name in raw.split(",") if name.strip() in _BACKENDS] or list(_DEFAULT_ORDER)
     names = [name for name in names if name != "libreoffice"] + ["libreoffice"]
     return [_BACKENDS[name]() for name in dict.fromkeys(names)]
+
+
+def layout_backend_available(fmt: FormatCode) -> bool:
+    """그 형식에 시도할 조판 백엔드가 하나라도 있으면 참이다. 참이어도 실행은 실패할 수 있다."""
+    return any(backend.available() for backend in backends_for(fmt))
 
 
 def any_backend_configured() -> bool:

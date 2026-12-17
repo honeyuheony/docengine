@@ -335,10 +335,11 @@ class ReadinessMonitor:
                         "error": "POOL_NOT_READY",
                     }
                     continue
+                # 조판 경로는 docx 표본이 점검한다. txt·md·html·csv까지 조판하면 점검마다 LibreOffice를 네 번 더 부른다.
                 handle = self._pool.run(
                     data,
                     filename,
-                    EngineOptions(),
+                    EngineOptions(flow_format_pages=False),
                     registry=self._registry,
                     deliver_canonical=False,
                     stream_pages=False,

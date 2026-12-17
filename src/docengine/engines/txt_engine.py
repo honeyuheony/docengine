@@ -1,8 +1,9 @@
 """txt를 공백뿐인 줄로 나눈 문단들로 읽는다(REQ-ENG-063)."""
 
 from docengine.engines.base import Engine, EngineContext, EngineOptions
-from docengine.engines.flow_document import decoded_text, flow_canonical, flow_element
+from docengine.engines.flow_document import decoded_text, flow_canonical, flow_element, flow_format_pages_wanted
 from docengine.engines.limits import LimitGuard
+from docengine.engines.render import with_rendered_pages
 from docengine.model import Canonical, Element, FormatCode, Kind, address
 
 ENGINE_NAME = "docengine-txt"
@@ -16,8 +17,11 @@ class TxtEngine(Engine):
 
     def parse(self, data: bytes, options: EngineOptions, ctx: EngineContext) -> Canonical:
         ctx.guard.add_expanded(len(data))
-        body = _paragraphs(decoded_text(data, ctx), ctx.guard)
-        return flow_canonical(data, FormatCode.TXT, ENGINE_NAME, ENGINE_VERSION, body)
+        text = decoded_text(data, ctx)
+        canonical = flow_canonical(data, FormatCode.TXT, ENGINE_NAME, ENGINE_VERSION, _paragraphs(text, ctx.guard))
+        if not flow_format_pages_wanted(FormatCode.TXT, options):
+            return canonical
+        return with_rendered_pages(canonical, text.encode("utf-8"), FormatCode.TXT, ctx)
 
 
 def _paragraphs(text: str, guard: LimitGuard) -> tuple[Element, ...]:

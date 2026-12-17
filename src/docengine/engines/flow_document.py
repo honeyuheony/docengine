@@ -1,11 +1,12 @@
-"""쪽 없이 흐름 보기만 있는 형식(md·txt)의 정본 공통 부분(REQ-ENG-063)."""
+"""흐름 보기가 본래 보기인 형식(md·txt·html)의 정본 공통 부분(REQ-ENG-063). 조판 백엔드가 있으면 쪽 보기도 더한다."""
 
 import hashlib
 from dataclasses import replace
 from typing import Any
 
-from docengine.engines.base import EngineContext
+from docengine.engines.base import EngineContext, EngineOptions
 from docengine.engines.detect import decode_text
+from docengine.engines.render import layout_backend_available
 from docengine.errors import ErrorCode, ParseError
 from docengine.model import (
     RESULT_VERSION,
@@ -32,6 +33,11 @@ def decoded_text(data: bytes, ctx: EngineContext) -> str:
     if text is None:
         raise ParseError(ErrorCode.CORRUPT, f"{ctx.detection.format}를 판별한 문자 부호화 {encoding}로 풀 수 없다")
     return text
+
+
+def flow_format_pages_wanted(fmt: FormatCode, options: EngineOptions) -> bool:
+    """흐름 보기가 본래 보기인 형식은 시도할 조판 백엔드가 없으면 RENDER_DEGRADED 없이 흐름 보기만 낸다."""
+    return options.flow_format_pages and layout_backend_available(fmt)
 
 
 def flow_element(address: str, kind: Kind, text: str | None = None, **fields: Any) -> Element:

@@ -20,7 +20,7 @@
 | 10 | `markdown.md` (선택) | 변환 서버 요청 `outputs`에 `markdown`을 함께 준 경우에만 담는다. 단독 `outputs=markdown` 응답 본문과 바이트가 같은 UTF-8 글이다 | REQ-SRV-038 |
 | 11 | `complete.json` | 쪽 수, 전체 쪽 크기(`page_sizes`), 전체 메타데이터(`metadata`), 목차(`toc`), 이 파일을 뺀 모든 파일의 원본 바이트 SHA-256(`files`). `flow.html`이 있는 패키지에만 `flow_images`(흐름 보기가 참조하는 그림 파일 이름 목록, 처음 참조한 차례·중복 없음, 그림이 없으면 `[]`)를 더하고 쪽만 있는 패키지에는 키를 생략한다. 서버 요청에 `include_index=true`를 주면 항목별 tar 바이트 색인(`entries`)과 쪽별 그림 목록(`page_images`)을 더한다 | REQ-SRV-001·005·039·041 |
 
-쪽이 없는 정본(md·txt·html·csv, 조판하지 못한 hwpx, 조판 백엔드가 없는 오피스 문서 등)은 변환이 끝난 뒤 같은 차례로 보내며 2~5번이 없다.
+쪽이 없는 정본(조판하지 못한 hwpx, 조판 백엔드가 없거나 실패한 오피스 문서·md·txt·html·csv 등)은 변환이 끝난 뒤 같은 차례로 보내며 2~5번이 없다.
 
 쪽 번호 `NNNN`은 1부터 시작하는 네 자리 수다. JSON 파일은 키를 사전 순으로 정렬하고 공백 없이 쓰므로 같은 정본은 같은 바이트가 된다. 목차(`toc`)는 정본 본문의 제목 요소를 읽는 차례대로 모은 목록이고, 항목은 `eid`(요소 id), `level`(제목 수준), `page`(첫 위치 근거의 쪽 번호), `title`(제목 글)이다. 위치 근거가 없는 제목은 뺀다. hwp5·hwpx는 문단 모양 머리 종류가 개요이고 글이 있는 문단을 개요 수준 + 1 등급(최대 9)의 제목으로 판정한다.
 
@@ -72,7 +72,7 @@
 
 ## 흐름 보기, 스타일시트와 시트 탭(`flow.html`, `flow.css`, `flow_images`, REQ-SRV-041·042)
 
-쪽 모델이 없는 문서(조판하지 못한 hwpx, 조판 백엔드가 모두 실패하거나 없는 오피스 문서, html·md·txt·csv)와 `xlsx`·`ods`(LibreOffice 조판으로 쪽이 생겨도 함께 담으며, 복사 방지 `raster=True` 패키지는 제외)의 패키지는 `search.json` 앞에 `flow.html`, 바로 뒤에 `flow.css`, 그리고 흐름 보기에서 참조하는 그림(`images/<sha256>.<확장자>`)을 담는다. 원문의 스크립트·이벤트 속성·외부 주소·`<style>` 요소·인라인 `style` 속성은 넣지 않으며(REQ-ENG-047, REQ-VIEW-006, REQ-SRV-042), `flow.html`의 `<head>`에는 `<link rel="stylesheet" href="flow.css">`를 둔다.
+쪽 모델이 없는 문서(조판하지 못한 hwpx, 조판 백엔드가 모두 실패하거나 없는 오피스 문서·html·md·txt·csv)와 `xlsx`·`ods`·`csv`(LibreOffice 조판으로 쪽이 생겨도 함께 담으며, 복사 방지 `raster=True` 패키지는 제외)의 패키지는 `search.json` 앞에 `flow.html`, 바로 뒤에 `flow.css`, 그리고 흐름 보기에서 참조하는 그림(`images/<sha256>.<확장자>`)을 담는다. 원문의 스크립트·이벤트 속성·외부 주소·`<style>` 요소·인라인 `style` 속성은 넣지 않으며(REQ-ENG-047, REQ-VIEW-006, REQ-SRV-042), `flow.html`의 `<head>`에는 `<link rel="stylesheet" href="flow.css">`를 둔다.
 
 - `flow.css`는 외부 글꼴·외부 주소 없이 고정 기본 규칙(본문 최대 폭 820px 가운데 정렬, 한글 글꼴 목록, 제목·표·`figure`/`img`·코드 블록·목록 규칙, 긴 단어 줄바꿈 `overflow-wrap:anywhere`)과 문서 안에서 나온 차례대로 결정적으로 매긴 동적 class 규칙(열 너비·행 높이·틀 고정 위치·셀 서식·시트 탭 규칙)으로 이루어진다. 같은 문서는 같은 `flow.html`·`flow.css` 바이트를 낸다. `flow.css`는 `complete.json`의 `files`·`entries`(`include_index=true`일 때)에 들어가며 gzip·암호화 규칙은 다른 글 항목과 같다.
 - 시트 격자(`xlsx`·`ods`·`csv`)에서 숨김 시트를 뺀 보이는 시트가 둘 이상이면 JavaScript 없이 동작하는 CSS 라디오 탭(`<input type="radio">`와 `<label>`)으로 시트를 고르게 하며 첫 시트를 기본 선택한다. 보이는 시트가 하나면 탭을 내지 않는다. 열 너비·행 높이·틀 고정과 함께 숫자 칸 오른쪽 정렬, 병합 칸, 머리 행 음영, 가로·세로 스크롤 컨테이너를 제공한다.
@@ -87,9 +87,9 @@
 | 문서·조판 상태 | `flow.html` | LibreOffice 조판 쪽 | `head.json` `view_signature` 예 |
 |---|---|---|---|
 | `hwp5`·`hwpx`·`pdf`·이미지 | 없음 | 없음 | `pm1:vo1` (`/v1/health`와 같음) |
-| LibreOffice로 조판한 `docx`·`pptx`·`odt`·`odp` 및 변환 뒤 조판한 `doc`·`ppt`·`xls` | 없음 | 있음 | `pm1:vo1:lo26.2` |
-| LibreOffice로 인쇄 쪽을 만든 `xlsx`·`ods` | 있음 | 있음 | `pm1:vo1:fl2:lo26.2` |
-| `md`·`txt`·`html`·`csv`, 조판하지 못한 `hwpx`(쪽 정의 없음, 조판 크기 기준 초과, 조판 실패), 인쇄 영역 없는 `xlsx`·`ods`·`xls` | 있음 | 없음 | `pm1:vo1:fl2` |
+| LibreOffice로 조판한 `docx`·`pptx`·`odt`·`odp`·`txt`·`html`·`md` 및 변환 뒤 조판한 `doc`·`ppt`·`xls` | 없음 | 있음 | `pm1:vo1:lo26.2` |
+| LibreOffice로 인쇄 쪽을 만든 `xlsx`·`ods`·`csv` | 있음 | 있음 | `pm1:vo1:fl2:lo26.2` |
+| 조판하지 못한 `hwpx`(쪽 정의 없음, 조판 크기 기준 초과, 조판 실패), 인쇄 영역 없는 `xlsx`·`ods`·`xls`, 시도할 조판 백엔드가 없거나(경고 없음) 조판이 실패한(`RENDER_DEGRADED`) `md`·`txt`·`html`·`csv` | 있음 | 없음 | `pm1:vo1:fl2` |
 | 조판기가 없거나 `DOCENGINE_OFFICE_RENDERER=none`으로 내려간 오피스 문서(`doc`·`ppt`·`xls`는 변환 불가로 `MISSING_COMPONENT` 종료), 또는 LibreOffice 변환 뒤 쪽 조판이 실패해 0쪽으로 내려간 오피스 문서(`doc`·`ppt`·`xls` 포함, 변환 자체가 실패하면 오류로 종료) | 있음 | 없음 | `pm1:vo1:fl2` (`:lo` 없음) |
 | LibreOffice 조판 뒤 1쪽 이상 내보내고 중간에 실패한 오피스 문서 | `xlsx`·`ods`만 있음 | 있음(일부 쪽) | `pm1:vo1:lo26.2` (`xlsx`·`ods`는 `pm1:vo1:fl2:lo26.2`) |
 | LibreOffice로 조판했으나 판을 읽지 못한 경우(`unknown` 등) | 형식별 동일 | 있음 | `:lo` 접미사 없음(`pm1:vo1` 또는 `pm1:vo1:fl2`) |
