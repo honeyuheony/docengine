@@ -1023,8 +1023,8 @@ def test_req_eng_024_text_running_across_the_missing_line_keeps_the_merged_cell(
     assert _top_left_cells(data) == [(0, 2, "centred heading")]
 
 
-def test_req_eng_024_texts_closer_than_a_letter_height_at_the_missing_line_keep_the_merged_cell() -> None:
-    # 「Area of competences」는 첫 열 글처럼 왼쪽 끝이 맞고 199.5pt에서 끝나, 둘째 열 글과 5.5pt만 떨어진다.
+def test_req_eng_024_two_texts_read_as_one_line_over_the_missing_line_keep_the_merged_cell() -> None:
+    # 「Area of competences」는 첫 열 글처럼 왼쪽 끝이 맞고 199.5pt에서 끝나, 둘째 열 글과 5.5pt만 떨어져 한 글줄로 읽힌다.
     data = _merged_top_left_pdf((COLUMNS[0] + 5, "Area of competences"), (COLUMNS[1] + 5, "Competence"))
     assert _top_left_cells(data) == [(0, 2, "Area of competences Competence")]
 
@@ -1042,6 +1042,26 @@ def test_req_eng_024_justified_line_with_wide_blanks_keeps_the_merged_cell() -> 
 def test_req_eng_024_text_not_set_like_its_column_keeps_the_merged_cell() -> None:
     data = _merged_top_left_pdf((COLUMNS[0] + 5, "Area"), (COLUMNS[1] + 37, "zz"))
     assert _top_left_cells(data) == [(0, 2, "Area zz")]
+
+
+def test_req_eng_024_merged_cell_between_rows_merged_the_same_way_is_not_split() -> None:
+    # 둘째 열 왼쪽 세로선이 셋째 행부터 있어 첫 두 행이 똑같이 합쳐져 있다. 첫 행의 위아래에는 그 경계에서 갈린 행이 없다.
+    xs, ys = (100.0, 200.0, 300.0, 400.0), (100.0, 130.0, 160.0, 190.0, 220.0)
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    for y in ys:
+        page.draw_line((xs[0], y), (xs[-1], y))
+    for x in xs:
+        page.draw_line((x, ys[2] if x == xs[1] else ys[0]), (x, ys[-1]))
+    page.insert_text((xs[0] + 5, ys[0] + 20), "Area", fontsize=10)
+    page.insert_text((xs[1] + 5, ys[0] + 20), "Competence", fontsize=10)
+    page.insert_text((xs[0] + 5, ys[1] + 20), "merged", fontsize=10)
+    for row in (0, 1):
+        page.insert_text((xs[2] + 5, ys[row] + 20), f"cell{row}2", fontsize=10)
+    for row in (2, 3):
+        for col in range(3):
+            page.insert_text((xs[col] + 5, ys[row] + 20), f"cell{row}{col}", fontsize=10)
+    assert _top_left_cells(document.tobytes()) == [(0, 2, "Area Competence")]
 
 
 def test_req_eng_024_split_cell_text_is_not_counted_as_a_value_of_its_new_column() -> None:

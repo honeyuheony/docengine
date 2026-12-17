@@ -510,11 +510,11 @@ def _text_line(line: list[_Glyph]) -> TextLine:
 
 def _placed_glyphs(lines: list[list[_Glyph]]) -> list[PlacedGlyph]:
     placed = []
-    for line in lines:
+    for number, line in enumerate(lines):
         for glyph in line:
             if not glyph.char.isspace() and not glyph.style.rotation:
                 x, y = _glyph_center(glyph)
-                placed.append(PlacedGlyph(glyph.x, glyph.x + glyph.advance, x, y, glyph.style.size, glyph.char))
+                placed.append(PlacedGlyph(glyph.x, glyph.x + glyph.advance, x, y, glyph.style.size, glyph.char, number))
     return placed
 
 

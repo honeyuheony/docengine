@@ -776,6 +776,8 @@ class PlacedGlyph:
     y: float
     size: float
     char: str
+    #: 글자가 든 글줄의 번호. 한 글줄의 글자는 같은 칸에 있어야 글자 조각이 갈리지 않는다.
+    line: int
 
 
 def _words(piece: Sequence[PlacedGlyph], min_gap: float) -> list[list[PlacedGlyph]]:
@@ -909,16 +911,10 @@ def _glyph_lines(glyphs: Sequence[PlacedGlyph]) -> list[list[PlacedGlyph]]:
 
 
 def _text_parts_at(glyphs: Sequence[PlacedGlyph], x: float) -> bool:
-    """x 양쪽에 다 글이 있고, 양쪽 글이 놓인 글줄마다 그 사이가 글자 크기의 _MIN_BLANK_COLUMN_EM배 넘게 비었는가."""
-    if not any(glyph.x < x for glyph in glyphs) or not any(glyph.x >= x for glyph in glyphs):
-        return False
-    size = sorted(glyph.size for glyph in glyphs)[len(glyphs) // 2]
-    for line in _glyph_lines(glyphs):
-        before = [glyph.right for glyph in line if glyph.x < x]
-        after = [glyph.left for glyph in line if glyph.x >= x]
-        if before and after and min(after) - max(before) < size * _MIN_BLANK_COLUMN_EM:
-            return False
-    return True
+    """x 양쪽에 다 글이 있고 어느 글줄도 x를 건너지 않는가. 건너는 글줄이 없어야 x에서 칸을 나눠도 글자 조각이 그대로다."""
+    left = {glyph.line for glyph in glyphs if glyph.x < x}
+    right = {glyph.line for glyph in glyphs if glyph.x >= x}
+    return bool(left) and bool(right) and not left & right
 
 
 def _reads_as_one_cell_value(part: Sequence[PlacedGlyph]) -> bool:
@@ -948,11 +944,18 @@ def _set_like_its_column(
     return any(abs(left - other[0]) <= _SAME_COLUMN_PT or abs(right - other[1]) <= _SAME_COLUMN_PT for other in others)
 
 
+def _parted_in_a_row_beside(grid: Grid, cell: GridCell, col: int) -> bool:
+    """칸 바로 위나 아래 행이 열 경계 col에서 서로 다른 칸으로 갈려 있는가."""
+    rows = [row for row in (cell.row - 1, cell.row + cell.row_span) if 0 <= row < len(grid.ys) - 1]
+    return any(grid.cell_at_position[(row, col - 1)] != grid.cell_at_position[(row, col)] for row in rows)
+
+
 def with_spanning_cells_split(grid: Grid, glyphs: Sequence[PlacedGlyph]) -> Grid:
     """세로선이 빠져 여러 열이 합쳐진 칸을 열마다 나눈다.
 
-    칸 글이 안쪽 열 경계마다 글자 크기보다 넓게 갈려 있고, 나뉜 글이 열마다 한 칸의 값으로 있으며 저마다 그 열의 다른 칸 글처럼 놓였을 때만 나눈다.
-    경계를 건너는 글(가운데 맞춘 머리글), 일부 열에만 있는 글, 열과 맞지 않게 늘어놓은 글(양식 칸의 선택지), 자간을 벌린 단어, 양쪽 맞춤 문장은 그대로 둔다.
+    위나 아래 행이 안쪽 열 경계마다 갈려 있고, 칸 글도 그 경계마다 다른 글줄로 갈려 있으며, 나뉜 글이 열마다 한 칸의 값으로 있고 저마다 그 열의 다른 칸 글처럼 놓였을 때만 나눈다.
+    경계를 건너는 글줄(가운데 맞춘 머리글, 가까이 붙은 글), 일부 열에만 있는 글, 열과 맞지 않게 늘어놓은 글(양식 칸의 선택지), 자간을 벌린 단어, 양쪽 맞춤 문장은 그대로 둔다.
+    글줄을 가르지 않으므로 쪽 모델의 글자 조각은 이 규칙으로 바뀌지 않는다.
     측정함: ODL 밖 940건에서 이 규칙으로 바뀐 표는 기록 문서 docs/mission/pdftable21.md의 판정 표에 있다.
     """
     glyphs_of_cell: dict[int, list[PlacedGlyph]] = {}
@@ -972,6 +975,7 @@ def with_spanning_cells_split(grid: Grid, glyphs: Sequence[PlacedGlyph]) -> Grid
         if (
             cell.col_span == 1
             or not all(parts)
+            or not all(_parted_in_a_row_beside(grid, cell, col) for col in columns[1:])
             or not all(_reads_as_one_cell_value(part) for part in parts)
             or not all(_text_parts_at(inside, grid.xs[col]) for col in columns[1:])
             or not all(
