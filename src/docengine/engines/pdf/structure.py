@@ -427,15 +427,25 @@ def headings_from_candidates(
     """본문보다 큰 후보(요소 id → 크기)와 굵은 후보에서 표 머리글·목차·머리말·강조 묶음을 빼고 크기 차례로 등급을 매긴다."""
     emphasized = _without_emphasized_blocks(elements, emphasized)
     found = {*enlarged, *emphasized}
-    excluded = (
-        _side_by_side_ids(elements, found)
-        | _table_of_contents_ids(elements, found)
+    excluded = _side_by_side_ids(elements, found) | _ids_that_are_not_headings(elements, found)
+    return _with_heading_levels(elements, enlarged, emphasized, excluded)
+
+
+def _ids_that_are_not_headings(elements: Sequence[Element], found: set[str]) -> set[str]:
+    """목차 줄, 쪽 머리말, 그림·표 설명의 나머지, 문장 줄의 조각인 후보."""
+    return (
+        _table_of_contents_ids(elements, found)
         | _top_row_side_by_side_ids(elements, found)
         | _caption_continuation_ids(elements, found)
         | _line_fragment_ids(elements, found)
     )
+
+
+def _with_heading_levels(
+    elements: Sequence[Element], enlarged: dict[str, float], emphasized: set[str], excluded: set[str]
+) -> list[Element]:
     enlarged = {element_id: size for element_id, size in enlarged.items() if element_id not in excluded}
-    emphasized -= excluded
+    emphasized = emphasized - excluded
     levels = {size: order + 1 for order, size in enumerate(sorted(set(enlarged.values()), reverse=True))}
     emphasized_level = len(levels) + 1
 
