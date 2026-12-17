@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 
 from docengine.engines.base import Engine, EngineContext, EngineOptions
@@ -178,8 +178,12 @@ def convert(
         pages=tuple(pages),
         figures=collect_figures(pages, images, finished, pictures.texts if ocr_images else None),
     )
-    canonical = replace(canonical, breakage=page_signals(canonical, collected.missing_images))
-    return Conversion(canonical, images)
+    return Conversion(with_breakage(canonical, collected.missing_images), images)
+
+
+def with_breakage(canonical: Canonical, missing_images: Mapping[int, int]) -> Canonical:
+    """쪽마다 깨짐 신호를 붙인다. 같은 조판을 쓰는 hwpx 엔진도 이 함수를 부른다."""
+    return replace(canonical, breakage=page_signals(canonical, missing_images))
 
 
 def _unmapped_pua(document: Document) -> list[WarningRecord]:

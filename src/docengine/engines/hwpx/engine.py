@@ -9,6 +9,7 @@ from docengine.engines.flow_document import flow_canonical, flow_element
 from docengine.engines.hwp.binary import HWP_CORE_VERSION
 from docengine.engines.hwp.document import anchors_of, glyph_map_of
 from docengine.engines.hwp.engine import ENGINE_NAME as LAYOUT_ENGINE_NAME
+from docengine.engines.hwp.engine import with_breakage
 from docengine.engines.hwp.pages import LinePiece, PageCollector, with_text_loss
 from docengine.engines.hwp_layout import Page as ScenePage
 from docengine.engines.hwp_layout import RenderOptions, render_pages
@@ -25,7 +26,6 @@ from docengine.model import (
     HeadingInfo,
     WarningRecord,
 )
-from docengine.view.breakage import page_signals
 
 ENGINE_NAME = "docengine-hwpx"
 ENGINE_VERSION = "1"
@@ -162,4 +162,4 @@ class HwpxEngine(Engine):
             ),
             pages=tuple(collected.pages),
         )
-        return replace(paged, breakage=page_signals(paged, collected.missing_images))
+        return with_breakage(paged, collected.missing_images)
