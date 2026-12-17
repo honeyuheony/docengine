@@ -29,21 +29,28 @@ def normalized(name: str) -> str:
     return name.removeprefix("./").lstrip("/").rstrip("/")
 
 
-def ar_members(raw: bytes) -> Iterator[tuple[str, bytes]]:
+def ar_members(raw: bytes, label: str) -> Iterator[tuple[str, bytes]]:
     if not raw.startswith(AR_MAGIC):
-        raise Unchecked("ar 아카이브(.deb)가 아니다")
+        raise Unchecked(f"{label}은 ar 아카이브(.deb)가 아니다")
     offset = len(AR_MAGIC)
     while offset + AR_HEADER_SIZE <= len(raw):
         header = raw[offset : offset + AR_HEADER_SIZE]
-        name = header[:16].decode("ascii").strip().rstrip("/")
-        size = int(header[48:58].decode("ascii").strip())
+        try:
+            name = header[:16].decode("ascii").strip().rstrip("/")
+            size = int(header[48:58].decode("ascii").strip())
+        except (UnicodeDecodeError, ValueError) as error:
+            raise Unchecked(f"{label}의 ar 항목 머리(위치 {offset})를 읽지 못했다: {error}") from error
         start = offset + AR_HEADER_SIZE
         yield name, raw[start : start + size]
         offset = start + size + size % 2
 
 
 def deb_file_paths(deb: Path) -> set[str]:
-    for name, payload in ar_members(deb.read_bytes()):
+    try:
+        raw = deb.read_bytes()
+    except OSError as error:
+        raise Unchecked(f"{deb}를 읽지 못했다: {error}") from error
+    for name, payload in ar_members(raw, deb.name):
         if name.startswith("data.tar"):
             try:
                 with tarfile.open(fileobj=io.BytesIO(payload), mode="r:*") as data:
@@ -61,24 +68,39 @@ def perl_paths_in_layer(layer: IO[bytes], deb_paths: set[str]) -> list[str]:
 
 def scan_saved_image(stream: IO[bytes], deb_paths: set[str]) -> tuple[list[str], dict[str, list[str]]]:
     """manifest.json이 적은 층 이름 목록과, tar로 읽힌 항목마다 찾은 perl 경로를 돌려준다."""
-    manifest: list[dict[str, Any]] | None = None
+    manifest: Any = None
     found: dict[str, list[str]] = {}
-    with tarfile.open(fileobj=stream, mode="r|") as saved:
-        for member in saved:
-            payload = saved.extractfile(member) if member.isfile() else None
-            if payload is None:
-                continue
-            if member.name == "manifest.json":
-                manifest = json.loads(payload.read())
-                continue
-            try:
-                found[member.name] = perl_paths_in_layer(payload, deb_paths)
-            except tarfile.ReadError:
-                continue  # 층이 아닌 설정·색인 JSON이다. 빠진 층은 아래 manifest 대조가 잡는다.
+    try:
+        with tarfile.open(fileobj=stream, mode="r|") as saved:
+            for member in saved:
+                payload = saved.extractfile(member) if member.isfile() else None
+                if payload is None:
+                    continue
+                if member.name == "manifest.json":
+                    manifest = parsed_manifest(payload.read())
+                    continue
+                try:
+                    found[member.name] = perl_paths_in_layer(payload, deb_paths)
+                except tarfile.ReadError:
+                    continue  # 층이 아닌 설정·색인 JSON이다. 빠진 층은 아래 manifest 대조가 잡는다.
+    except (tarfile.TarError, EOFError) as error:
+        raise Unchecked(f"docker save 출력을 tar로 읽지 못했다: {error}") from error
     if manifest is None:
         raise Unchecked("docker save 출력에 manifest.json이 없다")
-    layers = [str(layer) for image in manifest for layer in image["Layers"]]
+    try:
+        layers = [str(layer) for image in manifest for layer in image["Layers"]]
+    except (TypeError, KeyError) as error:
+        raise Unchecked(f"manifest.json에 이미지별 Layers 목록이 없다: {error!r}") from error
+    if not layers:
+        raise Unchecked("manifest.json에 층이 없다")
     return layers, found
+
+
+def parsed_manifest(raw: bytes) -> Any:
+    try:
+        return json.loads(raw)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise Unchecked(f"manifest.json을 JSON으로 읽지 못했다: {error}") from error
 
 
 def main(argv: list[str] | None = None) -> int:

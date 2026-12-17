@@ -115,3 +115,43 @@ def test_manifest_layer_missing_from_the_stream_stops_with_exit_code_2(tmp_path:
     checked = run_checker(docker_save_stream([tar_bytes(["usr/bin/python3"])], listed_extra=1), deb)
     assert checked.returncode == 2
     assert "blobs/sha256/absent0" in checked.stderr
+
+
+def test_manifest_without_layers_stops_with_exit_code_2(tmp_path: Path) -> None:
+    deb = write_deb(tmp_path / "perl-base.deb", PERL_BASE_DATA)
+    checked = run_checker(docker_save_stream([]), deb)
+    assert checked.returncode == 2
+    assert "층이 없다" in checked.stderr
+
+
+def test_missing_deb_stops_with_exit_code_2(tmp_path: Path) -> None:
+    checked = run_checker(docker_save_stream([tar_bytes(["usr/bin/python3"])]), tmp_path / "absent.deb")
+    assert checked.returncode == 2
+    assert "absent.deb" in checked.stderr
+
+
+def test_stream_that_is_not_a_tar_stops_with_exit_code_2(tmp_path: Path) -> None:
+    deb = write_deb(tmp_path / "perl-base.deb", PERL_BASE_DATA)
+    checked = run_checker(b"not a docker save stream", deb)
+    assert checked.returncode == 2
+    assert "docker save" in checked.stderr
+
+
+def test_manifest_that_is_not_json_stops_with_exit_code_2(tmp_path: Path) -> None:
+    deb = write_deb(tmp_path / "perl-base.deb", PERL_BASE_DATA)
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        info = tarfile.TarInfo("manifest.json")
+        info.size = 5
+        archive.addfile(info, io.BytesIO(b"[{,}]"))
+    checked = run_checker(buffer.getvalue(), deb)
+    assert checked.returncode == 2
+    assert "manifest.json" in checked.stderr
+
+
+def test_deb_with_a_broken_ar_header_stops_with_exit_code_2(tmp_path: Path) -> None:
+    deb = tmp_path / "perl-base.deb"
+    deb.write_bytes(b"!<arch>\n" + b"data.tar.xz     " + b"x" * 44)
+    checked = run_checker(docker_save_stream([tar_bytes(["usr/bin/python3"])]), deb)
+    assert checked.returncode == 2
+    assert "perl-base.deb" in checked.stderr
