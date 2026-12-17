@@ -9,6 +9,7 @@ import re
 from array import array
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Protocol
 
 from docengine.engines.hwp.binary import HwpDocument, RecordView, record_id, subtree_end, tags
 from docengine.engines.hwp.binary.models.controls import (
@@ -831,8 +832,18 @@ def freeze(
 PageBoxes = Mapping[int, list[Box]]
 
 
+class PlacedNode(Protocol):
+    """anchors_of가 읽는 요소 트리 노드. hwp5 Node와 hwpx 요소 노드가 이 모양이다."""
+
+    @property
+    def id(self) -> str: ...
+
+    @property
+    def children(self) -> Sequence[PlacedNode]: ...
+
+
 def anchors_of(
-    roots: Sequence[Node],
+    roots: Sequence[PlacedNode],
     line_boxes: Mapping[str, PageBoxes],
     cell_boxes: Mapping[str, PageBoxes],
     drawn_boxes: Mapping[str, PageBoxes],
@@ -840,7 +851,7 @@ def anchors_of(
     """문단은 글줄 상자, 표 칸은 칸 조각 상자, 그 밖의 요소는 자기가 그린 항목과 자손 상자를 쪽마다 합친 상자를 쓴다."""
     anchors: dict[str, list[Anchor]] = {}
 
-    def visit(node: Node) -> dict[int, list[Box]]:
+    def visit(node: PlacedNode) -> dict[int, list[Box]]:
         merged: dict[int, list[Box]] = {}
         for child in node.children:
             for page, boxes in visit(child).items():

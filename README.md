@@ -45,7 +45,7 @@
 | 확장자 | 형식 코드 | 문서 구조 읽기 | 쪽 보기 | 글자 인식(OCR) | 필요한 설치·외부 프로그램 |
 |---|---|---|---|---|---|
 | `.hwp`(한글 5.0) | `hwp5` | 직접 읽음 | 있음(내장 한글 조판 `engines/hwp_layout`으로 조판) | 문서 안 그림 | `hwp` extras |
-| `.hwpx` | `hwpx` | 직접 읽음 | 없음(조판 엔진 없음). 흐름 보기만 | 없음 | `hwp` extras |
+| `.hwpx` | `hwpx` | 직접 읽음 | 있음(`.hwp`와 같은 내장 한글 조판으로 조판). 쪽 정의가 없거나 글자 환산 크기(글자 수 + 문단 수 × 20)가 300만을 넘는 문서는 흐름 보기만 | 없음 | `hwp` extras |
 | `.pdf` | `pdf` | PDFium으로 글자·선을 읽고 규칙으로 제목·표·읽는 차례 복원 | 있음(PDF 자체) | 스캔 쪽과 문서 안 그림 | `pdf` extras |
 | `.docx` `.pptx` `.xlsx` | `docx` `pptx` `xlsx` | 직접 읽음. xlsx는 셀 격자도 냄 | LibreOffice로 조판(xlsx는 시트 탭 흐름 보기도 함께 담음) | 없음 | 쪽 보기에 LibreOffice |
 | `.doc` `.ppt` `.xls` | `doc` `ppt` `xls` | LibreOffice로 docx·pptx·xlsx로 바꾼 뒤 같은 엔진으로 읽음 | LibreOffice로 조판 | 없음 | LibreOffice 필수 |
@@ -308,7 +308,7 @@ docker build --network none --build-arg INCLUDE_LIBREOFFICE=1 --build-arg INCLUD
 
 | 상한 | 기본값 | 넘으면 |
 |---|---|---|
-| 변환 프로세스 메모리(주소 공간) | 2,048MiB. hwp5 6,144MiB, docx 3,584MiB, 이미지 3,072MiB | `LIMIT_EXCEEDED` |
+| 변환 프로세스 메모리(주소 공간) | 2,048MiB. hwp5·hwpx 6,144MiB, docx 3,584MiB, 이미지 3,072MiB | `LIMIT_EXCEEDED` |
 | 처리 시간 | 엔진 240초, 서버 요청 300초 | `LIMIT_EXCEEDED`, 서버는 `TIMEOUT` |
 | 풀린 크기·기록 수·쪽 수 | 형식별 값(`src/docengine/engines/limits.py`) | `LIMIT_EXCEEDED` |
 | ZIP 멤버 수·압축비, XML 깊이 | 20,000개, 300배, 384단계 | `LIMIT_EXCEEDED`(중복 멤버 이름과 잘린 zip은 `CORRUPT`) |

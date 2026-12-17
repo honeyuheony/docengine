@@ -215,20 +215,21 @@ docker stop -t 330 docengine-server
 | 형식 | 작업자 `RLIMIT_AS` 상한 | 근거(`limits.py`) | 이번 컨테이너 실측 최대치 |
 |---|---:|---|---|
 | `hwp5` | **6,144 MiB** | 16,384쪽 `sample_hwp__big_file.hwp` 엔진 VmPeak `4,174 MiB`의 약 1.5배 | 구성 (가) `sample_hwp__big_file.hwp` 16,384쪽 `200 OK`(`complete: true`, `134.4s`, cgroup `memory.peak` `3,893.55 MiB`, `oom_kill=0`) |
+| `hwpx` | **6,144 MiB** | `hwp5`와 같은 내장 한글 조판으로 쪽을 만든다. 조판하는 문서는 글자 환산 크기(글자 수 + 문단 수 × 20) 300만까지이고(`HWPX_LAYOUT_MAX_CHARS`), 넘으면 조판하지 않고 흐름 보기로 끝낸다 | 컨테이너에서는 측정하지 않음. 개발 기계 서버(`outputs=package,chunks,markdown`, `max_active=1`)에서 기준과 같은 크기의 지은 문서(2,500문단 295만 자, 1,464쪽) `200 OK` `127.6s`, 작업자 VmHWM `2,740 MiB`·VmPeak `3,023 MiB`. 기준을 넘는 문서는 흐름 보기로 `1.3~5.1s`, 작업자 VmHWM `189~346 MiB` |
 | `docx` | **3,584 MiB** | 1,867쪽 `govuk__UKGT_1.27.docx` 엔진 VmPeak `3,090 MiB` | `govuk__UKGT_1.27.docx` 1,867쪽 단독 `200 OK`(`complete: true`, `221.8s`, cgroup `memory.peak` `2,826.64 MiB`, `memory.current` 최대 `2,750.93 MiB`, `anon` `2,734.21 MiB`, `shmem` `129.77 MiB`, `oom_kill=0`) |
 | `image` | **3,072 MiB** | 10,000×15,000 PNG OCR 엔진 VmPeak `2,297 MiB`의 1.34배 | 8.33 MB 신문 PNG `200 OK`(`5.28s`, `OCR_USED`) |
-| 그 밖의 형식(기본: `pdf`, `pptx`, `xlsx`, `hwpx`, `odt` 등) | **2,048 MiB** | TH-61 단일 문서 RSS 2 GiB 기준(`StructuredRefs` 308쪽 xlsx `14.9s`·`numfmt.pptx` `0.61s`·`odt` `0.51s` 내장 `soffice` 정상 `200 OK`) | 동시 4 혼합 5분 `load` cgroup `memory.peak` `2,092.94 MiB`, `jobs` 5분 `2,366.68 MiB` |
+| 그 밖의 형식(기본: `pdf`, `pptx`, `xlsx`, `odt` 등) | **2,048 MiB** | TH-61 단일 문서 RSS 2 GiB 기준(`StructuredRefs` 308쪽 xlsx `14.9s`·`numfmt.pptx` `0.61s`·`odt` `0.51s` 내장 `soffice` 정상 `200 OK`) | 동시 4 혼합 5분 `load` cgroup `memory.peak` `2,092.94 MiB`, `jobs` 5분 `2,366.68 MiB` |
 
 ### 3.2 실측보다 상한 기준으로 잡아야 하는 이유
 
 정상 부하에서 컨테이너 cgroup `memory.peak`(내장 `soffice`·작업자·`/tmp` tmpfs·페이지 캐시 합계)는 동시 4 `load` 5분 `2,092.94 MiB`(16 GiB의 12.8%), `jobs` 5분 `2,366.68 MiB`(14.4%)로 산정식의 기준 예산 합보다 훨씬 작다. 그럼에도 컨테이너 메모리를 **평소 실측이 아니라 상한 기준 예산으로 잡아야 하는 이유**는 두 가지다.
 
-1. 깨졌거나 일부러 부풀린 입력 또는 초대형 정상 문서(`govuk__UKGT_1.27.docx` 단독 cgroup `memory.peak` `2,826.64 MiB`, `sample_hwp__big_file.hwp` 단독 `3,893.55 MiB`)가 `max_active`개 동시에 들어오면 실제 메모리도 각 작업자 상한 근처까지 올라갈 수 있다.
+1. 깨졌거나 일부러 부풀린 입력 또는 초대형 정상 문서(`govuk__UKGT_1.27.docx` 단독 cgroup `memory.peak` `2,826.64 MiB`, `sample_hwp__big_file.hwp` 단독 `3,893.55 MiB`)가 `max_active`개 동시에 들어오면 실제 메모리도 각 작업자 상한 근처까지 올라갈 수 있다. `hwpx`도 상한이 `hwp5`와 같은 `6,144 MiB`라서, 일부러 부풀린 2.1 MB `hwpx` 하나(메모리 폭탄 시험의 입력)가 `LIMIT_EXCEEDED`로 끝나기 전에 엔진 RSS가 `3,986 MiB`까지 오른다(개발 기계 명령줄 측정). 그래서 `hwpx` 작업자도 `hwp5`와 같이 작업자당 `6.0 GiB`로 산정한다.
 2. 컨테이너 cgroup 메모리 상한이 작업자 `RLIMIT_AS` 합보다 작으면, 개별 작업자가 `RLIMIT_AS`에 걸려 `LIMIT_EXCEEDED`로 안전하게 끝나기 전에 커널 OOM 킬러가 작동해 작업자나 서버 본체(`uvicorn`)를 강제 종료(`OOMKilled=true`)시킨다. 서버 본체가 죽으면 진행 중이던 다른 정상 요청과 `/v1/jobs` 결과가 한꺼번에 사라진다.
 
 ### 3.3 두 가지 운용 선택지: `(가)` 기본 상한 유지 vs `(나)` 전역 3,584 MiB
 
-`hwp5` 기본 상한(`6,144 MiB`)은 16,384쪽짜리 초대형 한글 문서(`sample_hwp__big_file.hwp`, 엔진 VmPeak `4,174 MiB`)까지 받기 위해 잡은 값이다. 반면 `DOCENGINE_MEMORY_LIMIT_MIB=3584`를 주면 **모든 형식(hwp5 포함)**의 상한이 `3,584 MiB`로 내려간다. 이 절충을 감추지 않고 두 선택지로 비교한다.
+`hwp5` 기본 상한(`6,144 MiB`)은 16,384쪽짜리 초대형 한글 문서(`sample_hwp__big_file.hwp`, 엔진 VmPeak `4,174 MiB`)까지 받기 위해 잡은 값이다. `hwpx`도 같은 조판을 써서 같은 상한이다. 다만 `hwpx`는 조판 전 크기 검사로 큰 문서를 흐름 보기로 돌리므로, 측정한 정상 문서의 작업자 최대 RSS는 `2,740 MiB`다(위 표). 크기 검사는 글자 환산 크기(글자 수 + 문단 수 × 20)가 300만(`HWPX_LAYOUT_MAX_CHARS`)을 넘는 `hwpx`를 조판하지 않고 흐름 보기와 `RENDER_DEGRADED` 경고로 끝낸다. 기준과 같은 크기의 지은 문서는 개발 기계 서버에서 `127.6s`·작업자 VmHWM `2,740 MiB`·VmPeak `3,023 MiB`(2,500문단 295만 자, 1,464쪽), `70.5s`·VmHWM `1,955 MiB`(62,500문단 175만 자, 1,525쪽)였고, 350만 문서는 `155.8s`로 서버 시간 상한 `300s`의 절반을 넘어 기준을 300만으로 두었다. 반면 `DOCENGINE_MEMORY_LIMIT_MIB=3584`를 주면 **모든 형식(hwp5 포함)**의 상한이 `3,584 MiB`로 내려간다. 이 절충을 감추지 않고 두 선택지로 비교한다.
 
 - **선택지 (가) 형식별 기본 상한 유지(`DOCENGINE_MEMORY_LIMIT_MIB` 미설정)**:
   - `hwp5` 상한이 `6,144 MiB`로 유지되므로 16,384쪽급 초대형 한글 문서도 정상 처리된다(실측: `sample_hwp__big_file.hwp` `outputs=package` `200 OK`, `complete: true`, 16,384쪽 559.9 MB, `134.4s`, cgroup `memory.peak` `3,893.55 MiB`, `oom_kill=0`).
@@ -237,6 +238,7 @@ docker stop -t 330 docengine-server
 - **선택지 (나) 전역 상한 축소(`DOCENGINE_MEMORY_LIMIT_MIB=3584`)**:
   - 모든 형식 작업자 상한이 `3,584 MiB`(3.5 GiB)로 통일되므로 16 GiB 컨테이너에서 **`max_active=4`**의 기준 예산 합(`0.5 + 4×3.5 + 1.0 + 0.5 = 16.0 GiB`, tmpfs 별도 여유 없음)을 맞출 수 있다. 다만 위 3.1절에서 적은 세 가지 추가 요인(`soffice` 병행·`/tmp` tmpfs·대형 동시 업로드)이 최악으로 겹치면 16 GiB를 넘을 수 있으므로 절대 OOM-free 보장은 아니며, 이번 동시 4 `load`·`hostile`·`jobs`·`big_file` 실측에서는 `oom_kill=0`이었다.
   - `docx`(1,867쪽 `govuk__UKGT_1.27.docx` 포함), `image`(OCR 포함), 일반 대형 HWP(`exam_kor.hwp` 10.4 MB, VmPeak `416 MiB` 등)는 모두 정상 처리된다.
+  - 조판 크기 기준 안의 `hwpx`는 측정한 작업자 VmPeak가 최대 `3,023 MiB`라 `3,584 MiB` 안이다. 전역 상한을 `3,072 MiB` 이하로 내리면 기준에 가까운 큰 `hwpx`가 `LIMIT_EXCEEDED`로 끝날 수 있다(이 조합은 측정하지 않았다).
   - 대신 엔진 VmPeak가 `3,584 MiB`를 넘는 초대형 HWP(`sample_hwp__big_file.hwp`, 16,384쪽, 10.6 MB, VmPeak `4,174 MiB`)는 OOM 대신 `LIMIT_EXCEEDED`로 실패한다(실측: `outputs=package` 요청 시 첫 쪽 스트리밍 뒤 패키지 끝 `error.json`으로 `LIMIT_EXCEEDED`, `complete: false`, `133.1s`, cgroup `memory.peak` `3,991.11 MiB`, `oom_kill=0`·`OOMKilled=false`로 컨테이너와 풀은 정상 유지).
 
 ### 3.4 호스트·컨테이너 크기별 권장 설정표
@@ -245,9 +247,9 @@ docker stop -t 330 docengine-server
 
 | 자원 규격 | 운용 선택지 | `max_active` | `max_waiting` | `DOCENGINE_MEMORY_LIMIT_MIB` | `job_store_max_bytes` | 업로드 대기분 예산 | 기준 예산 합(여유) | 비고 |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| **4 vCPU · 8 GiB** | (가) 기본 상한 유지(초대형 HWP 포함) | `1` | `8` | 미설정(`hwp5` 6,144) | `512 MiB` | `512 MiB` | `7.5 GiB` (여유 `0.5 GiB`) | 16,384쪽 HWP 허용, 동시성 1 |
+| **4 vCPU · 8 GiB** | (가) 기본 상한 유지(초대형 HWP 포함) | `1` | `8` | 미설정(`hwp5`·`hwpx` 6,144) | `512 MiB` | `512 MiB` | `7.5 GiB` (여유 `0.5 GiB`) | 16,384쪽 HWP 허용, 동시성 1 |
 | **4 vCPU · 8 GiB** | (나) 전역 상한 축소(일반 문서·OCR) | `2` | `8` | `3072` (또는 `2560`) | `512 MiB` | `512 MiB` | `7.5 GiB` (`6.5 GiB`) | 1,867쪽급 초대형 docx·초대형 HWP 제외 시 동시성 2 확보(검증자 2분 `load`·`hostile` 실측 peak `1,437 MiB`, OOM 0) |
-| **8 vCPU · 16 GiB** | (가) 기본 상한 유지(초대형 HWP 포함) | `2` | `16` | 미설정(`hwp5` 6,144) | `1,024 MiB` | `1,024 MiB` | `14.5 GiB` (여유 `1.5 GiB`) | 16,384쪽 HWP 포함 전 형식 처리, tmpfs 여유 1.5 GiB |
+| **8 vCPU · 16 GiB** | (가) 기본 상한 유지(초대형 HWP 포함) | `2` | `16` | 미설정(`hwp5`·`hwpx` 6,144) | `1,024 MiB` | `1,024 MiB` | `14.5 GiB` (여유 `1.5 GiB`) | 16,384쪽 HWP 포함 전 형식 처리, tmpfs 여유 1.5 GiB |
 | **8 vCPU · 16 GiB** | (나) 전역 상한 축소(높은 처리량) | `4` | `32` | `3584` | `1,024 MiB` | `512 MiB` | `16.0 GiB` (여유 `0 GiB`) | 이번 5분 `load`·`hostile`·`jobs` 실측 구성(peak `2,367 MiB`, OOM 0). 초대형 HWP(`big_file`)는 `LIMIT_EXCEEDED`. 대형 업로드·오피스 동시 집중이 잦으면 `max_waiting`을 줄이거나 메모리를 18~20 GiB로 늘린다 |
 
 > [!NOTE]
@@ -412,7 +414,7 @@ print(f"zombies={zombies} soffice={soffice}")
 - `parse_signature`: `s<SCHEMA_VERSION>:dm<document_model>:ocr<검출8자리+인식8자리|off>`(OCR이 켜진 요청에 한해 `:nofurn`, `:playout` 접미사 포함).
 - `view_signature`:
   - `GET /v1/health`는 기본 서명 `pm<page_model>:vo<VIEW_OUTPUT_VERSION>`(현재 `pm1:vo1`)을 유지하고, 오피스 조판기 가용 상태 `office_renderer`(`"libreoffice"` 또는 `"none"`), 서버 시작 시 1회 확인한 `libreoffice_version`(예 `"26.2.6.3"`, 없거나 조판기가 꺼져 있으면 `null`), 흐름 보기 판 `flow_view_version`(정수, 현재 `2`)을 별도 키로 낸다.
-  - 서버가 내보내는 패키지 `head.json`의 `view_signature`는 문서별로 접미사를 붙인다. 기본 `pm<page_model>:vo<VIEW_OUTPUT_VERSION>` 뒤에 패키지에 `flow.html`이 들어가면 `:fl<FLOW_VIEW_VERSION>`, 그 문서의 쪽을 LibreOffice 조판으로 실제로 만들었으면 `:lo<주판>.<부판>`을 차례로 붙인다(예: `hwp5`·`pdf`·이미지 `pm1:vo1`, LibreOffice `docx`·`pptx`·`odt`·`odp` 및 변환 뒤 조판한 `doc`·`ppt`·`xls` `pm1:vo1:lo26.2`, 인쇄 영역이 있는 `xlsx`·`ods` `pm1:vo1:fl2:lo26.2`, `hwpx`·`md` 및 인쇄 영역 없는 `xlsx`·`ods`·`xls` `pm1:vo1:fl2`, 조판기가 없거나 꺼진 오피스 문서 `pm1:vo1:fl2`).
+  - 서버가 내보내는 패키지 `head.json`의 `view_signature`는 문서별로 접미사를 붙인다. 기본 `pm<page_model>:vo<VIEW_OUTPUT_VERSION>` 뒤에 패키지에 `flow.html`이 들어가면 `:fl<FLOW_VIEW_VERSION>`, 그 문서의 쪽을 LibreOffice 조판으로 실제로 만들었으면 `:lo<주판>.<부판>`을 차례로 붙인다(예: `hwp5`·`hwpx`·`pdf`·이미지 `pm1:vo1`, LibreOffice `docx`·`pptx`·`odt`·`odp` 및 변환 뒤 조판한 `doc`·`ppt`·`xls` `pm1:vo1:lo26.2`, 인쇄 영역이 있는 `xlsx`·`ods` `pm1:vo1:fl2:lo26.2`, `md`, 조판하지 못한 `hwpx`, 인쇄 영역 없는 `xlsx`·`ods`·`xls` `pm1:vo1:fl2`, 조판기가 없거나 꺼진 오피스 문서 `pm1:vo1:fl2`).
   - LibreOffice가 설치돼 있어도 개별 문서의 쪽 조판이 실패해 0쪽으로 내려간 오피스 문서(`docx`·`pptx`·`xlsx` 변환을 마친 뒤 쪽 조판만 실패한 `doc`·`ppt`·`xls` 포함)는 `RENDER_DEGRADED` 경고와 함께 `:lo` 없이 `pm1:vo1:fl2`가 된다(`doc`·`ppt`·`xls`는 LibreOffice가 없거나 꺼졌거나 OOXML 변환 자체가 실패할 때만 `MISSING_COMPONENT` 오류로 종료). 반대로 1쪽 이상 만든 뒤 PDF 변환 도중 부분 실패한 문서는 정본 `engine_log`에 `layout_backend`를 남겨 스트리밍·보관·작업 경로 모두 실제 조판 판(`:lo<주판>.<부판>`)을 유지한다.
   - LibreOffice로 조판했더라도 실행 결과나 PDF 메타데이터에서 주·부 판 숫자(`<정수>.<정수>`)를 읽지 못한 경우(`unknown` 등)에는 `:lo` 접미사를 붙이지 않는다(쪽 전용은 `pm1:vo1`, 흐름 보기가 함께 있으면 `pm1:vo1:fl2`). 이 경우 추후 LibreOffice 판을 올려도 서명 비교만으로는 재처리 대상으로 잡히지 않는다.
   - 따라서 0.0.4의 「`health`의 두 서명 = 새 필드 없는 패키지 `head.json`의 두 서명」 규칙은 `hwp5`·`pdf`·이미지 문서에서 그대로 성립하고, 흐름 보기나 LibreOffice 조판을 거치는 문서는 위 접미사만큼 다르다.
