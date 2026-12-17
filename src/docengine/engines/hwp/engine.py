@@ -21,6 +21,7 @@ from docengine.engines.hwp.binary import (
 )
 from docengine.engines.hwp.document import TreeBuilder, anchors_of, freeze
 from docengine.engines.hwp.figures import collect_figures
+from docengine.engines.hwp.layout_cost import DrawnLetterArea, layout_cost_excess
 from docengine.engines.hwp.pages import PageCollector, with_text_loss
 from docengine.engines.hwp.picture_ocr import OcrLoader, PictureReader, load_onnx_ocr, with_picture_text
 from docengine.engines.hwp_layout import Page as ScenePage
@@ -87,8 +88,11 @@ def convert(
         document = HwpDocument.open(data, password)
         if guard is not None:
             guard.add_records(sum(len(stream.stream.records) for stream in document.record_streams))
+        cost_excess = layout_cost_excess(document)
     except ReaHwpError as error:
         raise _parse_error(error) from error
+    if cost_excess:
+        raise ParseError(ErrorCode.LIMIT_EXCEEDED, f"hwp5 문서를 조판하지 않는다: {cost_excess}")
     read_done = time.monotonic()
     builder = TreeBuilder(document)
     collected = PageCollector(builder.element_of, builder.cell_of)
@@ -96,6 +100,8 @@ def convert(
     pictures = PictureReader(
         load_ocr, layout=picture_layout, skip_furniture=None if ocr_furniture_pictures else builder.in_furniture
     )
+
+    drawn_letters = DrawnLetterArea()
 
     def add_page(scene: ScenePage) -> None:
         converted = collected.convert(scene)
@@ -106,6 +112,9 @@ def convert(
             picture_runs = pictures.read_page(page, {**images, **converted.images})
             if picture_runs:
                 page = replace(page, items=(*page.items, *picture_runs))
+        # 쪽 깨짐 신호(with_breakage)는 큰 글자의 넓이만큼 돈다. 앞 쪽을 이미 내보냈으면 서버는 패키지 끝 error.json으로 알린다.
+        if drawn_excess := drawn_letters.add(page):
+            raise ParseError(ErrorCode.LIMIT_EXCEEDED, f"hwp5 문서의 쪽 깨짐 신호를 계산하지 않는다: {drawn_excess}")
         new_refs = collected.keep(scene, converted, page)
         if emit_image is not None:
             # 쪽 SVG의 href가 그림의 media type을 쓰므로 그림이 쪽보다 먼저 넘어가야 한다.
