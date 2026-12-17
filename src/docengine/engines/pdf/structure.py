@@ -139,6 +139,8 @@ class LineLayout:
     first_color: str = ""
     #: 글자가 MIN_CAPITAL_LETTERS개 이상이고 대소문자가 있는 글자가 모두 대문자인 줄.
     capitals: bool = False
+    #: 숫자(쪽 번호·수치)나 로마 숫자만 있는 줄.
+    number: bool = False
 
 
 def _bands(spans: Iterable[tuple[float, float, int]], min_gap: float) -> list[list[int]]:
@@ -170,7 +172,12 @@ def reading_order(lines: Sequence[LineLayout]) -> list[int]:
         if len(parts) > 1:
             parts = _text_columns_before_blocks(parts, lines, size) or parts
         else:
-            parts = _small_print_after_columns(_bands(columns, size * _COLUMN_GAP_RATIO), lines)
+            parts = _bands(columns, size * _COLUMN_GAP_RATIO)
+            if any(all(lines[i].number for i in column) for column in parts[1:]):
+                # 오른쪽 단이 숫자뿐이면 목차의 쪽 번호나 수치 열이다. 단으로 나누지 않고 줄마다 왼쪽 글 뒤에 읽는다.
+                order.extend(_pieces_of_a_line_left_to_right(region, lines))
+                continue
+            parts = _small_print_after_columns(parts, lines)
         if len(parts) == 1:
             parts = _bands(rows, size * _LINE_GAP_RATIO)
         if len(parts) == 1:
@@ -369,20 +376,42 @@ def group_paragraphs(lines: Sequence[LineLayout]) -> list[list[int]]:
     """읽는 차례로 이어지는 줄을 문단으로 묶어 줄 번호 목록을 돌려준다."""
     paragraphs: list[list[int]] = []
     display_size = statistics.median(line.size for line in lines) * _DISPLAY_SIZE_RATIO if lines else 0.0
-    for index in reading_order(lines):
-        if (
-            paragraphs
-            and not _is_bold_label(paragraphs[-1], lines)
-            and not _capitals_heading_line_above_body(paragraphs[-1], lines, lines[index])
-            and (
-                _continues_paragraph(lines[paragraphs[-1][-1]], lines[index])
-                or _continues_title_in_another_size(lines[paragraphs[-1][-1]], lines[index], display_size)
-            )
-        ):
+    order = reading_order(lines)
+    for position, index in enumerate(order):
+        following = order[position + 1] if position + 1 < len(order) else None
+        if paragraphs and _joins(paragraphs[-1], index, lines, display_size):
             paragraphs[-1].append(index)
+        elif _wraps_under_a_page_number(paragraphs, index, following, lines) and _joins(
+            paragraphs[-2], index, lines, display_size
+        ):
+            paragraphs[-2].append(index)
         else:
             paragraphs.append([index])
     return paragraphs
+
+
+def _wraps_under_a_page_number(
+    paragraphs: list[list[int]], index: int, following: int | None, lines: Sequence[LineLayout]
+) -> bool:
+    """앞 줄 끝에 쪽 번호가 놓였고 이 줄 끝에는 없다. 두 줄짜리 목차 항목의 둘째 줄이면 번호를 건너 앞 줄에 잇는다."""
+    if len(paragraphs) < 2 or not _number_ends_the_line(paragraphs[-2][-1], paragraphs[-1], lines):
+        return False
+    return following is None or not _number_ends_the_line(index, [following], lines)
+
+
+def _joins(paragraph: list[int], index: int, lines: Sequence[LineLayout], display_size: float) -> bool:
+    last, line = lines[paragraph[-1]], lines[index]
+    if _is_bold_label(paragraph, lines) or _capitals_heading_line_above_body(paragraph, lines, line):
+        return False
+    return _continues_paragraph(last, line) or _continues_title_in_another_size(last, line, display_size)
+
+
+def _number_ends_the_line(index: int, paragraph: list[int], lines: Sequence[LineLayout]) -> bool:
+    """paragraph가 숫자 한 줄이고 index 줄의 오른쪽 같은 높이에 놓였다."""
+    if len(paragraph) != 1:
+        return False
+    number, before = lines[paragraph[0]], lines[index]
+    return number.number and number.box[0] >= before.box[2] and _on_the_same_line(before.box, number.box)
 
 
 def _style_chars(element: Element) -> Counter[tuple[float, bool]]:

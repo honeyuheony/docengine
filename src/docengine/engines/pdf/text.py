@@ -76,6 +76,8 @@ _LINE_BACK_RATIO = 1.0
 _SECTION_NUMBER = re.compile(r"[0-9IVXivx]{1,4}(?:\.[0-9]{1,3}){0,2}\.?")
 _MAX_SECTION_NUMBER_GLYPHS = 6
 _SECTION_NUMBER_GAP_RATIO = 4.0
+#: 숫자와 수치 기호만 있거나 로마 숫자만 있는 줄(목차의 쪽 번호, 표의 수치).
+_NUMBER_ONLY = re.compile(r"[-+–−(]?\d[\d.,:/%)]*|[ivxlcdm]{1,7}|[IVXLCDM]{1,7}")
 #: 글자 원점을 같은 조각으로 볼 기준선 차이(pt).
 _SAME_BASELINE_PT = 0.01
 #: 장평이 100%에서 이만큼 안이면 100%로 둔다.
@@ -544,6 +546,7 @@ def _line_layout(line: list[_Glyph]) -> LineLayout:
         color=next(iter(colors)) if len(colors) == 1 else "",
         first_color=line[0].style.color,
         capitals=len(letters) >= MIN_CAPITAL_LETTERS and "".join(letters).isupper(),
+        number=bool(_NUMBER_ONLY.fullmatch("".join(g.char for g in line if not g.char.isspace()))),
     )
 
 

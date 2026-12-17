@@ -175,6 +175,34 @@ def test_req_eng_022_small_text_under_a_two_line_heading_in_a_column_stays_in_it
     assert texts[:2] == [_paragraph_text("left body", 2), _paragraph_text("left note", 3)]
 
 
+def _contents_lines(entries: list[tuple[str, str]]) -> list[tuple[float, float, str, float, str]]:
+    """항목 줄마다 오른쪽 끝에 쪽 번호를 둔다. 쪽 번호가 빈 문자열이면 앞 항목이 넘어온 줄이다."""
+    lines = []
+    for row, (entry, page_number) in enumerate(entries):
+        lines.append((50, 100 + 14 * row, entry, 10, "helv"))
+        if page_number:
+            lines.append((500, 100 + 14 * row, page_number, 10, "helv"))
+    return lines
+
+
+def test_req_eng_022_page_numbers_in_a_column_of_their_own_are_read_after_their_entries() -> None:
+    entries = [("1. Changing Practices", "7"), ("2. Core and Periphery", "12"), ("3. The Child as Consumer", "xxvi")]
+    texts = body_of(convert(pdf_of(_contents_lines(entries))).canonical)
+    assert texts == [text for entry in entries for text in entry]
+
+
+def test_req_eng_022_contents_entry_that_wraps_under_its_page_number_stays_one_paragraph() -> None:
+    entries = [("Political Parties, Registration and Election", "20"), ("Campaign", ""), ("Election Day", "25")]
+    texts = body_of(convert(pdf_of(_contents_lines(entries))).canonical)
+    assert texts == ["Political Parties, Registration and Election Campaign", "20", "Election Day", "25"]
+
+
+def test_req_eng_022_column_of_words_beside_the_entries_is_still_read_as_a_column() -> None:
+    entries = [("1. Changing Practices", "see note"), ("2. Core and Periphery", "page 12"), ("3. The Child", "page 26")]
+    texts = body_of(convert(pdf_of(_contents_lines(entries))).canonical)
+    assert texts == [" ".join(entry for entry, _ in entries), " ".join(note for _, note in entries)]
+
+
 def test_req_eng_022_lines_join_and_a_wide_gap_starts_a_new_paragraph() -> None:
     lines = [(50, 100, "one", 10, "helv"), (50, 113, "two", 10, "helv"), (50, 160, "three", 10, "helv")]
     assert body_of(convert(pdf_of(lines)).canonical) == ["one two", "three"]
