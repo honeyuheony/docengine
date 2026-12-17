@@ -178,6 +178,17 @@ def _body_size(elements: Sequence[Element]) -> float | None:
     return min(sizes, key=lambda size: (-sizes[size], size)) if sizes else None
 
 
+def _table_paragraphs(elements: Sequence[Element]) -> list[Element]:
+    """글자층에서 찾은 표의 칸 문단. 표가 쪽 글의 대부분이면 표 밖 글만으로는 본문 크기를 알 수 없다."""
+    return [
+        paragraph
+        for element in elements
+        if element.kind == Kind.TABLE and element.method == Method.RULE
+        for cell in element.children
+        for paragraph in cell.children
+    ]
+
+
 def can_be_heading(text: str) -> bool:
     if (
         _CAPTION.match(text)
@@ -390,7 +401,7 @@ def _without_emphasized_blocks(elements: Sequence[Element], emphasized: set[str]
 def mark_headings(elements: Sequence[Element]) -> list[Element]:
     """문서 전체의 글자 크기로 제목과 등급을 정한다. 요소 id와 글은 그대로 두고 종류와 등급만 바꾼다."""
     candidates = [e for e in elements if e.method == Method.RULE and e.kind == Kind.PARAGRAPH and e.runs]
-    body = _body_size(candidates)
+    body = _body_size([*candidates, *_table_paragraphs(elements)])
     if body is None:
         return list(elements)
     enlarged: dict[str, float] = {}

@@ -169,6 +169,22 @@ def test_req_eng_023_level_stays_at_six_with_many_sizes() -> None:
     assert levels == [1, 2, 3, 4, 5, 6, 6, 6]
 
 
+def test_req_eng_022_title_above_a_table_holding_most_of_the_page_text_is_a_heading() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((100, 60), "Quarterly Results Overview", fontsize=20)
+    for y in (100, 130, 160, 190):
+        page.draw_line((100, y), (400, y))
+    for x in (100, 200, 300, 400):
+        page.draw_line((x, 100), (x, 190))
+    for row in range(3):
+        for col in range(3):
+            page.insert_text((105 + 100 * col, 120 + 30 * row), f"value {row}{col}", fontsize=10)
+    body = convert(document.tobytes()).canonical.document.body
+    assert [element.kind for element in body] == [Kind.HEADING, Kind.TABLE]
+    assert body[0].text == "Quarterly Results Overview"
+
+
 def _headings_of(*lines: tuple[float, str, float, str]) -> list[str]:
     document = pymupdf.open()
     page = document.new_page(width=600, height=800)
