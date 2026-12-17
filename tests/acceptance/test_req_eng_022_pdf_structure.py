@@ -5,7 +5,7 @@ import pymupdf
 from docengine import api
 from docengine.engines.pdf import convert
 from docengine.engines.pdf.structure import LineLayout, group_paragraphs, reading_order
-from docengine.model import Canonical, GlyphRun, HeadingSource, Kind, Page, iter_draw_items
+from docengine.model import Canonical, Element, GlyphRun, HeadingSource, Kind, Page, iter_draw_items
 
 
 def pdf_of(*pages: list[tuple[float, float, str, float, str]]) -> bytes:
@@ -353,20 +353,32 @@ def test_req_eng_023_level_stays_at_six_with_many_sizes() -> None:
     assert levels == [1, 2, 3, 4, 5, 6, 6, 6]
 
 
-def test_req_eng_022_title_above_a_table_holding_most_of_the_page_text_is_a_heading() -> None:
+def _page_with_a_table(outside: list[tuple[float, float, str, float]], cell_text: str) -> list[Element]:
+    """3×3 표(칸 글 10pt)와 표 밖 (x, y, 글, 크기) 줄이 있는 쪽의 본문 요소."""
     document = pymupdf.open()
     page = document.new_page(width=600, height=800)
-    page.insert_text((100, 60), "Quarterly Results Overview", fontsize=20)
+    for x, y, text, size in outside:
+        page.insert_text((x, y), text, fontsize=size)
     for y in (100, 130, 160, 190):
-        page.draw_line((100, y), (400, y))
-    for x in (100, 200, 300, 400):
+        page.draw_line((100, y), (460, y))
+    for x in (100, 220, 340, 460):
         page.draw_line((x, 100), (x, 190))
     for row in range(3):
         for col in range(3):
-            page.insert_text((105 + 100 * col, 120 + 30 * row), f"value {row}{col}", fontsize=10)
-    body = convert(document.tobytes()).canonical.document.body
+            page.insert_text((105 + 120 * col, 120 + 30 * row), f"{cell_text} {row}{col}", fontsize=10)
+    return list(convert(document.tobytes()).canonical.document.body)
+
+
+def test_req_eng_022_title_above_a_table_holding_nearly_all_of_the_page_text_is_a_heading() -> None:
+    body = _page_with_a_table([(100, 60, "Results", 20)], "value of the cell")
     assert [element.kind for element in body] == [Kind.HEADING, Kind.TABLE]
-    assert body[0].text == "Quarterly Results Overview"
+    assert body[0].text == "Results"
+
+
+def test_req_eng_022_body_lines_larger_than_the_text_of_a_table_beside_them_are_not_headings() -> None:
+    paragraph = [(100, 230 + 16 * row, "plain body text of the report set in larger type", 12) for row in range(3)]
+    body = _page_with_a_table([*paragraph, (100, 300, "Next steps follow", 12)], "value of the cell")
+    assert [element.text for element in body if element.heading] == []
 
 
 def _headings_of(*lines: tuple[float, str, float, str]) -> list[str]:

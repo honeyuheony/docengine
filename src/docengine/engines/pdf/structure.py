@@ -77,6 +77,9 @@ _SAME_ROW_PT = 3.0
 #: 쪽 머리말로 보는 맨 위 행의 윗변 상한(pt). 측정함: ODL에서 머리말 행은 42pt 안, ODL 밖 한국어 PDF에서 제목을 잘못 뺀 행은 71pt 아래였다.
 _RUNNING_HEADER_MAX_TOP_PT = 54.0
 _MAX_HEADING_LEVEL = 6
+#: 표 밖 글이 표 안 글의 이 비율보다 적으면 표 칸 글도 본문 크기 계산에 넣는다.
+#: 측정함: 표가 곧 본문인 ODL 문서(047·088·089·090·182)는 0.075~0.093이었고, 칸 글을 넣으면 본문 줄 20여 개가 제목이 되는 ODL 밖 보도자료는 0.22~0.29였다. 검증 안 됨: 0.1은 그 사이에서 골랐다.
+_MIN_TEXT_OUTSIDE_TABLES = 0.1
 #: 굵지 않은 글은 본문보다 이 배수 넘게 커야 제목이다. 측정함: ODL 200건에서 굵지 않고 1.08~1.15배인 제목 6개가 모두 틀렸고(본문 문장·저자 소속·쪽 머리말) 맞은 제목은 1.19배부터였다.
 _PLAIN_HEADING_SIZE_RATIO = 1.15
 #: 굵지 않은 긴 글은 본문보다 이 배수 넘게 커야 제목이다. 측정함: ODL 200건에서 80자 넘는 굵지 않은 제목은 1.37배 이하 4개가 모두 틀렸고 맞은 1개는 2.44배였다. 검증 안 됨: 1.5는 그 사이에서 골랐다.
@@ -436,7 +439,7 @@ def _body_size(elements: Sequence[Element]) -> float | None:
 
 
 def _table_paragraphs(elements: Sequence[Element]) -> list[Element]:
-    """글자층에서 찾은 표의 칸 문단. 표가 쪽 글의 대부분이면 표 밖 글만으로는 본문 크기를 알 수 없다."""
+    """글자층에서 찾은 표의 칸 문단."""
     return [
         paragraph
         for element in elements
@@ -444,6 +447,20 @@ def _table_paragraphs(elements: Sequence[Element]) -> list[Element]:
         for cell in element.children
         for paragraph in cell.children
     ]
+
+
+def _paragraphs_that_set_the_body_size(candidates: Sequence[Element], elements: Sequence[Element]) -> list[Element]:
+    """본문 크기는 표 밖 문단으로 정한다. 표 밖 글이 표 안 글보다 아주 적으면 표가 곧 본문이라 칸 문단을 함께 본다.
+
+    표가 쪽 글의 대부분이면 표 밖에는 제목만 남아 제목 크기가 본문 크기가 된다. 반대로 표 안 글이 많기만 한 문서에서
+    칸 문단을 넣으면 본문 크기가 표 글자 크기로 내려가 본문 줄이 제목이 된다.
+    """
+    cells = _table_paragraphs(elements)
+    outside = sum(len(element.text or "") for element in candidates)
+    inside = sum(len(paragraph.text or "") for paragraph in cells)
+    if outside >= inside * _MIN_TEXT_OUTSIDE_TABLES:
+        return list(candidates)
+    return [*candidates, *cells]
 
 
 def can_be_heading(text: str) -> bool:
@@ -834,7 +851,7 @@ def _plain_text_too_small_for_a_heading(text: str, size_ratio: float) -> bool:
 def mark_headings(elements: Sequence[Element]) -> list[Element]:
     """문서 전체의 글자 크기로 제목과 등급을 정한다. 요소 id와 글은 그대로 두고 종류와 등급만 바꾼다."""
     candidates = [e for e in elements if e.method == Method.RULE and e.kind == Kind.PARAGRAPH and e.runs]
-    body = _body_size([*candidates, *_table_paragraphs(elements)])
+    body = _body_size(_paragraphs_that_set_the_body_size(candidates, elements))
     if body is None:
         return list(elements)
     enlarged: dict[str, float] = {}
