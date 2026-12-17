@@ -183,6 +183,9 @@ def reading_order(lines: Sequence[LineLayout]) -> list[int]:
     stack = [list(range(len(lines)))]
     while stack:
         region = stack.pop()
+        if len(region) == 1:
+            order.append(region[0])
+            continue
         rows = [(lines[i].box[1], lines[i].box[3], i) for i in region]
         columns = [(lines[i].box[0], lines[i].box[2], i) for i in region]
         parts = _bands(rows, size * _BLOCK_GAP_RATIO)
@@ -293,6 +296,8 @@ def _small_print_start(ordered: Sequence[int], lines: Sequence[LineLayout]) -> i
 
 def _small_print_after_columns(columns: list[list[int]], lines: Sequence[LineLayout]) -> list[list[int]]:
     """단마다 맨 아래 이어진 작은 글씨(각주)를 떼어 모든 단의 본문 뒤에 둔다. 끝 단에만 있으면 차례가 같아 그대로 둔다."""
+    if len(columns) < 2:
+        return columns
     bodies: list[list[int]] = []
     notes: list[list[int]] = []
     for column in columns:
