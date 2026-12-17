@@ -5,7 +5,8 @@ EngineOptions.ocr_images로 끌 수 있다. 글이 나온 그림만 요소가 �
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from bisect import bisect_left, bisect_right
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -115,6 +116,33 @@ def _lines_clear_of_the_page(
     return kept
 
 
+class _BoxesByTop:
+    """위 끝 차례로 둔 상자들. 세로 범위에 닿을 수 있는 상자만 꺼내, 줄마다 모든 상자를 다시 보지 않게 한다."""
+
+    def __init__(self, boxes: Iterable[Box] = ()) -> None:
+        self._tops: list[float] = []
+        self._boxes: list[Box] = []
+        self._tallest = 0.0
+        for box in boxes:
+            self.add(box)
+
+    def add(self, box: Box) -> None:
+        at = bisect_right(self._tops, box[1])
+        self._tops.insert(at, box[1])
+        self._boxes.insert(at, box)
+        self._tallest = max(self._tallest, box[3] - box[1])
+
+    def reaching(self, top: float, bottom: float) -> list[Box]:
+        """위 끝이 bottom 이하이고 아래 끝이 top에 닿을 수 있는 상자. 닿는지는 부르는 쪽이 따진다."""
+        # 아래 끝이 top 이상인 상자의 위 끝은 top − 가장 큰 높이 이상이다. 높이 계산의 반올림 오차를 덮으려고 두 배에 1을 더 뺀다.
+        first = bisect_left(self._tops, top - 2 * self._tallest - 1.0)
+        return self._boxes[first : bisect_right(self._tops, bottom)]
+
+
+def _scaled(box: Box, scale_x: float, scale_y: float) -> Box:
+    return (box[0] * scale_x, box[1] * scale_y, box[2] * scale_x, box[3] * scale_y)
+
+
 def _overlaps_like_one_line(first: Box, second: Box) -> bool:
     width = min(first[2], second[2]) - max(first[0], second[0])
     height = min(first[3], second[3]) - max(first[1], second[1])
@@ -126,25 +154,32 @@ def _with_lines_dropped_for_touching(
     kept: Sequence[OcrLine],
     lines: Sequence[OcrLine],
     glyph_points: Sequence[tuple[float, float]],
-    taken: list[Box],
+    taken: _BoxesByTop,
     scale_x: float,
     scale_y: float,
 ) -> list[OcrLine]:
     """kept에, 글자층 글자와 겹치지 않고 먼저 고른 줄(taken)과 한 줄처럼 겹치지도 않는 나머지 줄을 더한다."""
     chosen = list(kept)
-    taken.extend(
-        (line.box[0] * scale_x, line.box[1] * scale_y, line.box[2] * scale_x, line.box[3] * scale_y) for line in kept
-    )
+    for line in kept:
+        taken.add(_scaled(line.box, scale_x, scale_y))
     kept_ids = {id(line) for line in kept}
-    for line in sorted(lines, key=lambda found: -found.confidence):
-        if id(line) in kept_ids:
+    candidates = [
+        (line, _scaled(line.box, scale_x, scale_y))
+        for line in sorted(lines, key=lambda found: -found.confidence)
+        if id(line) not in kept_ids
+    ]
+    if not candidates:
+        return chosen
+    # 글자층 글자는 후보 상자를 모두 덮는 상자 안의 것만 본다. pictures_to_read가 고른 그림 위에는 글자층 글자가 몇 개뿐이다.
+    left, top = min(box[0] for _, box in candidates), min(box[1] for _, box in candidates)
+    right, bottom = max(box[2] for _, box in candidates), max(box[3] for _, box in candidates)
+    near = [(x, y) for x, y in glyph_points if left <= x <= right and top <= y <= bottom]
+    for line, box in candidates:
+        if any(box[0] <= x <= box[2] and box[1] <= y <= box[3] for x, y in near):
             continue
-        box = (line.box[0] * scale_x, line.box[1] * scale_y, line.box[2] * scale_x, line.box[3] * scale_y)
-        if any(box[0] <= x <= box[2] and box[1] <= y <= box[3] for x, y in glyph_points):
+        if any(_overlaps_like_one_line(box, other) for other in taken.reaching(box[1], box[3])):
             continue
-        if any(_overlaps_like_one_line(box, other) for other in taken):
-            continue
-        taken.append(box)
+        taken.add(box)
         chosen.append(line)
     return chosen
 
@@ -164,17 +199,23 @@ def _line_inside(line: OcrLine, pixel_box: Box) -> bool:
     return pixel_box[0] <= x <= pixel_box[2] and pixel_box[1] <= y <= pixel_box[3]
 
 
+def _inside_any(line: OcrLine, boxes: _BoxesByTop) -> bool:
+    middle = (line.box[1] + line.box[3]) / 2
+    return any(_line_inside(line, box) for box in boxes.reaching(middle, middle))
+
+
 def _tables_in_pictures(number: int, whole: Any, scale: PageScale, read: Sequence[_ReadPicture]) -> PageTables:
     """그림만 남긴 쪽 그림에서 그은 선 표와 선 없는 표를 이미지 엔진의 규칙으로 찾는다. 선 없는 표는 그림마다 따로 찾는다."""
     import numpy as np
     from PIL import Image as Pillow
 
     # read_tables는 쪽 그림 화소 좌표를 받으므로 쪽 크기 흰 바탕에 그림 자리만 옮긴다. 쪽의 벡터 선 표는 글자층 경로가 이미 찾았다.
-    alone = Pillow.new("RGB", whole.size, "white")
+    # 표 찾기는 회색조만 보므로(find_rules) 처음부터 회색조로 만들어 쪽 크기 그림의 색 변환을 한 번으로 줄인다.
+    alone = Pillow.new("L", whole.size, 255)
     for item in read:
-        alone.paste(whole.crop(item.crop), item.crop[:2])
+        alone.paste(whole.crop(item.crop).convert("L"), item.crop[:2])
     lines = [line for item in read for line in item.table_lines]
-    ink = figure_ink(np.asarray(alone.convert("L"), dtype=np.int16), lines)
+    ink = figure_ink(np.asarray(alone, dtype=np.int16), lines)
 
     def aligned_grids(outside: Sequence[OcrLine], scale: PageScale) -> list[Grid]:
         return [
@@ -203,7 +244,7 @@ def read_pictures(
     scale_x, scale_y = width / whole.width, height / whole.height
     read: list[_ReadPicture] = []
     taken: list[Box] = []
-    taken_for_tables: list[Box] = []
+    taken_for_tables = _BoxesByTop()
     for index, picture in enumerate(pictures, start=1):
         crop = _pixel_box(picture.box, scale_x, scale_y, whole.width, whole.height)
         if picture.ref not in seen:
@@ -229,10 +270,11 @@ def read_pictures(
         lines = item.lines
         if tables is not None and inside:
             # 표에 든 줄은 표 칸으로 갔다. 자식 글은 표 밖에 남은 줄 조각 가운데 예전 규칙으로도 남던 줄의 것만이다.
+            kept_boxes = _BoxesByTop(kept.box for kept in item.lines)
             lines = [
                 piece
                 for piece in tables.lines_outside
-                if _line_inside(piece, item.crop) and any(_line_inside(piece, kept.box) for kept in item.lines)
+                if _line_inside(piece, item.crop) and _inside_any(piece, kept_boxes)
             ]
         if not lines and not inside:
             continue
