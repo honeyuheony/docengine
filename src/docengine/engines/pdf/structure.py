@@ -87,6 +87,8 @@ _DATE_ONLY = re.compile(
     r"\s*(?:\d{1,2}\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(?:\d{1,2},?\s+)?\d{4}\s*",
     re.IGNORECASE,
 )
+#: 대문자 제목 줄로 보는 최소 글자 수. 검증 안 됨: 「A.」「II」 같은 표지를 빼려는 값이다.
+MIN_CAPITAL_LETTERS = 4
 #: 이 글자로 끝나는 굵은 줄은 다음 줄과 상관없이 머리말이다.
 _LABEL_ENDINGS = frozenset(":：")
 #: 목차 쪽 번호로 보는 글: 아라비아 숫자 네 자리까지 또는 로마 숫자.
@@ -104,11 +106,16 @@ class LineLayout:
     standalone: bool = False
     #: 빈칸을 뺀 글자가 모두 굵은 줄.
     bold: bool = False
-    #: 굵은 글자가 하나도 없는 줄.
-    plain: bool = False
+    #: 첫 글자가 굵은 줄.
+    starts_bold: bool = False
     #: 줄의 첫 글자와 끝 글자(빈칸 제외). 문장이 다음 줄로 이어지는지 볼 때 쓴다.
     first_char: str = ""
     last_char: str = ""
+    #: 글자 색이 하나뿐인 줄의 그 색과 첫 글자의 색. 색이 섞인 줄의 color는 빈 문자열이다.
+    color: str = ""
+    first_color: str = ""
+    #: 글자가 MIN_CAPITAL_LETTERS개 이상이고 대소문자가 있는 글자가 모두 대문자인 줄.
+    capitals: bool = False
 
 
 def _bands(spans: Iterable[tuple[float, float, int]], min_gap: float) -> list[list[int]]:
@@ -168,13 +175,31 @@ def _on_the_same_line(first: Box, second: Box) -> bool:
 
 
 def _bold_heading_line_above_body(previous: LineLayout, line: LineLayout) -> bool:
-    """온통 굵은 줄 아래 굵은 글자 없는 줄이 오고, 앞줄이 쌍점 머리말이거나 문장이 이어지지 않으면 앞줄은 제목이다."""
-    if not previous.bold or not line.plain:
+    """온통 굵은 줄 아래 줄이 보통 글로 시작하거나 다른 색으로 시작하고, 앞줄이 쌍점 머리말이거나 문장이 이어지지 않으면 앞줄은 제목이다."""
+    if not previous.bold:
+        return False
+    # 색이 바뀌면 굵게 시작하든 소문자로 시작하든 다른 글이다(색 제목 아래 「l. 굵은 항목 이름」).
+    if previous.color and line.first_color != previous.color:
+        return previous.box[2] < line.box[2] - line.size
+    # 굵게 시작하는 줄은 앞줄의 굵은 글이 이어진 것이다.
+    if line.starts_bold:
         return False
     if previous.last_char in _LABEL_ENDINGS:
         return True
-    # 다음 줄이 소문자로 시작하거나, 앞줄이 다음 줄 끝에서 한 글자 폭 안까지 닿으면 줄을 채운 문장이 이어진다.
+    return _stops_short_of_the_next_sentence(previous, line)
+
+
+def _stops_short_of_the_next_sentence(previous: LineLayout, line: LineLayout) -> bool:
+    """다음 줄이 소문자로 시작하거나, 앞줄이 다음 줄 끝에서 한 글자 폭 안까지 닿으면 줄을 채운 문장이 이어진다."""
     return not line.first_char.islower() and previous.box[2] < line.box[2] - line.size
+
+
+def _capitals_heading_line_above_body(paragraph: list[int], lines: Sequence[LineLayout], line: LineLayout) -> bool:
+    """문단의 첫 줄이 온통 대문자이고 다음 줄은 아니며 문장이 이어지지 않으면 첫 줄은 대문자로 쓴 제목이다."""
+    first = lines[paragraph[0]]
+    return (
+        len(paragraph) == 1 and first.capitals and not line.capitals and _stops_short_of_the_next_sentence(first, line)
+    )
 
 
 def _continues_paragraph(previous: LineLayout, line: LineLayout) -> bool:
@@ -207,6 +232,7 @@ def group_paragraphs(lines: Sequence[LineLayout]) -> list[list[int]]:
         if (
             paragraphs
             and not _is_bold_label(paragraphs[-1], lines)
+            and not _capitals_heading_line_above_body(paragraphs[-1], lines, lines[index])
             and _continues_paragraph(lines[paragraphs[-1][-1]], lines[index])
         ):
             paragraphs[-1].append(index)
@@ -575,6 +601,11 @@ def _without_emphasized_blocks(elements: Sequence[Element], emphasized: set[str]
     return kept
 
 
+def _all_capitals(text: str) -> bool:
+    letters = [char for char in text if char.isalpha()]
+    return len(letters) >= MIN_CAPITAL_LETTERS and "".join(letters).isupper()
+
+
 def _plain_text_too_small_for_a_heading(text: str, size_ratio: float) -> bool:
     """굵지 않은 글이 본문보다 조금만 크면 큰 글씨로 쓴 본문이나 꼬리표다. 긴 글은 더 커야 제목으로 본다."""
     if size_ratio < _PLAIN_HEADING_SIZE_RATIO:
@@ -596,7 +627,11 @@ def mark_headings(elements: Sequence[Element]) -> list[Element]:
         # 쪽을 넘어 이어 붙인 요소는 문단이다.
         if not can_be_heading(text) or len(element.anchors) > 1 or _DATE_ONLY.fullmatch(text):
             continue
-        (size, bold), _ = min(_style_chars(element).items(), key=lambda item: (-item[1], item[0]))
+        styles = _style_chars(element)
+        (size, bold), _ = min(styles.items(), key=lambda item: (-item[1], item[0]))
+        if _all_capitals(text):
+            # 작은 대문자로 쓴 글은 단어 첫 글자만 제 크기다. 가장 큰 글자가 그 글의 크기다.
+            size = max(run_size for run_size, _ in styles)
         if size > body * _HEADING_SIZE_RATIO and len(text) < _HEADING_MAX_CHARS:
             if bold or not _plain_text_too_small_for_a_heading(text, size / body):
                 enlarged[element.id] = size

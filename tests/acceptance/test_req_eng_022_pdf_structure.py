@@ -375,6 +375,87 @@ def test_req_eng_022_bold_line_followed_by_a_partly_bold_line_stays_one_paragrap
     ]
 
 
+def _pieces_on_a_line(
+    x: float, y: float, *pieces: tuple[str, float, str]
+) -> list[tuple[float, float, str, float, str]]:
+    """(글, 크기, 글꼴) 조각을 한 기준선에 이어 붙인 줄."""
+    placed = []
+    for piece, size, font in pieces:
+        placed.append((x, y, piece, size, font))
+        x += pymupdf.get_text_length(piece, fontname=font, fontsize=size)
+    return placed
+
+
+def test_req_eng_022_bold_line_above_a_plain_line_with_a_bold_word_inside_is_a_heading_of_its_own() -> None:
+    lines = [
+        (50, 100, "Convergence", 10, "hebo"),
+        *_pieces_on_a_line(
+            50,
+            114,
+            ("Each method gives a ", 10, "helv"),
+            ("bold ", 10, "hebo"),
+            ("word and then plain text", 10, "helv"),
+        ),
+        (50, 128, "and the paragraph goes on in plain text", 10, "helv"),
+    ]
+    assert _page_headings(*lines) == ["Convergence"]
+
+
+def _coloured_line_above_a_bold_item(colour: tuple[float, float, float]) -> list[str]:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((50, 100), "Replace", fontsize=10, fontname="hebo", color=colour)
+    page.insert_text((50, 114), "l. Replace Plastics.", fontsize=10, fontname="hebo")
+    page.insert_text((150, 114), "Plastics can be replaced by material in use", fontsize=10, fontname="helv")
+    page.insert_text((50, 128), "and the paragraph goes on in plain text", fontsize=10, fontname="helv")
+    return body_of(convert(document.tobytes()).canonical)
+
+
+def test_req_eng_022_bold_line_in_another_colour_than_the_bold_item_below_is_a_paragraph_of_its_own() -> None:
+    assert _coloured_line_above_a_bold_item((0.2, 0.6, 0.3))[0] == "Replace"
+
+
+def test_req_eng_022_bold_line_in_the_same_colour_as_the_bold_item_below_stays_in_its_paragraph() -> None:
+    assert _coloured_line_above_a_bold_item((0, 0, 0))[0].startswith("Replace l. Replace Plastics.")
+
+
+_PLAIN_BELOW_CAPITALS = "Partners were also asked to recollect the initiatives of their countries"
+
+
+def test_req_eng_022_line_in_capitals_above_a_sentence_is_a_paragraph_of_its_own() -> None:
+    lines = [(50, 100, "3. RECOLLECTION OF INITIATIVES", 10, "helv"), (50, 114, _PLAIN_BELOW_CAPITALS, 10, "helv")]
+    assert body_of(convert(pdf_of(lines)).canonical) == ["3. RECOLLECTION OF INITIATIVES", _PLAIN_BELOW_CAPITALS]
+
+
+def test_req_eng_022_line_in_capitals_inside_a_paragraph_does_not_split_it() -> None:
+    lines = [
+        (50, 100, "The agency was renamed in the spring of that year as the", 10, "helv"),
+        (50, 114, "NATIONAL OFFICE FOR SCIENCE", 10, "helv"),
+        (50, 128, "After the reform it grew quickly in the following years", 10, "helv"),
+    ]
+    assert len(body_of(convert(pdf_of(lines)).canonical)) == 1
+
+
+def test_req_eng_022_line_in_capitals_that_fills_its_line_runs_on_into_the_next() -> None:
+    lines = [
+        (50, 100, "NOTICE TO ALL MEMBERS OF THE REGIONAL SCIENCE COUNCIL AND", 10, "helv"),
+        (50, 114, "Their guests who arrive before the meeting", 10, "helv"),
+    ]
+    assert len(body_of(convert(pdf_of(lines)).canonical)) == 1
+
+
+def test_req_eng_022_heading_in_small_capitals_takes_the_size_of_its_capital_letters() -> None:
+    small_capitals = _pieces_on_a_line(
+        50,
+        100,
+        ("R", 14, "helv"),
+        ("EGIONAL ", 11, "helv"),
+        ("P", 14, "helv"),
+        ("LANS", 11, "helv"),
+    )
+    assert _page_headings(*small_capitals) == ["REGIONAL PLANS"]
+
+
 def test_req_eng_022_bold_label_ending_with_a_colon_splits_from_the_lowercase_line_below() -> None:
     document = pymupdf.open()
     page = document.new_page(width=600, height=800)

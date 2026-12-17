@@ -14,7 +14,7 @@ import pypdfium2.raw as pdfium  # type: ignore[import-untyped]
 
 from docengine.engines.pdf.objects import fill_color, stroke_color
 from docengine.engines.pdf.space import Matrix
-from docengine.engines.pdf.structure import LineLayout, group_paragraphs
+from docengine.engines.pdf.structure import MIN_CAPITAL_LETTERS, LineLayout, group_paragraphs
 from docengine.engines.pdf.tables import (
     Grid,
     GridCandidates,
@@ -530,6 +530,23 @@ def _with_text_grids(tables: Sequence[Grid], lines: list[list[_Glyph]], vertical
     return sorted([*tables, *found], key=lambda grid: (grid.ys[0], grid.xs[0]))
 
 
+def _line_layout(line: list[_Glyph]) -> LineLayout:
+    letters = [g.char for g in line if g.char.isalpha()]
+    colors = {g.style.color for g in line if not g.char.isspace()}
+    return LineLayout(
+        _line_box(line),
+        _dominant_size(line),
+        any(g.style.rotation for g in line),
+        bold=all(g.style.bold for g in line if not g.char.isspace()),
+        starts_bold=line[0].style.bold,
+        first_char=line[0].char,
+        last_char=line[-1].char,
+        color=next(iter(colors)) if len(colors) == 1 else "",
+        first_color=line[0].style.color,
+        capitals=len(letters) >= MIN_CAPITAL_LETTERS and "".join(letters).isupper(),
+    )
+
+
 def page_text(
     text_page: Any,
     page: Matrix,
@@ -567,18 +584,7 @@ def page_text(
     tables = _with_text_grids(tables, stripped, vertical_rules)
     pieces = _split_at_cells(stripped, tables)
     lines = [line for line, _ in pieces]
-    layouts = [
-        LineLayout(
-            _line_box(line),
-            _dominant_size(line),
-            any(g.style.rotation for g in line),
-            bold=all(g.style.bold for g in line if not g.char.isspace()),
-            plain=not any(g.style.bold for g in line),
-            first_char=line[0].char,
-            last_char=line[-1].char,
-        )
-        for line in lines
-    ]
+    layouts = [_line_layout(line) for line in lines]
 
     outside_lines: list[int] = []
     # 겹친 격자에서는 글이 앞 격자로만 가므로 글을 하나도 받지 못한 격자는 여기 들어오지 않아 표가 되지 않는다.
