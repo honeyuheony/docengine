@@ -51,20 +51,20 @@
 | `.doc` `.ppt` `.xls` | `doc` `ppt` `xls` | LibreOffice로 docx·pptx·xlsx로 바꾼 뒤 같은 엔진으로 읽음 | LibreOffice로 조판 | 없음 | LibreOffice 필수 |
 | `.odt` `.odp` `.ods` | `odt` `odp` `ods` | 직접 읽음. ods는 셀 격자도 냄 | LibreOffice로 조판(ods는 시트 탭 흐름 보기도 함께 담음) | 없음 | 쪽 보기에 LibreOffice |
 | `.png` `.jpg` `.jpeg` `.tif` `.tiff` `.bmp` `.gif` `.webp` | `image` | OCR 결과 줄로 제목·문단·표 복원 | 있음(그림 자체) | 그림 전체 | `image` extras와 OCR 모델 |
-| `.html` `.htm` `.txt` | `html` `txt` | 직접 읽음 | 없음. 흐름 보기만 | 없음 | 없음 |
-| `.md` | `md` | 직접 읽음 | 없음. 흐름 보기만 | 없음 | `md` extras |
-| `.csv` | `csv` | 직접 읽음. 셀 격자(`Sheet1`), 값은 원문 그대로 | 없음. 흐름 보기만 | 없음 | 없음 |
+| `.html` `.htm` `.txt` | `html` `txt` | 직접 읽음 | LibreOffice로 조판(html은 스크립트·스타일·외부 주소를 뺀 html을 넘김). LibreOffice가 없으면 흐름 보기 | 없음 | 쪽 보기에 LibreOffice |
+| `.md` | `md` | 직접 읽음 | markdown을 html로 바꿔 html과 같이 LibreOffice로 조판. LibreOffice가 없으면 흐름 보기 | 없음 | `md` extras, 쪽 보기에 LibreOffice |
+| `.csv` | `csv` | 직접 읽음. 셀 격자(`Sheet1`), 값은 원문 그대로 | LibreOffice Calc로 인쇄 쪽 조판(값은 원문 글 그대로, 시트 흐름 보기도 함께 담음). LibreOffice가 없으면 흐름 보기 | 없음 | 쪽 보기에 LibreOffice |
 
 - **한글 3.0(`hwp3`)**: 서명으로 판별은 하지만 변환 엔진이 없어 `MISSING_COMPONENT`로 끝난다.
-- **흐름 보기**: 쪽 모델이 없는 문서는 쪽 SVG 대신 정적 HTML(`flow.html`)·스타일시트(`flow.css`)와 흐름 보기 그림(`images/*`)을 담는다. `xlsx`·`ods`는 LibreOffice로 쪽을 만들어도 시트 탭 흐름 보기를 함께 담는다(복사 방지 `raster` 제외).
-- **LibreOffice가 없거나 끈 경우**: `soffice`가 없거나 `DOCENGINE_OFFICE_RENDERER=none`이면 docx·pptx·odt·odp·xlsx·ods는 변환이 성공하고 문서 구조·markdown·청크는 그대로 나오며, 쪽 보기만 경고 `RENDER_DEGRADED`와 함께 흐름 보기로 바뀐다(인쇄 영역이 없는 xlsx·ods는 경고 없이 흐름 보기). doc·ppt·xls는 `MISSING_COMPONENT`로 끝난다.
+- **흐름 보기**: 쪽 모델이 없는 문서는 쪽 SVG 대신 정적 HTML(`flow.html`)·스타일시트(`flow.css`)와 흐름 보기 그림(`images/*`)을 담는다. `xlsx`·`ods`·`csv`는 LibreOffice로 쪽을 만들어도 시트 탭 흐름 보기를 함께 담는다(복사 방지 `raster` 제외).
+- **LibreOffice가 없거나 끈 경우**: `soffice`가 없거나 `DOCENGINE_OFFICE_RENDERER=none`이면 docx·pptx·odt·odp·xlsx·ods는 변환이 성공하고 문서 구조·markdown·청크는 그대로 나오며, 쪽 보기만 경고 `RENDER_DEGRADED`와 함께 흐름 보기로 바뀐다(인쇄 영역이 없는 xlsx·ods는 경고 없이 흐름 보기). txt·html·md·csv는 흐름 보기가 원본을 잃지 않는 본래 보기이므로, 시도할 조판 백엔드가 하나도 없으면(`soffice` 없음이나 `DOCENGINE_OFFICE_RENDERER=none`, Office 변환 노드·상용 엔진 설정도 없음) 경고 없이 흐름 보기만 내고 정본은 0.0.6과 같다. 백엔드가 있는데 조판이 실패하면 오피스 문서처럼 `RENDER_DEGRADED`를 남기고 흐름 보기를 낸다. LibreOffice가 있으면 txt·html·md·csv도 조판 시간이 들며(160쪽 txt 한 건이 약 7초), 끄려면 `DOCENGINE_OFFICE_RENDERER=none`을 준다. doc·ppt·xls는 `MISSING_COMPONENT`로 끝난다.
 - **암호 문서**: 암호가 없거나 틀리면 `ENCRYPTED`로 끝난다. 한글 배포용 문서인지는 메타데이터에 표시한다.
 
 구성 요소가 빠졌을 때의 동작:
 
 | 없는 것 | 영향받는 형식·기능 | 동작 |
 |---|---|---|
-| LibreOffice 없음(`soffice` 미설치) 또는 `DOCENGINE_OFFICE_RENDERER=none` | docx, pptx, odt, odp, xlsx, ods의 쪽 보기 | 변환은 성공한다. 정본에 `RENDER_DEGRADED` 경고를 남기고 쪽 대신 흐름 보기만 낸다(인쇄 영역이 없는 xlsx·ods는 경고 없이 흐름 보기) |
+| LibreOffice 없음(`soffice` 미설치) 또는 `DOCENGINE_OFFICE_RENDERER=none` | docx, pptx, odt, odp, xlsx, ods, txt, html, md, csv의 쪽 보기 | 변환은 성공한다. 오피스 문서는 정본에 `RENDER_DEGRADED` 경고를 남기고 쪽 대신 흐름 보기만 낸다(인쇄 영역이 없는 xlsx·ods는 경고 없이 흐름 보기). txt·html·md·csv는 경고 없이 흐름 보기만 낸다 |
 | LibreOffice | doc, ppt, xls | `MISSING_COMPONENT` |
 | `pdf`·`md`·`image` extras | pdf, md, 이미지 | 그 형식만 `MISSING_COMPONENT` |
 | OCR 모델 폴더(`DOCENGINE_OCR_MODEL_DIR`) | 이미지 | `image` extras가 있어도 `MISSING_COMPONENT` |
@@ -121,7 +121,7 @@
 | 1 | `head.json` | 패키지·스키마 판, 원본 해시, 첫 쪽 크기. 변환 서버 응답은 `parse_signature`·문서별 `view_signature`(`:fl2`·`:lo<판>` 접미사 포함)·`package_encoding`을 함께 싣는다 |
 | 2~4 | `pages/NNNN.svg`, `images/<sha256>.<확장자>`, `thumbs/` | 쪽 SVG와 그림(같은 그림은 한 번, `image_format=webp`로 축소 가능), 썸네일(래스터 함수, 곧 쪽을 PNG로 그리는 함수를 줄 때만) |
 | 5 | `text/NNNN.json` | 글 층. 글자 구간마다 요소 id와 위치 상자 |
-| 6 | `flow.html`, `flow.css`, 흐름 보기 그림 (선택) | 쪽 모델이 없는 문서와 `xlsx`·`ods`(쪽이 있어도 동봉, `raster` 제외)의 흐름 보기 HTML·스타일시트·참조 그림. 시트가 둘 이상이면 JavaScript 없는 CSS 라디오 탭을 낸다 |
+| 6 | `flow.html`, `flow.css`, 흐름 보기 그림 (선택) | 쪽 모델이 없는 문서와 `xlsx`·`ods`·`csv`(쪽이 있어도 동봉, `raster` 제외)의 흐름 보기 HTML·스타일시트·참조 그림. 시트가 둘 이상이면 JavaScript 없는 CSS 라디오 탭을 낸다 |
 | 7 | `search.json` | 문서 안 검색 색인 |
 | 8 | `canonical.json` | 정본(`include_canonical=False`로 뺀다) |
 | 9 | `chunks.json` (선택) | 변환 서버 `outputs`에 `chunks`를 함께 줄 때 담는 청크 JSON |
@@ -130,8 +130,8 @@
 
 - 머리와 첫 쪽이 맨 앞에 와서, 서버는 변환이 끝나기 전에 쪽을 내보내고 뷰어는 첫 쪽부터 그린다.
 - 32바이트 키를 주면 파일마다 AES-256-GCM으로 암호화한다. 복사를 막을 문서는 쪽 PNG만 담는 래스터(raster) 방식으로 만든다.
-- 변환 서버에서는 `package_encoding=gzip`으로 항목별 gzip 압축(`head.json`·`complete.json`·`error.json`·`images/*` 제외)을 켜고 `open_package`로 복호화·해제·색인 검증을 함께 할 수 있다. 기본 뷰어(`viewer/`)는 `identity`와 `gzip`·암호화 패키지를 모두 열고, 흐름 보기 그림과 `flow.css`를 적용하며, 쪽과 흐름 보기가 함께 있는 `xlsx`·`ods`에서 보기 전환을 지원한다.
-- 쪽 모델이 없는 문서와 `xlsx`·`ods`(비래스터)는 `flow.html`·`flow.css`와 흐름 보기 그림을 담는다.
+- 변환 서버에서는 `package_encoding=gzip`으로 항목별 gzip 압축(`head.json`·`complete.json`·`error.json`·`images/*` 제외)을 켜고 `open_package`로 복호화·해제·색인 검증을 함께 할 수 있다. 기본 뷰어(`viewer/`)는 `identity`와 `gzip`·암호화 패키지를 모두 열고, 흐름 보기 그림과 `flow.css`를 적용하며, 쪽과 흐름 보기가 함께 있는 `xlsx`·`ods`·`csv`에서 보기 전환을 지원한다.
+- 쪽 모델이 없는 문서와 `xlsx`·`ods`·`csv`(비래스터)는 `flow.html`·`flow.css`와 흐름 보기 그림을 담는다.
 
 ## 설치
 
@@ -156,7 +156,7 @@ uv sync --all-extras
 | `server` | starlette, uvicorn, python-multipart, cryptography | 변환 서버, 뷰 패키지 암호화 |
 | `bench` | playwright, pymupdf, pyyaml | 점수판 전용(배포물에 넣지 않음) |
 
-docx·pptx·xlsx·ODF·html·txt·csv는 extras 없이 읽는다. 오피스 형식의 쪽 보기와 doc·ppt·xls에는 LibreOffice가 따로 필요하다.
+docx·pptx·xlsx·ODF·html·txt·csv는 extras 없이 읽는다. 오피스 형식과 txt·html·md·csv의 쪽 보기, doc·ppt·xls에는 LibreOffice가 따로 필요하다.
 
 ### OCR 모델 받기
 
@@ -292,7 +292,7 @@ docker build --network none --build-arg INCLUDE_LIBREOFFICE=1 --build-arg INCLUD
 - 기반에 perl이 없으면 묶음의 `perl-base`를 먼저 깔고, `.deb` 설치와 `perl-base` 제거를 한 `RUN` 안에서 끝낸 뒤 최종 단계가 파일 시스템을 한 층으로 편다. 그래서 두 기반 모두 완성 이미지의 최종 파일 시스템과 모든 층에 perl이 없다. 기반 층을 나눠 쓰지 못하므로 이미지마다 기반 층(약 178 MB)을 더 받는다.
 - 묶음에는 확장자 없는 파일이 최상위 `Dockerfile` 하나뿐이고(해시 목록은 `SHA256SUMS.txt`), 시스템 `libxml2` `.deb`는 넣지 않는다(LibreOffice는 내장 `libxml2.so.16`을 쓴다). 사내 반입 검사 정책에 맞춘 구성이며 규칙과 근거는 [docs/ops/README.md](docs/ops/README.md) 1.1절에 있다.
 - `--server-image` 묶음에는 기반 이미지와 관계없이 `perl-base` `.deb`가 들어간다. 사내 반입 검사가 이 `.deb`를 막으면 같은 묶음은 반입할 수 없으므로 완성 이미지를 반입한다.
-- `INCLUDE_LIBREOFFICE=0`으로 빌드하면 LibreOffice·글꼴 층이 빠지고 오피스 쪽 보기가 `RENDER_DEGRADED`로 동작한다.
+- `INCLUDE_LIBREOFFICE=0`으로 빌드하면 LibreOffice·글꼴 층이 빠지고 오피스 쪽 보기가 `RENDER_DEGRADED`로 동작한다. txt·html·md·csv는 경고 없이 흐름 보기만 낸다.
 - 한 명령 검증은 `deploy/verify.sh`다(`BASE_IMAGE` 환경 변수로 기반을 바꾸고, `docker save`로 모든 층 tar의 perl-base 파일을 검사한다). 인스턴스당 메모리 산정식, 여러 인스턴스 운영 조건, 경보와 로그, 업그레이드·되돌리기는 [docs/ops/README.md](docs/ops/README.md)에 있다.
 
 ## docparse 0.4.0 호환 계층
