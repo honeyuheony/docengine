@@ -15,6 +15,7 @@ from docengine.engines.hwp_layout import Page as ScenePage
 from docengine.engines.hwp_layout import RenderOptions, render_pages
 from docengine.engines.hwpx.document import HwpxNode, HwpxSource, open_hwpx, read_source
 from docengine.engines.hwpx.hwp_document import synthesize
+from docengine.engines.limits import HWPX_LAYOUT_CHARS_PER_PARAGRAPH, HWPX_LAYOUT_MAX_CHARS
 from docengine.errors import ParseError, WarningCode
 from docengine.model import (
     Anchor,
@@ -44,8 +45,28 @@ class _Layout:
     unsupported: tuple[tuple[str, int], ...] = ()
 
 
+def _too_large_to_lay_out(source: HwpxSource) -> str:
+    """조판 시간·메모리가 문단 수와 글자 수에 비례하므로 그 둘로 크기를 본다. 기준 안이면 빈 문자열, 넘으면 이유다."""
+    paragraphs = chars = 0
+    for _, root in source.sections:
+        for element in root.iter():
+            if element.tag == "p":
+                paragraphs += 1
+            elif element.tag == "t":
+                chars += sum(map(len, element.itertext()))
+    size = chars + paragraphs * HWPX_LAYOUT_CHARS_PER_PARAGRAPH
+    if size <= HWPX_LAYOUT_MAX_CHARS:
+        return ""
+    return (
+        f"문서가 커서 조판하지 않는다(문단 {paragraphs:,}개·글자 {chars:,}자, "
+        f"글자 환산 크기 {size:,} > 기준 {HWPX_LAYOUT_MAX_CHARS:,})"
+    )
+
+
 def _lay_out(archive: zipfile.ZipFile, source: HwpxSource, ctx: EngineContext) -> _Layout:
     """hwp5 레코드로 옮겨 조판한다. 쪽은 끝까지 조판한 뒤에만 돌려주므로 중간에 실패하면 흐름 보기로 돌아갈 수 있다."""
+    if too_large := _too_large_to_lay_out(source):
+        return _Layout(None, too_large)
     try:
         synthesized = synthesize(archive, ctx.guard, source)
         if not synthesized.has_page_definition:

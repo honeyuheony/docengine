@@ -29,7 +29,7 @@ _FALSE_VALUES = frozenset({"0", "false"})
 _ZIP_CHUNK = 1 << 16
 #: 측정함(2026-12-15, BMP 10장 247.94MiB hwpx·outputs=package,chunks·image_format=webp 실서버 측정):
 #: 작업자 VmPeak 835.49MiB·VmHWM 603.48MiB, 서버 본체 VmPeak 570.92MiB·VmHWM 413.82MiB로
-#: hwpx 작업자 RLIMIT_AS(2,048MiB)의 절반 이하를 유지하면서 서버 요청 상한(100MiB)의 2.5배 이상을 수용한다.
+#: hwpx 작업자 RLIMIT_AS(측정 당시 2,048MiB, 쪽 조판을 넣으며 6,144MiB)의 절반 이하를 유지하면서 서버 요청 상한(100MiB)의 2.5배 이상을 수용한다.
 _MAX_PICTURE_BYTES = 256 << 20
 ImageEmitter = Callable[[str, bytes, str], None]
 #: hp:t 안의 빈 요소 → hwp5 문단 글의 같은 글자(탭 9, 줄바꿈 10, 하이픈 24, 묶음 빈칸 30, 고정폭 빈칸 31).

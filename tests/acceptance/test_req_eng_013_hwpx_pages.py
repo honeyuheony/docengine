@@ -340,6 +340,56 @@ def test_hwpx_without_page_definition_keeps_the_flow_view_and_says_why() -> None
     assert "flow.html" in dict(api.build_package(hwpx.canonical, hwpx.images))
 
 
+def three_paragraphs(last_text: str) -> bytes:
+    more = "".join(
+        f'<hp:p id="{index}" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>{text}</hp:t></hp:run></hp:p>'
+        for index, text in enumerate(("나" * 10, last_text), 1)
+    )
+    return hwpx_bytes(section_xml(f"<hp:t>{'가' * 10}</hp:t>", more))
+
+
+def synthesis_is_forbidden(*_arguments: object) -> None:
+    raise MemoryError("기준을 넘은 문서를 hwp5 레코드로 옮기면 안 된다")
+
+
+def test_hwpx_whose_size_equals_the_layout_limit_is_laid_out_on_a_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 글자 환산 크기 = 글자 30자 + 문단 3개 × 20 = 90
+    monkeypatch.setattr("docengine.engines.hwpx.engine.HWPX_LAYOUT_MAX_CHARS", 90, raising=False)
+
+    hwpx = Converted(three_paragraphs("다" * 10))
+
+    assert len(hwpx.emitted_pages) == 1 and hwpx.canonical.warnings == ()
+    assert drawn_text(hwpx.canonical) == "가" * 10 + "나" * 10 + "다" * 10
+
+
+def test_hwpx_one_character_over_the_layout_limit_keeps_the_flow_view_and_says_the_sizes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("docengine.engines.hwpx.engine.HWPX_LAYOUT_MAX_CHARS", 90, raising=False)
+    monkeypatch.setattr("docengine.engines.hwpx.engine.synthesize", synthesis_is_forbidden, raising=False)
+
+    hwpx = Converted(three_paragraphs("다" * 11))
+
+    assert hwpx.emitted_pages == [] and hwpx.canonical.pages == ()
+    assert [warning.code for warning in hwpx.canonical.warnings] == [WarningCode.RENDER_DEGRADED]
+    message = hwpx.canonical.warnings[0].message
+    assert "문단 3개" in message and "글자 31자" in message and "크기 91" in message and "기준 90" in message
+    texts = [element.text for element in iter_all_elements(hwpx.canonical.document) if element.text]
+    assert texts == ["가" * 10, "나" * 10, "다" * 11]
+    assert "flow.html" in dict(api.build_package(hwpx.canonical, hwpx.images))
+
+
+def test_empty_paragraphs_count_toward_the_layout_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("docengine.engines.hwpx.engine.HWPX_LAYOUT_MAX_CHARS", 90, raising=False)
+    monkeypatch.setattr("docengine.engines.hwpx.engine.synthesize", synthesis_is_forbidden, raising=False)
+    empty = '<hp:p id="{0}" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"/></hp:p>'
+
+    hwpx = Converted(hwpx_bytes(section_xml("", "".join(empty.format(index) for index in range(1, 5)))))
+
+    assert hwpx.emitted_pages == []
+    assert "문단 5개" in hwpx.canonical.warnings[0].message and "글자 0자" in hwpx.canonical.warnings[0].message
+
+
 def test_layout_failure_after_the_first_page_keeps_the_flow_view_and_emits_no_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
