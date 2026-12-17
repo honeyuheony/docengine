@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import posixpath
@@ -94,7 +95,7 @@ def _text_of(t_element: ElementTree.Element) -> str:
 
 def _paragraph_parts(paragraph: ElementTree.Element) -> tuple[str, list[ElementTree.Element], list[str]]:
     """문단 글, hwp5 CTRL_HEADER가 되는 컨트롤, 공백 아닌 글자를 담은 run의 charPrIDRef."""
-    raw: list[str] = []
+    pieces: list[str] = []
     controls: list[ElementTree.Element] = []
     shapes: list[str] = []
     for run in _children(paragraph, "run"):
@@ -102,14 +103,15 @@ def _paragraph_parts(paragraph: ElementTree.Element) -> tuple[str, list[ElementT
             name = _local(child)
             if name == "t":
                 piece = _text_of(child)
-                raw.append(piece)
+                # 글 규칙은 글자마다 따로 바꾸는 표라, 조각마다 바꿔 이은 글이 통째로 바꾼 글과 같다.
+                pieces.append(plain_paragraph_text(piece))
                 if piece.strip():
                     shapes.append(run.get("charPrIDRef", ""))
             elif name == "ctrl":
                 controls.extend(c for c in child if _local(c) not in _INLINE_CONTROLS)
             else:
                 controls.append(child)
-    return plain_paragraph_text("".join(raw)), controls, shapes
+    return "".join(pieces), controls, shapes
 
 
 class _ElementTreeCollector:
@@ -222,7 +224,7 @@ def _picture_item_id(pic: ElementTree.Element) -> str | None:
     return None
 
 
-def _picture_budget_bytes(guard: LimitGuard) -> int:
+def picture_budget_bytes(guard: LimitGuard) -> int:
     """BinData 그림 누적 해제 바이트 상한. XML 48MiB 상한과 분리해 ZIP 전체 상한과 그림 상한 중 작은 값을 쓴다."""
     zip_budget = (
         guard.limits.max_zip_expanded_bytes
@@ -230,6 +232,40 @@ def _picture_budget_bytes(guard: LimitGuard) -> int:
         else guard.limits.max_expanded_bytes
     )
     return min(zip_budget, _MAX_PICTURE_BYTES)
+
+
+def read_member_within(
+    archive: zipfile.ZipFile, guard: LimitGuard, part: str, remaining: int
+) -> tuple[bytes | None, int]:
+    """부품을 remaining 바이트 안에서 읽는다. (바이트, 예산에서 뺄 바이트 수)이고 넘으면 바이트 자리가 None이다."""
+    if remaining <= 0:
+        return None, 0
+    info = archive.getinfo(part)
+    if info.file_size > remaining:
+        return None, 0
+    declared = info.file_size
+    buf = bytearray(declared)
+    read_bytes = 0
+    with archive.open(info) as member:
+        while chunk := member.read(_ZIP_CHUNK):
+            guard.check_time()
+            next_bytes = read_bytes + len(chunk)
+            if next_bytes > remaining:
+                # 선언 크기를 속인 멤버가 반복해서 CPU·메모리를 쓰지 않도록 실제 읽은 바이트를 예산에 반영한다.
+                buf.clear()
+                return None, next_bytes
+            if next_bytes <= declared:
+                buf[read_bytes:next_bytes] = chunk
+            else:
+                if read_bytes < declared:
+                    del buf[read_bytes:]
+                buf += chunk
+            read_bytes = next_bytes
+    if read_bytes < declared:
+        del buf[read_bytes:]
+    raw = bytes(buf)
+    buf.clear()
+    return raw, read_bytes
 
 
 class _PictureStore:
@@ -248,43 +284,15 @@ class _PictureStore:
         self._guard = guard
         self._manifest = manifest
         self._emit_image = emit_image
-        self._image_budget = _picture_budget_bytes(guard)
+        self._image_budget = picture_budget_bytes(guard)
         self._image_bytes = 0
         self._by_part: dict[str, str | None] = {}
         self._emitted_refs: set[str] = set()
 
     def _read_member(self, part: str) -> bytes | None:
         """선언 크기 선검사와 64KiB 스트리밍 누적으로 그림 예산 초과 시 해당 그림만 생략한다."""
-        remaining = self._image_budget - self._image_bytes
-        if remaining <= 0:
-            return None
-        info = self._archive.getinfo(part)
-        if info.file_size > remaining:
-            return None
-        declared = info.file_size
-        buf = bytearray(declared)
-        read_bytes = 0
-        with self._archive.open(info) as member:
-            while chunk := member.read(_ZIP_CHUNK):
-                self._guard.check_time()
-                next_bytes = read_bytes + len(chunk)
-                if next_bytes > remaining:
-                    # 선언 크기를 속인 멤버가 반복해서 CPU·메모리를 쓰지 않도록 실제 읽은 바이트를 예산에 반영한다.
-                    self._image_bytes += next_bytes
-                    buf.clear()
-                    return None
-                if next_bytes <= declared:
-                    buf[read_bytes:next_bytes] = chunk
-                else:
-                    if read_bytes < declared:
-                        del buf[read_bytes:]
-                    buf += chunk
-                read_bytes = next_bytes
-        self._image_bytes += read_bytes
-        if read_bytes < declared:
-            del buf[read_bytes:]
-        raw = bytes(buf)
-        buf.clear()
+        raw, spent = read_member_within(self._archive, self._guard, part, self._image_budget - self._image_bytes)
+        self._image_bytes += spent
         return raw
 
     def resolve(self, item_id: str | None) -> str | None:
@@ -450,8 +458,7 @@ def _all_text(node: HwpxNode) -> Iterator[str]:
         yield from _all_text(child)
 
 
-def _header_styles(archive: zipfile.ZipFile, guard: LimitGuard) -> _HeaderStyles:
-    header = _parsed_part(archive, "Contents/header.xml", guard)
+def _header_styles(header: ElementTree.Element) -> _HeaderStyles:
     levels: dict[str, int] = {}
     char_shapes: dict[str, tuple[float, bool]] = {}
     style_names: dict[str, str] = {}
@@ -486,18 +493,24 @@ def _check_xml_declared_size(archive: zipfile.ZipFile, guard: LimitGuard) -> Non
         )
 
 
-def read_tree(data: bytes, guard: LimitGuard | None = None, emit_image: ImageEmitter | None = None) -> HwpxTree:
-    """guard가 없으면 hwpx 기본 상한으로 센다. 부품을 상한 없이 통째로 풀지 않기 위해서다."""
-    guard = guard or LimitGuard(DEFAULT_LIMITS[FormatCode.HWPX])
+@contextlib.contextmanager
+def open_hwpx(data: bytes, guard: LimitGuard) -> Iterator[zipfile.ZipFile]:
     try:
         archive = open_zip_archive(data, guard.limits)
     except zipfile.BadZipFile as error:
         raise ParseError(ErrorCode.CORRUPT, f"hwpx ZIP을 읽지 못했다: {error}") from error
     with archive:
         _check_xml_declared_size(archive, guard)
+        yield archive
+
+
+def read_tree(data: bytes, guard: LimitGuard | None = None, emit_image: ImageEmitter | None = None) -> HwpxTree:
+    """guard가 없으면 hwpx 기본 상한으로 센다. 부품을 상한 없이 통째로 풀지 않기 위해서다."""
+    guard = guard or LimitGuard(DEFAULT_LIMITS[FormatCode.HWPX])
+    with open_hwpx(data, guard) as archive:
         names = frozenset(archive.namelist())
         pictures = _PictureStore(archive, names, guard, _manifest_items(archive, names, guard), emit_image)
-        builder = _TreeBuilder(_header_styles(archive, guard), pictures)
+        builder = _TreeBuilder(_header_styles(_parsed_part(archive, "Contents/header.xml", guard)), pictures)
         body = [
             HwpxNode(
                 address.hwp_section(number),
