@@ -994,41 +994,50 @@ def with_spanning_cells_split(grid: Grid, glyphs: Sequence[PlacedGlyph]) -> Grid
     return _grid_of_cells(grid.xs, grid.ys, cells)
 
 
+def _column_merged_into_left_cells(
+    xs: Sequence[float], cells: Sequence[GridCell], col: int, points: Sequence[tuple[float, float]]
+) -> tuple[list[float], list[GridCell]] | None:
+    """col 열만 차지한 칸이 모두 비었고 왼쪽 칸과 행 나눔이 같으면 왼쪽 칸에 합친 (열 경계, 칸)을 돌려준다."""
+    cell_at = {(row, c): index for index, cell in enumerate(cells) for row, c in _positions(cell)}
+    own = [index for index, cell in enumerate(cells) if cell.col == col]
+    lefts = {index: cell_at[(cells[index].row, col - 1)] for index in own}
+    if any(
+        cells[index].col_span > 1
+        or _has_point(cells[index].box, points)
+        or (cells[lefts[index]].row, cells[lefts[index]].row_span) != (cells[index].row, cells[index].row_span)
+        for index in own
+    ):
+        return None
+    merged = {
+        lefts[index]: replace(
+            cells[lefts[index]],
+            col_span=cells[lefts[index]].col_span + 1,
+            box=(*cells[lefts[index]].box[:2], *cells[index].box[2:]),
+            borders=replace(cells[lefts[index]].borders, right=cells[index].borders.right),
+        )
+        for index in own
+    }
+    kept = [merged.get(index, cell) for index, cell in enumerate(cells) if index not in own]
+    shifted = [
+        replace(
+            cell,
+            col=cell.col - (cell.col > col),
+            col_span=cell.col_span - (cell.col < col < cell.col + cell.col_span),
+        )
+        for cell in kept
+    ]
+    return [*xs[:col], *xs[col + 1 :]], shifted
+
+
 def _empty_narrow_columns_merged(grid: Grid, points: Sequence[tuple[float, float]]) -> Grid:
     """글이 없는 좁은 열을 왼쪽 열에 합친다. 그 열만 차지한 칸이 모두 비었고 왼쪽 칸과 행 나눔이 같을 때만 합친다."""
     xs, cells = list(grid.xs), list(grid.cells)
     for col in range(len(xs) - 2, 0, -1):
         if xs[col + 1] - xs[col] >= _MAX_EMPTY_COLUMN_PT:
             continue
-        cell_at = {(row, c): index for index, cell in enumerate(cells) for row, c in _positions(cell)}
-        own = [index for index, cell in enumerate(cells) if cell.col == col]
-        lefts = {index: cell_at[(cells[index].row, col - 1)] for index in own}
-        if any(
-            cells[index].col_span > 1
-            or _has_point(cells[index].box, points)
-            or (cells[lefts[index]].row, cells[lefts[index]].row_span) != (cells[index].row, cells[index].row_span)
-            for index in own
-        ):
-            continue
-        merged = {
-            lefts[index]: replace(
-                cells[lefts[index]],
-                col_span=cells[lefts[index]].col_span + 1,
-                box=(*cells[lefts[index]].box[:2], *cells[index].box[2:]),
-                borders=replace(cells[lefts[index]].borders, right=cells[index].borders.right),
-            )
-            for index in own
-        }
-        kept = [merged.get(index, cell) for index, cell in enumerate(cells) if index not in own]
-        cells = [
-            replace(
-                cell,
-                col=cell.col - (cell.col > col),
-                col_span=cell.col_span - (cell.col < col < cell.col + cell.col_span),
-            )
-            for cell in kept
-        ]
-        del xs[col]
+        merged = _column_merged_into_left_cells(xs, cells, col, points)
+        if merged is not None:
+            xs, cells = merged
     if len(xs) == len(grid.xs):
         return grid
     return _grid_of_cells(tuple(xs), grid.ys, cells)
