@@ -22,7 +22,7 @@ from docengine.engines.image.page_model import (
     paragraphs_of_lines,
     text_from_lines,
 )
-from docengine.engines.pdf.tables import Grid, grids_from_rules, grids_with_text, table_element
+from docengine.engines.pdf.tables import Grid, GridCell, grids_from_rules, grids_with_text, table_element
 from docengine.model import Box, Element, GlyphRun
 from docengine.model.address import page_block, page_cell, page_cell_paragraph
 
@@ -53,6 +53,25 @@ _FIRST_TABLE_BLOCK = 1_000_000
 _MIN_HIDDEN_ROWS = 3
 _MIN_HIDDEN_ROW_CELLS = 3
 _HIDDEN_ROW_PITCH = 0.9
+#: 이미지 엔진만: 점선은 _MAX_DOT_GAP 화소 이하 틈으로 이어지는 짧은 점이 _MIN_DOTS개 이상이고, 점·틈 길이의 _MIN_EVEN_DOT_SHARE 이상이 중앙값 ±_DOT_SPREAD다.
+#: 측정함: parse-gold 한국어 보도자료 머리 표의 점선은 점 1~2화소·틈 1~2화소, hwpctl 표는 점 2화소·틈 1~2화소(실선과 만나는 곳만 길어짐), kr_156369125는 대시 5화소·틈 2화소였다.
+#: 저장 OCR 줄 개발 측정: _MIN_DOTS 6·12, _MIN_EVEN_DOT_SHARE 0.7·0.9에서 parse-gold와 표본 밖 세 세트 값이 8·0.8과 같았다. 틈 2화소는 200dpi 기준이고 다른 해상도로는 측정하지 않았다.
+_MAX_DOT_GAP = 2
+_MAX_DOT_LENGTH = 6
+_DOT_SPREAD = 1
+_MIN_DOTS = 8
+_MIN_EVEN_DOT_SHARE = 0.8
+#: 선 끝·교차 맞춤 허용 거리. 검증 안 됨: 1화소 선의 상자 흔들림(0.4~0.8pt)에 여유를 둔 값이다.
+_OPEN_SIDE_SNAP_PT = 2.0
+#: 옆선 없는 띠로 보는 가로선 폭의 하한(쪽 폭 비율). 측정함: 한국어 서식·보도자료 머리 상자의 띠는 쪽 폭의 약 80%, 표본 밖 「CONTENTS」 button 그림은 12%였다. 0.25·0.5에서도 값이 같았다.
+_MIN_OPEN_BAND_WIDTH = 1 / 3
+#: 겹줄로 나뉜 서식 구역을 한 표로 잇는 틈 상한. 측정함: law_18453497 겹줄 틈은 2.9~3.1pt, 정답이 따로 본 law_17649223 머리 띠와 아래 칸 사이는 5.4pt였다(6pt로 올리면 한국어 표 0.616 → 0.582).
+_MAX_STACKED_GAP_PT = 4.0
+#: 글이 적어 버려진 격자를 빈 서식 표로 되살리는 조건. 검증 안 됨: 칸 수 6·행 수 2는 고른 값이고, 행 수 2는 한 행 막대그래프 격자를 빼려고 넣었다.
+#: 측정함: 머리 행이 찬 비율 하한 0.4·0.8에서 parse-gold와 표본 밖 세 세트 값이 0.6과 같았다.
+_MIN_FORM_CELLS = 6
+_MIN_FORM_ROWS = 2
+_MIN_FORM_HEADER_SHARE = 0.6
 
 
 @dataclass(frozen=True)
@@ -116,8 +135,55 @@ def _faint_rule_pixels(gray: Any, side: int) -> Any:
     return found
 
 
+def _dotted_rule_pixels(gray: Any, side: int, min_length: int) -> Any:
+    """행 방향 점선 화소. 양옆(행 번호 ±side)보다 밝기가 낮은 짧은 점이 고른 간격으로 되풀이되는 구간을 이어 칠한다."""
+    import numpy as np
+
+    height = gray.shape[0]
+    found = np.zeros(gray.shape, dtype=bool)
+    for top in range(0, height, _FAINT_STRIP_ROWS):
+        rows = np.arange(top, min(height, top + _FAINT_STRIP_ROWS))
+        middle = gray[rows].astype(np.int16)
+        lighter = np.minimum(gray[np.maximum(rows - side, 0)], gray[np.minimum(rows + side, height - 1)]).astype(
+            np.int16
+        )
+        dots = (middle < _FAINT_LEVEL) & (lighter - middle >= _FAINT_CONTRAST)
+        for row, start, end in _runs_in_rows(_close_gaps(dots, _MAX_DOT_GAP), min_length):
+            if _evenly_dotted(dots[row, start:end]):
+                found[top + row, start:end] = True
+    return found
+
+
+def _close_gaps(mask: Any, gap: int) -> Any:
+    """행마다 gap 화소 이하의 빈틈을 메운다."""
+    import numpy as np
+
+    closed = mask.copy()
+    for width in range(1, gap + 1):
+        for offset in range(1, width + 1):
+            closed[:, offset : mask.shape[1] - width - 1 + offset] |= mask[:, : -width - 1] & mask[:, width + 1 :]
+    return np.asarray(closed)
+
+
+def _evenly_dotted(segment: Any) -> bool:
+    """짧은 점이 _MIN_DOTS개 이상이고 점 길이와 틈 길이가 대부분 중앙값 근처다. 실선과 만나는 점은 길어져 일부를 허용한다."""
+    import numpy as np
+
+    edges = np.flatnonzero(np.diff(np.concatenate(([0], segment.astype(np.int8), [0]))))
+    starts, ends = edges[::2], edges[1::2]
+    if len(starts) < _MIN_DOTS:
+        return False
+    dots = ends - starts
+    gaps = starts[1:] - ends[:-1]
+    if np.median(dots) > _MAX_DOT_LENGTH:
+        return False
+    even_dots = np.abs(dots - np.median(dots)) <= _DOT_SPREAD
+    even_gaps = np.abs(gaps - np.median(gaps)) <= _DOT_SPREAD
+    return bool(even_dots.mean() >= _MIN_EVEN_DOT_SHARE and even_gaps.mean() >= _MIN_EVEN_DOT_SHARE)
+
+
 def find_rules(picture: PillowImage, scale: PageScale, faint: bool = False) -> tuple[list[Box], list[Box]]:
-    """그림의 가로선·세로선을 쪽 좌표 상자로 찾는다. faint면 어둡기 문턱 밖 회색 얇은 선도 찾는다."""
+    """그림의 가로선·세로선을 쪽 좌표 상자로 찾는다. faint면 어둡기 문턱 밖 회색 얇은 선과 점선도 찾는다."""
     import numpy as np
 
     gray = np.asarray(picture.convert("L"))
@@ -126,6 +192,9 @@ def find_rules(picture: PillowImage, scale: PageScale, faint: bool = False) -> t
     if faint:
         along_rows = _faint_rule_pixels(gray, max(1, round(_FAINT_SIDE_PT / scale.y)))
         along_rows |= dark
+        along_rows |= _dotted_rule_pixels(
+            gray, max(1, round(_FAINT_SIDE_PT / scale.y)), int(_MIN_RULE_LENGTH_PT / scale.x)
+        )
     horizontal = _rules_of_runs(
         _runs_in_rows(along_rows, int(_MIN_RULE_LENGTH_PT / scale.x)), max(1, int(_MAX_RULE_THICKNESS_PT / scale.y))
     )
@@ -134,6 +203,9 @@ def find_rules(picture: PillowImage, scale: PageScale, faint: bool = False) -> t
     if faint:
         along_columns = _faint_rule_pixels(gray.T, max(1, round(_FAINT_SIDE_PT / scale.x)))
         along_columns |= dark.T
+        along_columns |= _dotted_rule_pixels(
+            gray.T, max(1, round(_FAINT_SIDE_PT / scale.x)), int(_MIN_RULE_LENGTH_PT / scale.y)
+        )
     turned = _rules_of_runs(
         _runs_in_rows(along_columns, int(_MIN_RULE_LENGTH_PT / scale.y)),
         max(1, int(_MAX_RULE_THICKNESS_PT / scale.x)),
@@ -184,6 +256,138 @@ def _inside_any(line: OcrLine, grids: Sequence[Grid], scale: PageScale) -> bool:
     return any(grid.box[0] <= x <= grid.box[2] and grid.box[1] <= y <= grid.box[3] for grid in grids)
 
 
+def _open_side_rules(horizontal: Sequence[Box], vertical: Sequence[Box], page_width: float) -> list[Box]:
+    """안쪽 세로선이 위아래 가로선을 잇는데 두 가로선의 같은 끝에 세로선이 없으면(옆선 없는 서식) 그 끝에 세로선을 더한다."""
+    added: list[Box] = []
+    spans = [h for h in _collinear_joined(horizontal) if h[2] - h[0] >= page_width * _MIN_OPEN_BAND_WIDTH]
+
+    def touching(y: float, x: float) -> list[Box]:
+        return [h for h in spans if abs((h[1] + h[3]) / 2 - y) <= _OPEN_SIDE_SNAP_PT and h[0] < x < h[2]]
+
+    def has_side(x: float, top: float, bottom: float) -> bool:
+        return any(
+            abs((v[0] + v[2]) / 2 - x) <= _OPEN_SIDE_SNAP_PT
+            and v[1] <= top + _OPEN_SIDE_SNAP_PT
+            and v[3] >= bottom - _OPEN_SIDE_SNAP_PT
+            for v in [*vertical, *added]
+        )
+
+    for rule in vertical:
+        x = (rule[0] + rule[2]) / 2
+        for upper in touching(rule[1], x):
+            for lower in touching(rule[3], x):
+                top, bottom = (upper[1] + upper[3]) / 2, (lower[1] + lower[3]) / 2
+                for end in (0, 2):
+                    if abs(upper[end] - lower[end]) > _OPEN_SIDE_SNAP_PT:
+                        continue
+                    side = (upper[end] + lower[end]) / 2
+                    if not has_side(side, top, bottom):
+                        added.append((side, top, side, bottom))
+    return added
+
+
+def _collinear_joined(horizontal: Sequence[Box]) -> list[Box]:
+    """한 줄 위에서 세로선 자리에 끊긴 가로선 조각을 잇는다(틈 _OPEN_SIDE_SNAP_PT 이하)."""
+    joined: list[Box] = []
+    for rule in sorted(horizontal, key=lambda box: (round((box[1] + box[3]) / 2), box[0])):
+        last = joined[-1] if joined else None
+        if (
+            last is not None
+            and abs((last[1] + last[3]) / 2 - (rule[1] + rule[3]) / 2) <= _OPEN_SIDE_SNAP_PT / 2
+            and rule[0] - last[2] <= _OPEN_SIDE_SNAP_PT
+        ):
+            joined[-1] = (last[0], min(last[1], rule[1]), max(last[2], rule[2]), max(last[3], rule[3]))
+        else:
+            joined.append(rule)
+    return joined
+
+
+def _stacked_grids_joined(grids: Sequence[Grid]) -> list[Grid]:
+    """좌우 끝이 같고 겹줄 간격 안에서 위아래로 맞닿은 격자(겹줄로 구역을 나눈 서식)를 한 표로 잇는다."""
+    joined: list[Grid] = []
+    for grid in sorted(grids, key=lambda each: (each.ys[0], each.xs[0])):
+        above = joined[-1] if joined else None
+        if (
+            above is not None
+            and abs(above.xs[0] - grid.xs[0]) <= _OPEN_SIDE_SNAP_PT
+            and abs(above.xs[-1] - grid.xs[-1]) <= _OPEN_SIDE_SNAP_PT
+            and 0 <= grid.ys[0] - above.ys[-1] <= _MAX_STACKED_GAP_PT
+        ):
+            joined[-1] = _joined(above, grid)
+        else:
+            joined.append(grid)
+    return joined
+
+
+def _joined(above: Grid, below: Grid) -> Grid:
+    xs: list[float] = []
+    for x in sorted([*above.xs, *below.xs]):
+        if not xs or x - xs[-1] > _OPEN_SIDE_SNAP_PT:
+            xs.append(x)
+
+    def column(x: float) -> int:
+        return min(range(len(xs)), key=lambda index: abs(xs[index] - x))
+
+    middle = (above.ys[-1] + below.ys[0]) / 2
+    ys = (*above.ys[:-1], middle, *below.ys[1:])
+    offset = len(above.ys) - 1
+    cells: list[GridCell] = []
+    for grid, first_row in ((above, 0), (below, offset)):
+        for cell in grid.cells:
+            first = column(grid.xs[cell.col])
+            last = column(grid.xs[cell.col + cell.col_span])
+            cells.append(replace(cell, row=cell.row + first_row, col=first, col_span=max(1, last - first)))
+    cells.sort(key=lambda cell: (cell.row, cell.col))
+    positions = {
+        (cell.row + r, cell.col + c): index
+        for index, cell in enumerate(cells)
+        for r in range(cell.row_span)
+        for c in range(cell.col_span)
+    }
+    return Grid((xs[0], *xs[1:-1], xs[-1]), ys, tuple(cells), positions)
+
+
+def _filled_cells(grid: Grid, points: Sequence[tuple[float, float]]) -> set[int]:
+    return {index for x, y in points if (index := grid.cell_index_at(x, y)) is not None}
+
+
+def _dropped_form_grids(
+    candidates: Sequence[Grid], kept: Sequence[Grid], points: Sequence[tuple[float, float]], open_sides: Sequence[Box]
+) -> list[Grid]:
+    """grids_with_text가 버린 격자 가운데 머리 행 칸이 거의 다 찬 빈 서식 표와, 옆선 없는 띠를 안쪽 세로선으로 나눈 한 행 칸."""
+    found: list[Grid] = []
+    for grid in candidates:
+        if any(_overlaps(grid.box, other.box) for other in [*kept, *found]):
+            continue
+        filled = _filled_cells(grid, points)
+        top = [index for index, cell in enumerate(grid.cells) if cell.row == 0]
+        empty_form = (
+            len(grid.cells) >= _MIN_FORM_CELLS
+            and len(grid.ys) - 1 >= _MIN_FORM_ROWS
+            and sum(index in filled for index in top) >= len(top) * _MIN_FORM_HEADER_SHARE
+        )
+        open_band = len(grid.ys) == 2 and len(top) >= 2 and bool(filled) and _has_open_sides(grid, open_sides)
+        if empty_form or open_band:
+            found.append(grid)
+    return found
+
+
+def _has_open_sides(grid: Grid, open_sides: Sequence[Box]) -> bool:
+    def added_at(x: float) -> bool:
+        return any(
+            abs(side[0] - x) <= _OPEN_SIDE_SNAP_PT
+            and side[1] <= grid.ys[0] + _OPEN_SIDE_SNAP_PT
+            and side[3] >= grid.ys[-1] - _OPEN_SIDE_SNAP_PT
+            for side in open_sides
+        )
+
+    return added_at(grid.xs[0]) and added_at(grid.xs[-1])
+
+
+def _overlaps(first: Box, second: Box) -> bool:
+    return first[0] < second[2] and second[0] < first[2] and first[1] < second[3] and second[1] < first[3]
+
+
 def _hides_unruled_rows(grid: Grid, lines: Sequence[OcrLine], scale: PageScale) -> bool:
     """한 행 띠의 모든 칸에 같은 높이로 늘어선 줄이 칸 안 줄 간격보다 넓게 셋 이상 있으면 가로선 없는 행을 품은 격자다."""
     middles: dict[int, list[float]] = {}
@@ -223,15 +427,20 @@ def read_tables(
     more_grids: Callable[[Sequence[OcrLine], PageScale], list[Grid]] | None = None,
     min_ruled_width_lines: float = 0.0,
     faint_rules: bool = False,
+    form_tables: bool = False,
 ) -> PageTables:
-    """more_grids는 그은 선 표 밖 줄(가로선 없는 행을 품은 격자의 줄 포함)에서 선 없는 표 격자를 더 찾고, 폭이 글줄 높이의 min_ruled_width_lines배보다 좁은 그은 선 격자는 버리며, faint_rules면 회색 얇은 선도 쓴다(셋 다 이미지 엔진만 쓴다)."""
+    """more_grids는 그은 선 표 밖 줄(가로선 없는 행을 품은 격자의 줄 포함)에서 선 없는 표 격자를 더 찾고, 폭이 글줄 높이의 min_ruled_width_lines배보다 좁은 그은 선 격자는 버리며, faint_rules면 회색 얇은 선과 점선도 쓰고, form_tables면 옆선 없는 서식·빈 서식·겹줄 구역을 표로 읽는다(넷 다 이미지 엔진만 쓴다)."""
     points = [
         ((line.x[i] + char_right(line, i)) / 2 * scale.x, (line.box[1] + line.box[3]) / 2 * scale.y)
         for line in lines
         for i in range(len(line.text))
     ]
     horizontal, vertical = find_rules(picture, scale, faint=faint_rules)
-    grids = grids_with_text(grids_from_rules(horizontal, vertical), points)
+    open_sides = _open_side_rules(horizontal, vertical, picture.width * scale.x) if form_tables else []
+    candidates = grids_from_rules(horizontal, [*vertical, *open_sides])
+    grids = grids_with_text(candidates, points)
+    if form_tables:
+        grids = _stacked_grids_joined([*grids, *_dropped_form_grids(candidates, grids, points, open_sides)])
     if min_ruled_width_lines and lines:
         line_height = statistics.median(line.box[3] - line.box[1] for line in lines) * scale.y
         grids = [grid for grid in grids if grid.xs[-1] - grid.xs[0] >= line_height * min_ruled_width_lines]

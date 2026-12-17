@@ -324,6 +324,7 @@ def page_text_tables_and_headings(
         ],
         min_ruled_width_lines=_MIN_RULED_TABLE_WIDTH,
         faint_rules=True,
+        form_tables=True,
     )
     columns = column_blocks(found.lines_outside, gray)
     text_lines = [line for column in columns for line in column]
