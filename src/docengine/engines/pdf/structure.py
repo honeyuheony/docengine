@@ -540,17 +540,18 @@ def _side_by_side_ids_on_drawn_pages(
     rows = _side_by_side_rows(elements, {**dict.fromkeys(emphasized, body), **enlarged})
     boxes_of_page = _boxes_by_top(elements) if rows else {}
     excluded: set[str] = set()
-    heading_row_above: list[Element] = []
+    row_above: list[Element] = []
     for row in rows:
         is_heading_row = (
             len(row) <= _MAX_COLUMN_HEADINGS
             and all(enlarged.get(element.id, 0.0) >= body * _COLUMN_HEADING_SIZE_RATIO for element in row)
             and all(_has_text_right_below(element, *boxes_of_page[element.anchors[0].page]) for element in row)
         )
-        if is_heading_row and not _large_text_under_headings(row, heading_row_above, enlarged):
-            heading_row_above = row
-        else:
+        if not is_heading_row or _large_text_under_headings(row, row_above, enlarged):
             excluded.update(element.id for element in row)
+        # 큰 글로 뺀 행도 다음 행의 위 행이 된다. 받아들인 행만 두면 촘촘히 쌓인 행이 한 행 건너 제목이 된다.
+        if is_heading_row:
+            row_above = row
     return excluded
 
 
@@ -579,7 +580,7 @@ def _has_text_right_below(element: Element, tops: Sequence[float], boxes: Sequen
 
 
 def _large_text_under_headings(row: Sequence[Element], above: Sequence[Element], sizes: dict[str, float]) -> bool:
-    """위 단 제목 행 바로 아래에 놓여 왼쪽 끝이 둘 이상 맞고 그 행보다 작지 않은 행이다(제목 아래 크게 쓴 본문)."""
+    """단 제목 꼴의 위 행 바로 아래에 놓여 왼쪽 끝이 둘 이상 맞고 그 행보다 작지 않은 행이다(큰 글로 쓴 본문)."""
     if not above or above[0].anchors[0].page != row[0].anchors[0].page:
         return False
     # 바로 아래의 범위는 단 제목이 아래 글을 이끈다고 보는 범위(_has_text_right_below)와 같다. 본문을 사이에 둔 다음 단 제목 행은 아니다.

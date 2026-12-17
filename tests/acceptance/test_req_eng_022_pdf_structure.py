@@ -950,6 +950,14 @@ def test_req_eng_022_second_row_of_column_headings_further_down_the_page_stays_h
     assert sorted(_page_headings(*lines)) == sorted([*_COLUMN_LABELS, *lower])
 
 
+def test_req_eng_022_rows_stacked_right_under_column_headings_are_not_headings() -> None:
+    lines = []
+    for row in range(5):
+        lines += _row_of(100 + 30 * row, 13, (f"Bed {row} North", f"Bed {row} Middle", f"Bed {row} South"))
+        lines += _row_of(114 + 30 * row, 10, _COLUMN_NOTES)
+    assert sorted(_page_headings(*lines)) == ["Bed 0 Middle", "Bed 0 North", "Bed 0 South"]
+
+
 def test_req_eng_022_smaller_headings_under_column_headings_stay_headings() -> None:
     large, small = ("Spring", "Summer", "Autumn"), ("Early Apples", "Late Pears", "Wild Plums")
     lines = [*_row_of(200, 23, large), *_row_of(226, 13, small), *_row_of(246, 10, _COLUMN_NOTES)]
