@@ -561,13 +561,22 @@ def test_req_srv_043_c4_1_a7_2_live_servers_match_all_five_contract_examples_acr
         assert "pages/0001.svg" not in xf_files and "flow.html" in xf_files
         assert json.loads(xf_files["head.json"]).get("view_signature") == "pm1:vo1:fl2"
 
-        # 4) hwpx·md: pm1:vo1:fl2
-        for fname, payload in (("sample.hwpx", hwpx_bytes), ("sample.md", md_bytes)):
+        # 4) hwpx: pm1:vo1:fl2
+        for fname, payload in (("sample.hwpx", hwpx_bytes),):
             st, raw = _http_post_multipart(f"{base_lo}/v1/convert", {"outputs": "package"}, {"file": (fname, payload)})
             assert st == 200
             files = dict(read_package(raw))
             assert "flow.html" in files and "pages/0001.svg" not in files
             assert json.loads(files["head.json"]).get("view_signature") == "pm1:vo1:fl2"
+
+        # 5) md는 LibreOffice로 쪽을 내므로 docx처럼 pm1:vo1:lo26.2
+        st_m, raw_m = _http_post_multipart(
+            f"{base_lo}/v1/convert", {"outputs": "package"}, {"file": ("sample.md", md_bytes)}
+        )
+        assert st_m == 200
+        md_files = dict(read_package(raw_m))
+        assert "pages/0001.svg" in md_files and "flow.html" not in md_files
+        assert json.loads(md_files["head.json"]).get("view_signature") == f"pm1:vo1:lo{expected_lo_short}"
 
     # 서버 A-2: InFlight 동시 공유 경로(retention_seconds=0)에서 실제 공유(shared=True, soffice 1회)와 서명·바이트 일치
     inflight_dir = tmp_path / "inflight_lo"

@@ -5,13 +5,17 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from html import escape
+from typing import Any
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
 from docengine.engines.base import Engine, EngineContext, EngineOptions
 from docengine.engines.flow_document import decoded_text, flow_canonical, flow_element
+from docengine.engines.html_tree import HtmlTree, layout_html
 from docengine.engines.limits import LimitGuard
+from docengine.engines.render import layout_backend_available, with_rendered_pages
 from docengine.errors import ErrorCode, ParseError
 from docengine.model import (
     Border,
@@ -58,7 +62,36 @@ class MdEngine(Engine):
         except RecursionError as error:
             # 그림 대체 글처럼 깊이 상한이 닿지 않는 인라인 중첩이 여기로 온다.
             raise ParseError(ErrorCode.LIMIT_EXCEEDED, "md 중첩이 너무 깊어 읽지 못했다") from error
-        return flow_canonical(data, FormatCode.MD, ENGINE_NAME, ENGINE_VERSION, tuple(body))
+        canonical = flow_canonical(data, FormatCode.MD, ENGINE_NAME, ENGINE_VERSION, tuple(body))
+        # 흐름 보기가 이 형식의 본래 보기라, 시도할 조판 백엔드가 없으면 RENDER_DEGRADED 없이 흐름 보기만 낸다.
+        if not layout_backend_available(FormatCode.MD):
+            return canonical
+        source = _layout_source(parser, tokens, ctx.guard)
+        return with_rendered_pages(canonical, source, FormatCode.MD, ctx, extension=".html")
+
+
+def _layout_source(parser: MarkdownIt, tokens: Sequence[Token], guard: LimitGuard) -> bytes:
+    """원본 html은 글로, 그림은 대체 글로 렌더링해 문서 모델 글과 맞추고, html 엔진과 같은 허용 태그로 다시 쓴다."""
+    parser.add_render_rule("html_block", _escaped_block)
+    parser.add_render_rule("html_inline", _nothing)
+    parser.add_render_rule("image", _alt_text)
+    # 문서 모델을 읽으며 센 기록 수에 다시 더하지 않도록 같은 상한의 새 감시기로 센다.
+    tree = HtmlTree(LimitGuard(guard.limits))
+    tree.feed(parser.renderer.render(tokens, parser.options, {}))
+    tree.close()
+    return layout_html(tree.body).encode("utf-8")
+
+
+def _escaped_block(renderer: Any, tokens: Sequence[Token], index: int, options: Any, env: Any) -> str:
+    return f"<pre>{escape(tokens[index].content, quote=False)}</pre>"
+
+
+def _nothing(renderer: Any, tokens: Sequence[Token], index: int, options: Any, env: Any) -> str:
+    return ""
+
+
+def _alt_text(renderer: Any, tokens: Sequence[Token], index: int, options: Any, env: Any) -> str:
+    return escape(_plain_text(tokens[index].children or ()), quote=False)
 
 
 def _refuse_dropped_nesting(tokens: Sequence[Token]) -> None:

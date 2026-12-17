@@ -6,6 +6,7 @@ from docengine.engines.base import Engine, EngineContext, EngineOptions
 from docengine.engines.csv_records import iter_csv_records
 from docengine.engines.detect import decode_text
 from docengine.engines.limits import LimitGuard
+from docengine.engines.render import layout_backend_available, with_rendered_pages
 from docengine.errors import ErrorCode, ParseError
 from docengine.model import (
     RESULT_VERSION,
@@ -49,7 +50,7 @@ class CsvEngine(Engine):
         ctx.guard.add_expanded(len(data))
         rows = _read_rows(_decoded_text(data, ctx), _delimiter(ctx), ctx.guard)
         column_count = max(map(len, rows), default=0)
-        return Canonical(
+        canonical = Canonical(
             schema_version=SCHEMA_VERSION,
             result_version=RESULT_VERSION,
             metadata=Metadata(format=FormatCode.CSV, sha256=hashlib.sha256(data).hexdigest()),
@@ -65,6 +66,17 @@ class CsvEngine(Engine):
             breakage=(),
             grids=(_grid_sheet(rows),),
         )
+        # 흐름 보기가 이 형식의 본래 보기라, 시도할 조판 백엔드가 없으면 RENDER_DEGRADED 없이 흐름 보기만 낸다. 빈 csv는 인쇄할 칸이 없다.
+        if not rows or not layout_backend_available(FormatCode.CSV):
+            return canonical
+        return with_rendered_pages(canonical, _layout_source(rows), FormatCode.CSV, ctx, print_view=True)
+
+
+def _layout_source(rows: list[list[str]]) -> bytes:
+    """조판 백엔드의 csv 입력 필터가 받는 모양(UTF-8, 쉼표, 모든 필드 따옴표)으로 다시 쓴다. 따옴표 필드는 Calc가 값으로 바꾸지 않는다."""
+    return "".join(",".join('"' + field.replace('"', '""') + '"' for field in fields) + "\n" for fields in rows).encode(
+        "utf-8"
+    )
 
 
 def _decoded_text(data: bytes, ctx: EngineContext) -> str:

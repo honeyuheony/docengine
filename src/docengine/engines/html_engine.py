@@ -10,8 +10,17 @@ from dataclasses import dataclass, field, replace
 
 from docengine.engines.base import Engine, EngineContext, EngineOptions
 from docengine.engines.flow_document import decoded_text, flow_canonical, flow_element
-from docengine.engines.html_tree import HEADINGS, LIST_ITEMS, TABLE_CELLS, TABLE_SECTIONS, HtmlTree, Node
+from docengine.engines.html_tree import (
+    HEADINGS,
+    LIST_ITEMS,
+    TABLE_CELLS,
+    TABLE_SECTIONS,
+    HtmlTree,
+    Node,
+    layout_html,
+)
 from docengine.engines.limits import LimitGuard
+from docengine.engines.render import layout_backend_available, with_rendered_pages
 from docengine.errors import ErrorCode, ParseError
 from docengine.model import (
     Border,
@@ -71,7 +80,11 @@ class HtmlEngine(Engine):
         tree.close()
         body = _DocumentBuilder(ctx.guard).read_blocks(tree.body.children, address.HTML_BODY, 0)
         canonical = flow_canonical(data, FormatCode.HTML, ENGINE_NAME, ENGINE_VERSION, tuple(body))
-        return replace(canonical, metadata=replace(canonical.metadata, title=tree.title))
+        canonical = replace(canonical, metadata=replace(canonical.metadata, title=tree.title))
+        # 흐름 보기가 이 형식의 본래 보기라, 시도할 조판 백엔드가 없으면 RENDER_DEGRADED 없이 흐름 보기만 낸다.
+        if not layout_backend_available(FormatCode.HTML):
+            return canonical
+        return with_rendered_pages(canonical, layout_html(tree.body).encode("utf-8"), FormatCode.HTML, ctx)
 
 
 @dataclass

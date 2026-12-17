@@ -3,6 +3,7 @@
 from docengine.engines.base import Engine, EngineContext, EngineOptions
 from docengine.engines.flow_document import decoded_text, flow_canonical, flow_element
 from docengine.engines.limits import LimitGuard
+from docengine.engines.render import layout_backend_available, with_rendered_pages
 from docengine.model import Canonical, Element, FormatCode, Kind, address
 
 ENGINE_NAME = "docengine-txt"
@@ -16,8 +17,12 @@ class TxtEngine(Engine):
 
     def parse(self, data: bytes, options: EngineOptions, ctx: EngineContext) -> Canonical:
         ctx.guard.add_expanded(len(data))
-        body = _paragraphs(decoded_text(data, ctx), ctx.guard)
-        return flow_canonical(data, FormatCode.TXT, ENGINE_NAME, ENGINE_VERSION, body)
+        text = decoded_text(data, ctx)
+        canonical = flow_canonical(data, FormatCode.TXT, ENGINE_NAME, ENGINE_VERSION, _paragraphs(text, ctx.guard))
+        # 흐름 보기가 이 형식의 본래 보기라, 시도할 조판 백엔드가 없으면 RENDER_DEGRADED 없이 흐름 보기만 낸다.
+        if not layout_backend_available(FormatCode.TXT):
+            return canonical
+        return with_rendered_pages(canonical, text.encode("utf-8"), FormatCode.TXT, ctx)
 
 
 def _paragraphs(text: str, guard: LimitGuard) -> tuple[Element, ...]:

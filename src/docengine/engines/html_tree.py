@@ -4,6 +4,7 @@
 """
 
 import re
+from html import escape
 from html.parser import HTMLParser
 
 from docengine.engines.limits import LimitGuard
@@ -52,6 +53,14 @@ _LIST_SCOPE = _CELL_SCOPE | {"ul", "ol", "menu", "dir"}
 _DEFINITION_SCOPE = _CELL_SCOPE | {"dl"}
 _PARAGRAPH_SCOPE = frozenset({"td", "th", "caption", "table", "button", "li"})
 _KEPT_ATTRIBUTES = frozenset({"href", "alt", "colspan", "rowspan"})
+#: 조판 백엔드에 넘기는 html에 남기는 태그. 외부 자원을 부르거나(img·link·embed 등은 트리에서도 빈 노드다) 양식을 만드는 태그는 빼고 안쪽 글만 둔다.
+_LAYOUT_TAGS = (BLOCKS - {"form"}) | frozenset({
+    "a", "abbr", "b", "bdi", "bdo", "big", "br", "cite", "code", "del", "dfn", "em", "i", "ins", "kbd", "label",
+    "mark", "q", "s", "samp", "small", "span", "strike", "strong", "sub", "sup", "time", "tt", "u", "var", "wbr",
+    "colgroup", "col", "thead", "tbody", "tfoot", "tr", "td", "th",
+})  # fmt: skip
+_LAYOUT_ATTRIBUTES = frozenset({"colspan", "rowspan"})
+_LAYOUT_DROPPED = _SKIPPED | (_VOID - {"br", "hr", "col", "wbr"})
 _SPACE_ONLY = re.compile(r"[ \t\n\r\f]*")
 
 
@@ -230,3 +239,31 @@ def _end_scope(tag: str) -> frozenset[str]:
     if tag in ("dt", "dd"):
         return _DEFINITION_SCOPE
     return _CELL_SCOPE
+
+
+def layout_html(body: Node) -> str:
+    """조판 백엔드에 넘길 UTF-8 html. 스크립트·스타일·외부 주소(src·href·style)를 남기지 않아 변환 중 실행·요청할 것이 없다."""
+    parts = ['<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>']
+    _write_layout_children(body, parts)
+    parts.append("</body></html>")
+    return "".join(parts)
+
+
+def _write_layout_children(node: Node, parts: list[str]) -> None:
+    for child in node.children:
+        if isinstance(child, str):
+            parts.append(escape(child, quote=False))
+        elif child.tag in _LAYOUT_DROPPED:
+            continue
+        elif child.tag in _LAYOUT_TAGS:
+            attributes = "".join(
+                f' {name}="{escape(value)}"'
+                for name, value in child.attrs.items()
+                if name in _LAYOUT_ATTRIBUTES and value is not None
+            )
+            parts.append(f"<{child.tag}{attributes}>")
+            if child.tag not in _VOID:
+                _write_layout_children(child, parts)
+                parts.append(f"</{child.tag}>")
+        else:
+            _write_layout_children(child, parts)
