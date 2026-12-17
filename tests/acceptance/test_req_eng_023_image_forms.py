@@ -137,6 +137,18 @@ def test_req_eng_023_form_table_with_only_its_header_filled_is_kept() -> None:
     assert table_shapes(picture, lines) == [(4, 4)]
 
 
+def test_req_eng_023_ruled_grid_with_most_of_its_header_row_empty_is_not_revived() -> None:
+    # 머리 행 네 칸 가운데 한 칸에만 글이 있는 4×4 격자(차트 눈금 틀 등)는 빈 서식 표로 되살리지 않는다.
+    picture, draw = blank_page()
+    xs, ys = (80, 340, 600, 860, 1100), (200, 280, 360, 440, 520)
+    for x in xs:
+        draw.line([(x, ys[0]), (x, ys[-1])], fill="black", width=2)
+    for y in ys:
+        draw.line([(xs[0], y), (xs[-1], y)], fill="black", width=2)
+
+    assert table_shapes(picture, [ocr_line(100, 220, "Year")]) == []
+
+
 def test_req_eng_023_one_row_band_split_by_inner_rules_is_a_table() -> None:
     # 보도자료 머리 상자처럼 위아래 가로선 사이를 안쪽 세로선 둘로 나눈 한 행 띠이고 바깥 옆선은 없다.
     picture, draw = blank_page()

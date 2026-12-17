@@ -124,6 +124,13 @@ def test_req_eng_023_note_wrapped_in_nested_parentheses_is_not_a_heading() -> No
     assert headings(structure([(100, 100, "(see (a) below)", 24, True), *body_below(160)])) == []
 
 
+def test_req_eng_023_bold_line_ending_with_a_dash_away_from_a_title_stays_a_heading() -> None:
+    # 줄표로 끝나는 줄을 부제로 보는 것은 큰 제목 바로 아래뿐이다. 여기서는 본문 문단 아래에 있다.
+    elements = structure([*body_below(60), (100, 220, "Annual budget plan -", 24, True), *body_below(280)])
+
+    assert headings(elements) == ["Annual budget plan -"]
+
+
 def ruled_table(picture: Image.Image, top: int, rows: int) -> list[OcrLine]:
     draw = ImageDraw.Draw(picture)
     bottom = top + 40 * rows
@@ -176,3 +183,17 @@ def test_req_eng_023_shallower_outline_number_under_a_numbered_heading_stays_a_p
     )
 
     assert headings(elements) == ["Parameter Table", "가. Parameter Set"]
+
+
+def test_req_eng_023_deeper_outline_number_left_of_the_numbered_heading_stays_a_paragraph() -> None:
+    # 「1)」 줄이 「1.」 제목보다 왼쪽에서 시작한다. 하위 항목이라면 왼쪽으로 나오지 않는다.
+    elements = structure(
+        [
+            (100, 60, "Parameter Table", 48, False),
+            (140, 140, "1. Parameter Set", 24, True),
+            (100, 190, "1) Border fill attributes", 24, False),
+            *body_below(280),
+        ]
+    )
+
+    assert headings(elements) == ["Parameter Table", "1. Parameter Set"]
