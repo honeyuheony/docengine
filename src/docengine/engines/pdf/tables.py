@@ -1076,17 +1076,18 @@ def _strip_given_to_a_neighbour(
     return [*xs[:gone], *xs[gone + 1 :]], moved
 
 
-def _empty_narrow_columns_merged(grid: Grid, points: Sequence[tuple[float, float]]) -> Grid:
+def _empty_narrow_columns_merged(grid: Grid, points: Sequence[tuple[float, float]], give_strips: bool) -> Grid:
     """글이 없는 좁은 열을 이웃 열에 합친다.
 
-    그 열만 차지한 칸이 모두 비었고 왼쪽 칸과 행 나눔이 같으면 왼쪽 칸에 합치고, 아니면 열이 셋 이상일 때 띠를 이웃 열에 넘긴다(칸 면 안에 겹쳐 칠한 문단 면의 여백).
+    그 열만 차지한 칸이 모두 비었고 왼쪽 칸과 행 나눔이 같으면 왼쪽 칸에 합친다. give_strips면 그렇지 않은 열도 열이 셋 이상일 때
+    띠를 이웃 열에 넘긴다(칸 면 안에 겹쳐 칠한 문단 면의 여백).
     """
     xs, cells = list(grid.xs), list(grid.cells)
     for col in range(len(xs) - 2, -1, -1):
         if xs[col + 1] - xs[col] >= _MAX_EMPTY_COLUMN_PT:
             continue
         merged = _column_merged_into_left_cells(xs, cells, col, points) if col else None
-        if merged is None and len(xs) > 3:
+        if merged is None and give_strips and len(xs) > 3:
             merged = _strip_given_to_a_neighbour(xs, cells, col, points)
         if merged is not None:
             xs, cells = merged
@@ -1108,9 +1109,17 @@ def _positions(cell: GridCell) -> list[tuple[int, int]]:
 
 
 def grids_with_text(
-    grids: Sequence[Grid], points: Sequence[tuple[float, float]], rule_bands: Sequence[RuleBand] = ()
+    grids: Sequence[Grid],
+    points: Sequence[tuple[float, float]],
+    rule_bands: Sequence[RuleBand] = (),
+    *,
+    on_drawn_page: bool = False,
 ) -> list[Grid]:
-    """글자 위치(points)를 보고 표가 될 격자를 위에서 아래 차례로 고른다. 후보가 겹치면 find_grids의 앞 순위가 이긴다."""
+    """글자 위치(points)를 보고 표가 될 격자를 위에서 아래 차례로 고른다. 후보가 겹치면 find_grids의 앞 순위가 이긴다.
+
+    on_drawn_page는 격자가 쪽에 그린 선과 면에서 나왔다는 뜻이다(find_grids). 그린 선과 면의 변을 가려 쓰는 규칙은 그때만 건다.
+    스캔 그림에서 찾은 선의 격자(grids_from_rules)는 선이 모두 같은 종류라 예전 규칙만 쓴다.
+    """
     ruled_grids = [ruled for band in rule_bands if (ruled := _ruled_grid(band, points)) is not None]
     # 버린 세 칸 띠가 같은 자리의 다른 후보(머리 행까지 그은 선 격자)를 가리지 않게, 띠를 버리면 그 띠를 빼고 다시 고른다.
     dropped: list[Grid] = []
@@ -1132,7 +1141,7 @@ def grids_with_text(
             break
         dropped.extend(strips)
     # 빈 열 합치기는 한 행 띠 고르기 뒤에 한다. 먼저 하면 칸 사이 빈 틈이 있는 제목 상자가 다 찬 띠가 되어 표로 늘어난다.
-    settled = [_empty_narrow_columns_merged(grid, points) for grid in kept_grids]
+    settled = [_empty_narrow_columns_merged(grid, points, give_strips=on_drawn_page) for grid in kept_grids]
     for ruled in ruled_grids:
         if not any(_boxes_overlap(ruled.box, kept.box) for kept in settled):
             settled.append(ruled)

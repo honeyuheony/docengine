@@ -548,7 +548,10 @@ def page_text(
         glyphs.append(glyph)
     stripped = [kept for line in _lines(glyphs) if (kept := _strip_spaces(line.glyphs))]
     tables = grids_with_text(
-        grids, [_glyph_center(g) for line in stripped for g in line if not g.char.isspace()], rule_bands
+        grids,
+        [_glyph_center(g) for line in stripped for g in line if not g.char.isspace()],
+        rule_bands,
+        on_drawn_page=True,
     )
     placed = _placed_glyphs(stripped) if tables else []
     vertical_rules = grids.vertical_rules if isinstance(grids, GridCandidates) else ()

@@ -1144,3 +1144,14 @@ def test_req_eng_024_narrow_strip_with_text_stays_a_column() -> None:
 def test_req_eng_024_narrow_empty_strip_of_a_two_column_table_is_not_joined() -> None:
     shape, _ = _shape_and_box(_grid_with_a_strip_pdf(COLUMNS[0] + 5, columns=(100.0, 300.0)), 1, 1)
     assert shape == (3, 2)
+
+
+def test_req_eng_024_narrow_empty_strip_between_rules_read_from_a_scan_stays_a_column() -> None:
+    # 스캔 그림의 선 격자는 그린 선과 면의 변을 가릴 수 없어 띠를 넘기는 규칙을 걸지 않는다(이미지 엔진의 출력을 그대로 둔다).
+    horizontal = [(COLUMNS[0], y, COLUMNS[-1], y) for y in ROWS]
+    vertical = [(x, ROWS[0], x, ROWS[-1]) for x in COLUMNS] + [(COLUMNS[1] + 5, ROWS[1], COLUMNS[1] + 5, ROWS[2])]
+    points = [(COLUMNS[col] + 30, ROWS[row] + 15) for row in range(3) for col in range(3)]
+    [scanned] = grids_with_text(grids_from_rules(horizontal, vertical), points)
+    assert len(scanned.xs) - 1 == 4
+    [drawn] = grids_with_text(grids_from_rules(horizontal, vertical), points, on_drawn_page=True)
+    assert len(drawn.xs) - 1 == 3
