@@ -85,6 +85,34 @@ def test_req_eng_022_text_columns_whose_paragraph_gaps_line_up_are_read_one_afte
     ]
 
 
+def test_req_eng_022_text_columns_above_lines_that_span_the_page_are_read_one_after_the_other() -> None:
+    wide = "two lines under the columns that run across the whole width of this page"
+    spanning = [(50, 320 + 14 * row, wide, 10, "helv") for row in range(2)]
+    texts = body_of(convert(pdf_of([*_two_columns_with_paragraph_gaps_at_the_same_height(), *spanning])).canonical)
+    labels = ("left first", "left second", "right first", "right second")
+    assert texts == [*(_paragraph_text(label, 6) for label in labels), " ".join([wide] * 2)]
+
+
+def test_req_eng_022_three_text_columns_with_one_short_column_are_read_one_after_the_other() -> None:
+    lines = [
+        *_paragraph_lines(50, 100, "left first", 6),
+        *_paragraph_lines(50, 200, "left second", 6),
+        *_paragraph_lines(230, 100, "mid first", 2),
+        *_paragraph_lines(230, 200, "mid second", 1),
+        *_paragraph_lines(410, 100, "right first", 6),
+        *_paragraph_lines(410, 200, "right second", 6),
+    ]
+    texts = body_of(convert(pdf_of(lines)).canonical)
+    assert texts == [
+        _paragraph_text("left first", 6),
+        _paragraph_text("left second", 6),
+        _paragraph_text("mid first", 2),
+        _paragraph_text("mid second", 1),
+        _paragraph_text("right first", 6),
+        _paragraph_text("right second", 6),
+    ]
+
+
 def test_req_eng_022_one_line_header_above_text_columns_is_read_before_both_columns() -> None:
     header = [(50, 40, "74", 10, "helv"), (480, 40, "BAIRD", 10, "helv")]
     texts = body_of(convert(pdf_of([*header, *_two_columns_with_paragraph_gaps_at_the_same_height()])).canonical)

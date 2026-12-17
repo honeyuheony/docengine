@@ -21,8 +21,8 @@ _BLOCK_GAP_RATIO = 1.0
 #: 측정함: ODL 200건에서 1.0이면 글자 크기보다 좁은 단 사이 틈을 못 나눠 두 단을 한 줄씩 번갈아 읽었다. 0.6·0.4는 NID가 떨어지는 문서가 늘었다.
 _COLUMN_GAP_RATIO = 0.8
 _LINE_GAP_RATIO = 0.1
-#: 본문 단으로 보는 조건: 단마다 줄 수가 가로 틈으로 나뉜 덩어리 수의 이 배수 이상이고, 가장 넓은 단이 가장 좁은 단의 이 배수 안이다.
-#: 측정함: ODL 200건에서 가로 틈이 두 단에 걸쳐 맞은 본문 쪽(013·041·042·043)은 단마다 덩어리당 5.5줄 이상이고 단 폭 비가 1.1 안이었다. 표처럼 읽는 쪽(200)은 덩어리당 3줄 이하였다. 검증 안 됨: 폭 비 1.5는 다른 값과 비교하지 않았다.
+#: 본문 단으로 보는 조건: 줄 수가 (가로 틈으로 나뉜 덩어리 수 × 단 수)의 이 배수 이상이고, 가장 넓은 단이 가장 좁은 단의 이 배수 안이다.
+#: 측정함: ODL 200건에서 가로 틈이 단에 걸쳐 맞은 본문 쪽(013·041·042·043·163)은 덩어리·단마다 평균 5.5줄 이상이고 단 폭 비가 1.2 안이었다. 표처럼 읽는 쪽(200)은 3줄 이하였다. 검증 안 됨: 폭 비 1.5는 다른 값과 비교하지 않았다.
 _TEXT_COLUMN_LINES_PER_BLOCK = 4.0
 _TEXT_COLUMN_WIDTH_RATIO = 1.5
 #: 단 맨 아래 줄들이 바로 위 줄의 이 배수 이하 크기로 두 줄 이상 이어지면 각주다. 쪽 전체 크기와 비교하지 않는다(각주가 본문보다 많은 쪽이 있다).
@@ -190,28 +190,68 @@ def _is_one_row(block: Sequence[int], lines: Sequence[LineLayout]) -> bool:
 def _text_columns_before_blocks(
     blocks: list[list[int]], lines: Sequence[LineLayout], size: float
 ) -> list[list[int]] | None:
-    """가로 틈으로 나뉜 덩어리들을 본문 단이 가로지르면 단을 먼저 읽는 차례를 돌려준다. 아니면 None이다.
+    """가로 틈으로 나뉜 덩어리들을 본문 단이 가로지르는 곳마다 단을 먼저 읽는 차례를 돌려준다. 그런 곳이 없으면 None이다.
 
     두 단의 문단 사이 틈이 같은 높이에 놓이면 가로 틈이 단 사이 틈보다 먼저 잡혀 두 단을 번갈아 읽게 된다.
-    맨 위·맨 아래의 한 줄짜리 덩어리(머리말·꼬리말)는 단에 넣지 않고 제자리에 둔다.
+    한 줄짜리 덩어리(머리말·꼬리말)와 단 사이 틈을 막는 덩어리(쪽 폭 제목·그림 설명)는 제자리에 둔다.
     """
-    first, last = 0, len(blocks)
-    while first < last and _is_one_row(blocks[first], lines):
-        first += 1
-    while last > first and _is_one_row(blocks[last - 1], lines):
-        last -= 1
-    if last - first < 2:
-        return None
-    block_of = {index: number for number, block in enumerate(blocks[first:last]) for index in block}
-    columns = _bands(((lines[i].box[0], lines[i].box[2], i) for i in block_of), size * _COLUMN_GAP_RATIO)
+    parts: list[list[int]] = []
+    found = False
+    start = 0
+    while start < len(blocks):
+        end = (
+            start + 1
+            if _is_one_row(blocks[start], lines)
+            else _end_of_blocks_sharing_a_gutter(blocks, start, lines, size)
+        )
+        while end - start >= 2 and _is_one_row(blocks[end - 1], lines):
+            end -= 1
+        columns = _text_columns(blocks[start:end], lines, size) if end - start >= 2 else None
+        if columns is None:
+            parts.extend(blocks[start:end])
+        else:
+            parts.extend(_small_print_after_columns(columns, lines))
+            found = True
+        start = end
+    return parts if found else None
+
+
+def _columns_of(blocks: Sequence[Sequence[int]], lines: Sequence[LineLayout], size: float) -> list[list[int]]:
+    spans = ((lines[i].box[0], lines[i].box[2], i) for block in blocks for i in block)
+    return _bands(spans, size * _COLUMN_GAP_RATIO)
+
+
+def _end_of_blocks_sharing_a_gutter(
+    blocks: Sequence[Sequence[int]], start: int, lines: Sequence[LineLayout], size: float
+) -> int:
+    """blocks[start:end]가 단 사이 틈을 함께 가지는 가장 큰 end. 덩어리를 더하면 틈은 줄기만 하므로 두 배씩 늘려 본 뒤 이분 탐색한다."""
+    if start + 2 > len(blocks) or len(_columns_of(blocks[start : start + 2], lines, size)) < 2:
+        return start + 1
+    reach, step = start + 2, 2
+    while reach < len(blocks) and len(_columns_of(blocks[start : min(reach + step, len(blocks))], lines, size)) >= 2:
+        reach = min(reach + step, len(blocks))
+        step *= 2
+    low, high = reach, min(reach + step, len(blocks))
+    while low < high:
+        middle = (low + high + 1) // 2
+        if len(_columns_of(blocks[start:middle], lines, size)) >= 2:
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+def _text_columns(blocks: Sequence[Sequence[int]], lines: Sequence[LineLayout], size: float) -> list[list[int]] | None:
+    """덩어리들을 가로지르는 단이 폭이 비슷하고 줄이 넉넉하면 본문 단이다. 표처럼 덩어리마다 한두 줄씩 놓인 것은 아니다."""
+    columns = _columns_of(blocks, lines, size)
     if len(columns) < 2:
         return None
     widths = [max(lines[i].box[2] for i in column) - min(lines[i].box[0] for i in column) for column in columns]
     if max(widths) > min(widths) * _TEXT_COLUMN_WIDTH_RATIO:
         return None
-    if any(len(column) < _TEXT_COLUMN_LINES_PER_BLOCK * len({block_of[i] for i in column}) for column in columns):
+    if sum(map(len, columns)) < _TEXT_COLUMN_LINES_PER_BLOCK * len(blocks) * len(columns):
         return None
-    return [*blocks[:first], *_small_print_after_columns(columns, lines), *blocks[last:]]
+    return columns
 
 
 def _small_print_start(ordered: Sequence[int], lines: Sequence[LineLayout]) -> int:
