@@ -983,21 +983,18 @@ def _row_states(
     values = sorted({*starts, *ends})
     # 끝점마다 자리 == 끝점과, 다음 끝점까지의 열린 구간을 낸다. 첫 끝점 앞은 왼쪽 값이 없어 세지 않는다.
     # 1ulp 떨어진 두 끝점의 가운데는 끝점으로 반올림되므로 자리 == 끝점도 a < 자리 < b, b <= 자리, a >= 자리로 따진다.
+    # 자리가 하나도 없는 구간은 내지 않는다. 자리 == 끝점인 구간은 대개 비어 있다.
     for at, value in enumerate(values):
         left = bisect_right(ends, value)
-        right = bisect_left(starts, value)
-        crosses = bisect_left(wide_starts, value) > bisect_right(wide_ends, value)
-        yield (
-            bisect_left(middles, value),
-            bisect_right(middles, value),
-            crosses,
-            _gap_between(ends, left, starts, right),
-        )
+        first, after = bisect_left(middles, value), bisect_right(middles, value)
+        if first < after:
+            crosses = bisect_left(wide_starts, value) > bisect_right(wide_ends, value)
+            yield first, after, crosses, _gap_between(ends, left, starts, bisect_left(starts, value))
         # value < 자리 < 다음 끝점: a <= value < b인 조각이 건너고, 오른쪽 값은 value보다 큰 첫 a다.
         last = bisect_left(middles, values[at + 1]) if at + 1 < len(values) else len(middles)
-        right = bisect_right(starts, value)
-        crosses = bisect_right(wide_starts, value) > bisect_right(wide_ends, value)
-        yield bisect_right(middles, value), last, crosses, _gap_between(ends, left, starts, right)
+        if after < last:
+            crosses = bisect_right(wide_starts, value) > bisect_right(wide_ends, value)
+            yield after, last, crosses, _gap_between(ends, left, starts, bisect_right(starts, value))
 
 
 def _cut_between_values(pieces_of_row: Mapping[int, Sequence[tuple[float, float]]]) -> tuple[float, set[int]] | None:
