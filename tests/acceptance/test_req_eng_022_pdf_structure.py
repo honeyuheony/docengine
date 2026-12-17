@@ -59,6 +59,94 @@ def test_req_eng_022_block_above_columns_comes_first() -> None:
     assert texts[2].startswith("right line 0")
 
 
+def _paragraph_lines(
+    x: float, y: float, label: str, count: int, size: float = 10
+) -> list[tuple[float, float, str, float, str]]:
+    return [(x, y + (size + 4) * row, f"{label} line {row}", size, "helv") for row in range(count)]
+
+
+def _paragraph_text(label: str, count: int) -> str:
+    return " ".join(f"{label} line {row}" for row in range(count))
+
+
+def _two_columns_with_paragraph_gaps_at_the_same_height() -> list[tuple[float, float, str, float, str]]:
+    return [
+        *_paragraph_lines(50, 100, "left first", 6),
+        *_paragraph_lines(50, 200, "left second", 6),
+        *_paragraph_lines(320, 100, "right first", 6),
+        *_paragraph_lines(320, 200, "right second", 6),
+    ]
+
+
+def test_req_eng_022_text_columns_whose_paragraph_gaps_line_up_are_read_one_after_the_other() -> None:
+    texts = body_of(convert(pdf_of(_two_columns_with_paragraph_gaps_at_the_same_height())).canonical)
+    assert texts == [
+        _paragraph_text(label, 6) for label in ("left first", "left second", "right first", "right second")
+    ]
+
+
+def test_req_eng_022_one_line_header_above_text_columns_is_read_before_both_columns() -> None:
+    header = [(50, 40, "74", 10, "helv"), (480, 40, "BAIRD", 10, "helv")]
+    texts = body_of(convert(pdf_of([*header, *_two_columns_with_paragraph_gaps_at_the_same_height()])).canonical)
+    assert texts[:3] == ["74", "BAIRD", _paragraph_text("left first", 6)]
+
+
+def test_req_eng_022_rows_of_labels_and_values_are_read_row_by_row() -> None:
+    rows = [
+        line
+        for row, (label, value) in enumerate((("Name", "Kim"), ("Role", "Editor"), ("City", "Busan")))
+        for line in ((50, 100 + 30 * row, label, 10, "helv"), (320, 100 + 30 * row, value, 10, "helv"))
+    ]
+    assert body_of(convert(pdf_of(rows)).canonical) == ["Name", "Kim", "Role", "Editor", "City", "Busan"]
+
+
+def test_req_eng_022_wide_column_beside_a_narrow_one_keeps_reading_block_by_block() -> None:
+    wide = "a wide line of the main text that runs across most of the page"
+    lines = [
+        *[(50, 100 + 14 * row, wide, 10, "helv") for row in range(6)],
+        *[(50, 200 + 14 * row, wide, 10, "helv") for row in range(6)],
+        *_paragraph_lines(480, 100, "note a", 6),
+        *_paragraph_lines(480, 200, "note b", 6),
+    ]
+    texts = body_of(convert(pdf_of(lines)).canonical)
+    assert texts == [
+        " ".join([wide] * 6),
+        _paragraph_text("note a", 6),
+        " ".join([wide] * 6),
+        _paragraph_text("note b", 6),
+    ]
+
+
+def _columns_with_text_below(below_size: float, body_lines: int = 4) -> list[tuple[float, float, str, float, str]]:
+    """두 단의 본문 아래 작은 글을 서로 다른 높이에서 시작하게 둔다. 두 단에 걸친 가로 틈이 없다."""
+    return [
+        *_paragraph_lines(50, 100, "left body", body_lines),
+        *_paragraph_lines(50, 104 + 14 * body_lines, "left note", 3, below_size),
+        *_paragraph_lines(320, 100, "right body", body_lines + 2),
+        *_paragraph_lines(320, 132 + 14 * body_lines, "right note", 3, below_size),
+    ]
+
+
+def test_req_eng_022_footnotes_under_two_columns_are_read_after_both_columns() -> None:
+    texts = body_of(convert(pdf_of(_columns_with_text_below(8))).canonical)
+    assert texts == [
+        _paragraph_text("left body", 4),
+        _paragraph_text("right body", 6),
+        _paragraph_text("left note", 3),
+        _paragraph_text("right note", 3),
+    ]
+
+
+def test_req_eng_022_text_a_little_smaller_under_a_column_stays_in_its_column() -> None:
+    texts = body_of(convert(pdf_of(_columns_with_text_below(9.5))).canonical)
+    assert texts[:2] == [_paragraph_text("left body", 4), _paragraph_text("left note", 3)]
+
+
+def test_req_eng_022_small_text_under_a_two_line_heading_in_a_column_stays_in_its_column() -> None:
+    texts = body_of(convert(pdf_of(_columns_with_text_below(8, body_lines=2))).canonical)
+    assert texts[:2] == [_paragraph_text("left body", 2), _paragraph_text("left note", 3)]
+
+
 def test_req_eng_022_lines_join_and_a_wide_gap_starts_a_new_paragraph() -> None:
     lines = [(50, 100, "one", 10, "helv"), (50, 113, "two", 10, "helv"), (50, 160, "three", 10, "helv")]
     assert body_of(convert(pdf_of(lines)).canonical) == ["one two", "three"]

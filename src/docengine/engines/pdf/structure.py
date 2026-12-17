@@ -20,6 +20,18 @@ _BLOCK_GAP_RATIO = 1.0
 #: 측정함: ODL 200건에서 1.0이면 글자 크기보다 좁은 단 사이 틈을 못 나눠 두 단을 한 줄씩 번갈아 읽었다. 0.6·0.4는 NID가 떨어지는 문서가 늘었다.
 _COLUMN_GAP_RATIO = 0.8
 _LINE_GAP_RATIO = 0.1
+#: 본문 단으로 보는 조건: 단마다 줄 수가 가로 틈으로 나뉜 덩어리 수의 이 배수 이상이고, 가장 넓은 단이 가장 좁은 단의 이 배수 안이다.
+#: 측정함: ODL 200건에서 가로 틈이 두 단에 걸쳐 맞은 본문 쪽(013·041·042·043)은 단마다 덩어리당 5.5줄 이상이고 단 폭 비가 1.1 안이었다. 표처럼 읽는 쪽(200)은 덩어리당 3줄 이하였다. 검증 안 됨: 폭 비 1.5는 다른 값과 비교하지 않았다.
+_TEXT_COLUMN_LINES_PER_BLOCK = 4.0
+_TEXT_COLUMN_WIDTH_RATIO = 1.5
+#: 단 맨 아래 줄들이 바로 위 줄의 이 배수 이하 크기로 두 줄 이상 이어지면 각주다. 쪽 전체 크기와 비교하지 않는다(각주가 본문보다 많은 쪽이 있다).
+#: 측정함: ODL 200건의 두 단 각주(008·009·011)는 본문의 0.80~0.84배였다. 검증 안 됨: 0.9는 다른 값과 비교하지 않았다.
+_SMALL_PRINT_RATIO = 0.9
+_MIN_SMALL_PRINT_LINES = 2
+#: 각주 바로 위에 같은 크기로 이어져야 하는 본문 줄 수. 측정함: ODL 200건에서 큰 숫자 아래 이름표(043), 두 줄 제목 아래 설명(183·184)이 각주로 잡히지 않는 가장 작은 값이다.
+_MIN_BODY_LINES_ABOVE_SMALL_PRINT = 3
+#: 각주 안에서 같은 크기로 치는 배수. 검증 안 됨: 반올림 차이만 넘기려는 값이다.
+_SAME_SMALL_PRINT_RATIO = 1.05
 #: 세로로 낮은 쪽 높이의 이 비율 넘게 겹치면 같은 줄의 조각이다. 검증 안 됨: 위 첨자 각주 번호(ODL 156은 62%)가 본문 줄과 묶이고 이웃 줄(겹침 20% 안팎)은 안 묶이는 값으로 골랐다.
 _SAME_LINE_OVERLAP = 0.5
 #: 높이가 이 비율보다 더 차이 나면 같은 줄의 조각이 아니다. 측정함: 여러 줄에 걸친 장식 큰 글자(ODL 007·079·080)를 옆 줄들과 묶으면 줄 차례가 뒤섞였다. 위 첨자는 본문의 0.59배(156), 두 줄 높이 큰 글자는 0.45배 아래다.
@@ -147,8 +159,10 @@ def reading_order(lines: Sequence[LineLayout]) -> list[int]:
         rows = [(lines[i].box[1], lines[i].box[3], i) for i in region]
         columns = [(lines[i].box[0], lines[i].box[2], i) for i in region]
         parts = _bands(rows, size * _BLOCK_GAP_RATIO)
-        if len(parts) == 1:
-            parts = _bands(columns, size * _COLUMN_GAP_RATIO)
+        if len(parts) > 1:
+            parts = _text_columns_before_blocks(parts, lines, size) or parts
+        else:
+            parts = _small_print_after_columns(_bands(columns, size * _COLUMN_GAP_RATIO), lines)
         if len(parts) == 1:
             parts = _bands(rows, size * _LINE_GAP_RATIO)
         if len(parts) == 1:
@@ -156,6 +170,70 @@ def reading_order(lines: Sequence[LineLayout]) -> list[int]:
         else:
             stack.extend(reversed(parts))
     return order
+
+
+def _is_one_row(block: Sequence[int], lines: Sequence[LineLayout]) -> bool:
+    """덩어리의 줄이 모두 한 줄 높이에 나란히 놓였다(쪽 머리말·꼬리말처럼 단에 걸쳐 흩어진 한 줄)."""
+    top = min(lines[i].box[1] for i in block)
+    bottom = max(lines[i].box[3] for i in block)
+    return bottom - top <= 1.5 * max(lines[i].box[3] - lines[i].box[1] for i in block)
+
+
+def _text_columns_before_blocks(
+    blocks: list[list[int]], lines: Sequence[LineLayout], size: float
+) -> list[list[int]] | None:
+    """가로 틈으로 나뉜 덩어리들을 본문 단이 가로지르면 단을 먼저 읽는 차례를 돌려준다. 아니면 None이다.
+
+    두 단의 문단 사이 틈이 같은 높이에 놓이면 가로 틈이 단 사이 틈보다 먼저 잡혀 두 단을 번갈아 읽게 된다.
+    맨 위·맨 아래의 한 줄짜리 덩어리(머리말·꼬리말)는 단에 넣지 않고 제자리에 둔다.
+    """
+    first, last = 0, len(blocks)
+    while first < last and _is_one_row(blocks[first], lines):
+        first += 1
+    while last > first and _is_one_row(blocks[last - 1], lines):
+        last -= 1
+    if last - first < 2:
+        return None
+    block_of = {index: number for number, block in enumerate(blocks[first:last]) for index in block}
+    columns = _bands(((lines[i].box[0], lines[i].box[2], i) for i in block_of), size * _COLUMN_GAP_RATIO)
+    if len(columns) < 2:
+        return None
+    widths = [max(lines[i].box[2] for i in column) - min(lines[i].box[0] for i in column) for column in columns]
+    if max(widths) > min(widths) * _TEXT_COLUMN_WIDTH_RATIO:
+        return None
+    if any(len(column) < _TEXT_COLUMN_LINES_PER_BLOCK * len({block_of[i] for i in column}) for column in columns):
+        return None
+    return [*blocks[:first], *_small_print_after_columns(columns, lines), *blocks[last:]]
+
+
+def _small_print_start(ordered: Sequence[int], lines: Sequence[LineLayout]) -> int:
+    """위에서 아래로 둔 단의 줄에서 맨 아래 작은 글씨가 시작하는 자리. 없으면 줄 수를 돌려준다."""
+    small = lines[ordered[-1]].size
+    cut = len(ordered)
+    while cut > 0 and lines[ordered[cut - 1]].size <= small * _SAME_SMALL_PRINT_RATIO:
+        cut -= 1
+    if cut < _MIN_BODY_LINES_ABOVE_SMALL_PRINT or len(ordered) - cut < _MIN_SMALL_PRINT_LINES:
+        return len(ordered)
+    body = lines[ordered[cut - 1]].size
+    above = ordered[cut - _MIN_BODY_LINES_ABOVE_SMALL_PRINT : cut - 1]
+    if any(abs(lines[i].size - body) >= _SAME_SIZE_PT for i in above):
+        return len(ordered)
+    return cut if small <= body * _SMALL_PRINT_RATIO else len(ordered)
+
+
+def _small_print_after_columns(columns: list[list[int]], lines: Sequence[LineLayout]) -> list[list[int]]:
+    """단마다 맨 아래 이어진 작은 글씨(각주)를 떼어 모든 단의 본문 뒤에 둔다. 끝 단에만 있으면 차례가 같아 그대로 둔다."""
+    bodies: list[list[int]] = []
+    notes: list[list[int]] = []
+    for column in columns:
+        ordered = sorted(column, key=lambda i: (lines[i].box[1], lines[i].box[0]))
+        cut = _small_print_start(ordered, lines)
+        bodies.append(ordered[:cut])
+        if cut < len(ordered):
+            notes.append(ordered[cut:])
+    if all(len(body) == len(column) for body, column in zip(bodies[:-1], columns[:-1], strict=True)):
+        return columns
+    return [*bodies, *notes]
 
 
 def _pieces_of_a_line_left_to_right(region: Sequence[int], lines: Sequence[LineLayout]) -> list[int]:
