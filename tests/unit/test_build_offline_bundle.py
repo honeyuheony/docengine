@@ -408,3 +408,70 @@ def test_install_guide_for_server_image_documents_offline_docker_build() -> None
     assert "INCLUDE_LIBREOFFICE" in guide
     assert "INCLUDE_OCR_MODELS" in guide
     assert f"sha256sum -c {bundle.HASH_LIST_NAME}" in guide
+
+
+def fake_apt_download(recorded: list[list[str]], filenames: list[str]) -> Any:
+    def fake_run(command: list[str], cwd: Path) -> str:
+        recorded.append(list(command))
+        host_dir = Path(command[command.index("-v") + 1].split(":", 1)[0])
+        for filename in filenames:
+            (host_dir / filename).write_bytes(b"abc")
+        return ""
+
+    return fake_run
+
+
+def test_download_apt_packages_asks_apt_to_reinstall_only_when_requested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded: list[list[str]] = []
+    monkeypatch.setattr(bundle, "run_checked", fake_apt_download(recorded, ["tini_0.19.0_amd64.deb"]))
+    bundle.download_apt_packages(("tini",), tmp_path / "plain", out_root=tmp_path)
+    bundle.download_apt_packages(("perl-base",), tmp_path / "again", out_root=tmp_path, reinstall=True)
+    assert "--reinstall" not in recorded[0][-1]
+    assert "--download-only --reinstall" in recorded[1][-1] and " perl-base " in recorded[1][-1]
+
+
+def test_bundled_perl_base_records_its_debian_version_and_file_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded: list[list[str]] = []
+    deb_name = "perl-base_5.40.1-6+deb13u1_amd64.deb"
+    monkeypatch.setattr(bundle, "run_checked", fake_apt_download(recorded, [deb_name]))
+    entry = bundle.bundle_perl_base(tmp_path, base_image="python:3.12-slim")
+    assert "python:3.12-slim" in recorded[0] and "--reinstall" in recorded[0][-1]
+    assert entry == {
+        "package": "perl-base",
+        "version": "5.40.1-6+deb13u1",
+        "file": f"apt/perl/{deb_name}",
+        "sha256": SHA256_ABC,
+        "bytes": 3,
+    }
+
+
+def test_bundled_perl_base_version_restores_the_epoch_apt_writes_as_percent_3a(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bundle, "run_checked", fake_apt_download([], ["perl-base_1%3a5.40.1-7_amd64.deb"]))
+    assert bundle.bundle_perl_base(tmp_path)["version"] == "1:5.40.1-7"
+
+
+@pytest.mark.parametrize(
+    "filenames",
+    [
+        ["perl-base_5.40.1-6+deb13u1_amd64.deb", "zlib1g_1.3.1-1_amd64.deb"],
+        ["perl_5.40.1-6+deb13u1_amd64.deb"],
+    ],
+)
+def test_bundled_perl_base_fails_unless_apt_gave_exactly_the_perl_base_deb(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, filenames: list[str]
+) -> None:
+    monkeypatch.setattr(bundle, "run_checked", fake_apt_download([], filenames))
+    with pytest.raises(bundle.BundleFailed, match="perl-base"):
+        bundle.bundle_perl_base(tmp_path)
+
+
+def test_install_guide_for_server_image_shows_how_to_pass_a_perl_free_base_image() -> None:
+    guide = bundle.install_guide(bundle.SERVER_IMAGE_EXTRAS, "2.28", server_image=True, include_libreoffice=True)
+    assert "--build-arg BASE_IMAGE=" in guide
+    assert f"{bundle.PERL_DEB_FOLDER}/" in guide
