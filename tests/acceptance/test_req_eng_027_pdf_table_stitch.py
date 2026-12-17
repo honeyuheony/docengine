@@ -174,3 +174,46 @@ def test_req_eng_027_three_page_table_with_repeated_header_keeps_one_element() -
     repeated = [element.text for element in canonical.document.body if element.hidden]
     assert repeated == ["Name", "Score", "Rank"] * 2
     assert invariant_problems(canonical) == []
+
+
+def draw_form(page: pymupdf.Page, top: float, request_id: str, rows: int = 6) -> None:
+    """첫 행이 이름표 「Request id」와 두 열에 걸친 값 한 칸이고, 아래 행은 세 칸인 양식 표."""
+    bottom = top + 30.0 * rows
+    for index in range(rows + 1):
+        page.draw_line((XS[0], top + index * 30.0), (XS[-1], top + index * 30.0))
+    for x in XS:
+        page.draw_line((x, top + 30.0 if x == XS[2] else top), (x, bottom))
+    page.insert_text((XS[0] + 5, top + 20), "Request id", fontsize=10)
+    page.insert_text((XS[1] + 5, top + 20), request_id, fontsize=10)
+    for row in range(1, rows):
+        for col in range(3):
+            page.insert_text((XS[col] + 5, top + row * 30.0 + 20), f"{request_id}r{row}c{col}", fontsize=10)
+
+
+def test_req_eng_027_same_form_filled_in_again_on_the_next_page_stays_a_separate_table() -> None:
+    # 두 표의 첫 행이 모두 「Request id | 값」이고 값이 다르다. 머리글을 되풀이한 이어진 표가 아니라 같은 양식의 다른 표다.
+    document = pymupdf.open()
+    draw_form(document.new_page(width=600, height=800), 560.0, "R-001")
+    draw_form(document.new_page(width=600, height=800), 60.0, "R-002")
+    canonical = convert(document.tobytes()).canonical
+
+    tables = tables_of(canonical)
+    assert [table.table.rows for table in tables if table.table] == [6, 6]
+    assert cell_text(tables[1], 0, 1) == "R-002"
+
+
+def test_req_eng_027_table_whose_row_label_repeats_on_the_next_page_is_still_joined() -> None:
+    # 다음 쪽 첫 행의 첫 칸이 표 첫 행의 첫 칸과 같아도, 여러 칸짜리 행이면 행 머리가 되풀이된 이어진 표다.
+    first = [["North", "a", "b"], *rows_of("a", 5)]
+    second = [["North", "c", "d"], *rows_of("b", 3)]
+    tables = tables_of(convert(split_pdf(first, second)).canonical)
+    assert [table.table.rows for table in tables if table.table] == [10]
+
+
+def test_req_eng_027_two_column_table_with_its_header_row_repeated_is_still_joined() -> None:
+    xs = (50.0, 200.0, 500.0)
+    document = pymupdf.open()
+    draw_table(document.new_page(width=600, height=800), 560.0, [["Key", "Value"], *rows_of("a", 5, cols=2)], xs)
+    draw_table(document.new_page(width=600, height=800), 60.0, [["Key", "Value"], *rows_of("b", 3, cols=2)], xs)
+    tables = tables_of(convert(document.tobytes()).canonical)
+    assert [table.table.rows for table in tables if table.table] == [9]

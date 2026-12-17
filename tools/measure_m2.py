@@ -74,7 +74,12 @@ def markdown(canonical: Any) -> str:
         if element.kind is Kind.TABLE:
             blocks.append(table_html(element))
         elif element.kind is Kind.PICTURE:
-            blocks.extend(child.text for child in element.children if child.text)
+            # 제품 to_markdown처럼 그림의 자식을 차례대로 낸다. 자식 표를 버리면 그림 속 표가 채점에서 빠진다.
+            blocks.extend(
+                table_html(child) if child.kind is Kind.TABLE else child.text
+                for child in element.children
+                if child.kind is Kind.TABLE or child.text
+            )
         elif text := (element.text or "").strip():
             blocks.append(f"{'#' * element.heading.level} {text}" if element.heading else text)
     return "\n\n".join(blocks)

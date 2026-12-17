@@ -1,6 +1,7 @@
 """REQ-ENG-024의 규칙 부분과 REQ-MOD-008: 쪽에 그린 선과 글줄 배치에서 표를 복원한다. 표 구조 모델은 다루지 않는다."""
 
 import itertools
+import time
 
 import pytest
 
@@ -9,7 +10,20 @@ pymupdf = pytest.importorskip("pymupdf")
 
 from docengine import api
 from docengine.engines.pdf import convert
-from docengine.engines.pdf.tables import TextLine, find_text_grids, grids_from_rules, grids_with_text
+from docengine.engines.pdf.tables import (
+    _MAX_PARTED_TABLE_GLYPHS,
+    _MAX_RULED_COLUMNS,
+    _NO_BORDERS,
+    Grid,
+    GridCell,
+    PlacedGlyph,
+    TextLine,
+    _cut_between_values,
+    _with_value_columns_parted,
+    find_text_grids,
+    grids_from_rules,
+    grids_with_text,
+)
 from docengine.model import (
     Canonical,
     Element,
@@ -978,3 +992,482 @@ def test_req_eng_024_blank_crossed_by_text_of_cells_spanning_two_columns_does_no
     [table] = tables_of(convert(document.tobytes()).canonical)
     assert table.table is not None
     assert (table.table.rows, table.table.cols) == (4, 3)
+
+
+def _merged_top_left_pdf(*top_left_texts: tuple[float, str]) -> bytes:
+    """첫 행의 첫 두 열 사이 세로선만 없는 3×3 표. top_left_texts는 그 합쳐진 칸에 넣을 (x, 글)이다."""
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    draw_grid(page, merged_top_left=True)
+    for x, text in top_left_texts:
+        page.insert_text((x, ROWS[0] + 20), text, fontsize=10)
+    page.insert_text((COLUMNS[2] + 5, ROWS[0] + 20), "cell02", fontsize=10)
+    for row in (1, 2):
+        for col in range(3):
+            page.insert_text((COLUMNS[col] + 5, ROWS[row] + 20), f"cell{row}{col}", fontsize=10)
+    return document.tobytes()
+
+
+def _top_left_cells(data: bytes) -> list[tuple[int, int, str]]:
+    """첫 행에서 첫 두 열을 차지한 칸마다 (열, 걸친 열 수, 글)."""
+    [table] = tables_of(convert(data).canonical)
+    cells = [cell for cell in table.children if cell.cell and cell.cell.row == 0 and cell.cell.col < 2]
+    return [(cell.cell.col, cell.cell.col_span, text_of(cell)) for cell in cells if cell.cell]
+
+
+def test_req_eng_024_cell_merged_for_a_missing_line_splits_where_each_column_has_its_own_text() -> None:
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Area"), (COLUMNS[1] + 5, "Competence"))
+    assert _top_left_cells(data) == [(0, 1, "Area"), (1, 1, "Competence")]
+    assert invariant_problems(convert(data).canonical) == []
+
+
+def test_req_eng_024_split_cells_keep_the_outer_borders_and_have_none_between_them() -> None:
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Area"), (COLUMNS[1] + 5, "Competence"))
+    [table] = tables_of(convert(data).canonical)
+    assert len(table.children) == 9
+    left, right = cell_at(table, 0, 0), cell_at(table, 0, 1)
+    assert left.cell is not None and right.cell is not None
+    assert (left.cell.borders.left.style, left.cell.borders.right.style) == ("solid", "none")
+    assert (right.cell.borders.left.style, right.cell.borders.right.style) == ("none", "solid")
+    assert right.anchors[0].boxes[0] == pytest.approx((200.0, 100.0, 300.0, 130.0), abs=1.0)
+
+
+def test_req_eng_024_text_running_across_the_missing_line_keeps_the_merged_cell() -> None:
+    data = _merged_top_left_pdf((COLUMNS[1] - 30, "centred heading"))
+    assert _top_left_cells(data) == [(0, 2, "centred heading")]
+
+
+def test_req_eng_024_two_texts_read_as_one_line_over_the_missing_line_keep_the_merged_cell() -> None:
+    # 「Area of competences」는 첫 열 글처럼 왼쪽 끝이 맞고 199.5pt에서 끝나, 둘째 열 글과 5.5pt만 떨어져 한 글줄로 읽힌다.
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Area of competences"), (COLUMNS[1] + 5, "Competence"))
+    assert _top_left_cells(data) == [(0, 2, "Area of competences Competence")]
+
+
+def test_req_eng_024_letter_spaced_word_over_the_missing_line_keeps_the_merged_cell() -> None:
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "A"), (COLUMNS[1] + 5, "B"))
+    assert _top_left_cells(data) == [(0, 2, "A B")]
+
+
+def test_req_eng_024_justified_line_with_wide_blanks_keeps_the_merged_cell() -> None:
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "aa"), (COLUMNS[0] + 50, "bb"), (COLUMNS[1] + 5, "cc"))
+    assert _top_left_cells(data) == [(0, 2, "aa bb cc")]
+
+
+def test_req_eng_024_text_not_set_like_its_column_keeps_the_merged_cell() -> None:
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Area"), (COLUMNS[1] + 37, "zz"))
+    assert _top_left_cells(data) == [(0, 2, "Area zz")]
+
+
+def test_req_eng_024_merged_cell_between_rows_merged_the_same_way_is_not_split() -> None:
+    # 둘째 열 왼쪽 세로선이 셋째 행부터 있어 첫 두 행이 똑같이 합쳐져 있다. 첫 행의 위아래에는 그 경계에서 갈린 행이 없다.
+    xs, ys = (100.0, 200.0, 300.0, 400.0), (100.0, 130.0, 160.0, 190.0, 220.0)
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    for y in ys:
+        page.draw_line((xs[0], y), (xs[-1], y))
+    for x in xs:
+        page.draw_line((x, ys[2] if x == xs[1] else ys[0]), (x, ys[-1]))
+    page.insert_text((xs[0] + 5, ys[0] + 20), "Area", fontsize=10)
+    page.insert_text((xs[1] + 5, ys[0] + 20), "Competence", fontsize=10)
+    page.insert_text((xs[0] + 5, ys[1] + 20), "merged", fontsize=10)
+    for row in (0, 1):
+        page.insert_text((xs[2] + 5, ys[row] + 20), f"cell{row}2", fontsize=10)
+    for row in (2, 3):
+        for col in range(3):
+            page.insert_text((xs[col] + 5, ys[row] + 20), f"cell{row}{col}", fontsize=10)
+    assert _top_left_cells(document.tobytes()) == [(0, 2, "Area Competence")]
+
+
+def test_req_eng_024_split_cell_text_is_not_counted_as_a_value_of_its_new_column() -> None:
+    # 합쳐졌던 머리 칸의 글 「total」이 셋째 열의 오른쪽 값 자리에 놓여도, 그 열을 양식 칸(「name … (sign)」)의 빈칸에서 둘로 나누지 않는다.
+    xs, ys = (100.0, 200.0, 300.0, 400.0), (100.0, 130.0, 160.0, 190.0, 220.0)
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    for y in ys:
+        page.draw_line((xs[0], y), (xs[-1], y))
+    for x in xs:
+        page.draw_line((x, ys[1] if x == xs[2] else ys[0]), (x, ys[-1]))
+    page.insert_text((xs[1] + 5, ys[0] + 20), "Header", fontsize=10)
+    # 「total」의 오른쪽 끝을 아래 칸 글 「(sign)」의 오른쪽 끝에 맞춘다. 그래야 머리 칸이 열마다 나뉜다.
+    right_end = xs[2] + 60 + pymupdf.get_text_length("(sign)", fontname="helv", fontsize=10)
+    total_left = right_end - pymupdf.get_text_length("total", fontname="helv", fontsize=10)
+    page.insert_text((total_left, ys[0] + 20), "total", fontsize=10)
+    for row, (left, right) in enumerate([("name", "(sign)"), ("here (", ")"), ("there (", ")")], start=1):
+        for col in range(2):
+            page.insert_text((xs[col] + 5, ys[row] + 20), f"cell{row}{col}", fontsize=10)
+        page.insert_text((xs[2] + 5, ys[row] + 20), left, fontsize=10)
+        page.insert_text((xs[2] + 60, ys[row] + 20), right, fontsize=10)
+    [table] = tables_of(convert(document.tobytes()).canonical)
+    assert table.table is not None
+    assert (table.table.rows, table.table.cols) == (4, 3)
+    first_row = [(cell.cell.col, text_of(cell)) for cell in table.children if cell.cell and cell.cell.row == 0]
+    assert first_row == [(0, ""), (1, "Header"), (2, "total")]
+
+
+def _grid_with_a_strip_pdf(
+    strip_x: float, columns: tuple[float, ...] = COLUMNS, strip_text: str | None = None
+) -> bytes:
+    """가운데 행에만 strip_x에 세로선을 하나 더 그어, 그 행에 글 없는 좁은 칸(띠)이 생기게 한 표."""
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    for y in ROWS:
+        page.draw_line((columns[0], y), (columns[-1], y))
+    for x in columns:
+        page.draw_line((x, ROWS[0]), (x, ROWS[-1]))
+    page.draw_line((strip_x, ROWS[1]), (strip_x, ROWS[2]))
+    for row in range(3):
+        for col in range(len(columns) - 1):
+            page.insert_text((columns[col] + 12, ROWS[row] + 20), f"cell{row}{col}", fontsize=10)
+    if strip_text:
+        left = min(strip_x, min(columns, key=lambda x: abs(x - strip_x)))
+        page.insert_text((left + 1, ROWS[1] + 20), strip_text, fontsize=10)
+    return document.tobytes()
+
+
+def _shape_and_box(data: bytes, row: int, col: int) -> tuple[tuple[int, int], tuple[float, ...]]:
+    tables = tables_of(convert(data).canonical)
+    assert len(tables) == 1
+    assert tables[0].table is not None
+    return (tables[0].table.rows, tables[0].table.cols), cell_at(tables[0], row, col).anchors[0].boxes[0]
+
+
+def test_req_eng_024_narrow_empty_strip_right_of_a_full_line_joins_the_column_on_its_right() -> None:
+    # 200에는 표 높이만큼, 205에는 가운데 행에만 선이 있다. 선이 적은 205 경계를 지운다.
+    shape, box = _shape_and_box(_grid_with_a_strip_pdf(COLUMNS[1] + 5), 1, 1)
+    assert shape == (3, 3)
+    assert box == pytest.approx((200.0, 130.0, 300.0, 160.0), abs=1.0)
+
+
+def test_req_eng_024_narrow_empty_strip_left_of_a_full_line_joins_the_column_on_its_left() -> None:
+    shape, box = _shape_and_box(_grid_with_a_strip_pdf(COLUMNS[2] - 5), 1, 1)
+    assert shape == (3, 3)
+    assert box == pytest.approx((200.0, 130.0, 300.0, 160.0), abs=1.0)
+
+
+def test_req_eng_024_narrow_empty_strip_at_the_left_edge_joins_the_first_column() -> None:
+    shape, box = _shape_and_box(_grid_with_a_strip_pdf(COLUMNS[0] + 5), 1, 0)
+    assert shape == (3, 3)
+    assert box == pytest.approx((100.0, 130.0, 200.0, 160.0), abs=1.0)
+
+
+def test_req_eng_024_narrow_strip_with_text_stays_a_column() -> None:
+    shape, _ = _shape_and_box(_grid_with_a_strip_pdf(COLUMNS[1] + 5, strip_text="i"), 1, 1)
+    assert shape == (3, 4)
+
+
+def test_req_eng_024_narrow_empty_strip_of_a_two_column_table_is_not_joined() -> None:
+    shape, _ = _shape_and_box(_grid_with_a_strip_pdf(COLUMNS[0] + 5, columns=(100.0, 300.0)), 1, 1)
+    assert shape == (3, 2)
+
+
+def test_req_eng_024_narrow_empty_strip_between_rules_read_from_a_scan_stays_a_column() -> None:
+    # 스캔 그림의 선 격자는 그린 선과 면의 변을 가릴 수 없어 띠를 넘기는 규칙을 걸지 않는다(이미지 엔진의 출력을 그대로 둔다).
+    horizontal = [(COLUMNS[0], y, COLUMNS[-1], y) for y in ROWS]
+    vertical = [(x, ROWS[0], x, ROWS[-1]) for x in COLUMNS] + [(COLUMNS[1] + 5, ROWS[1], COLUMNS[1] + 5, ROWS[2])]
+    points = [(COLUMNS[col] + 30, ROWS[row] + 15) for row in range(3) for col in range(3)]
+    [scanned] = grids_with_text(grids_from_rules(horizontal, vertical), points)
+    assert len(scanned.xs) - 1 == 4
+    [drawn] = grids_with_text(grids_from_rules(horizontal, vertical), points, on_drawn_page=True)
+    assert len(drawn.xs) - 1 == 3
+
+
+_OPEN_COLUMNS = (100.0, 200.0, 300.0, 400.0, 500.0)
+_OPEN_RULES = (100.0, 130.0, 160.0)
+_OPEN_BOTTOM = 280.0
+
+
+def _centred(text: str, col: int) -> tuple[float, str]:
+    middle = (_OPEN_COLUMNS[col] + _OPEN_COLUMNS[col + 1]) / 2
+    return (middle - pymupdf.get_text_length(text, fontname="helv", fontsize=10) / 2, text)
+
+
+def _open_sided_table_pdf(
+    *above: tuple[float, str],
+    bottom_ends: tuple[float, float, float] = (_OPEN_BOTTOM, _OPEN_BOTTOM, _OPEN_BOTTOM),
+    rule_ends: tuple[tuple[float, float], ...] = ((100.0, 500.0),) * 3,
+    outer_lines: bool = False,
+) -> bytes:
+    """바깥 세로선 없이 가로선 셋이 양옆으로 이어지고, 안쪽 세로선 셋이 맨 아래 가로선보다 더 내려간 표. above는 맨 위 선 위의 (x, 글)이다."""
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    for y, (left, right) in zip(_OPEN_RULES, rule_ends, strict=True):
+        page.draw_line((left, y), (right, y))
+    for x, end in zip(_OPEN_COLUMNS[1:-1], bottom_ends, strict=True):
+        page.draw_line((x, _OPEN_RULES[0]), (x, end))
+    if outer_lines:
+        for x in (_OPEN_COLUMNS[0], _OPEN_COLUMNS[-1]):
+            page.draw_line((x, _OPEN_RULES[0]), (x, _OPEN_BOTTOM))
+        page.draw_line((_OPEN_COLUMNS[0], _OPEN_BOTTOM), (_OPEN_COLUMNS[-1], _OPEN_BOTTOM))
+    for row in range(3):
+        for col in range(4):
+            page.insert_text((_OPEN_COLUMNS[col] + 5, _OPEN_RULES[row] + 20), f"cell{row}{col}", fontsize=10)
+    for x, text in above:
+        page.insert_text((x, 90.0), text, fontsize=10)
+    return document.tobytes()
+
+
+def _rows_of(data: bytes) -> list[list[str]]:
+    tables = tables_of(convert(data).canonical)
+    assert len(tables) == 1
+    assert tables[0].table is not None
+    rows: list[list[str]] = [[] for _ in range(tables[0].table.rows)]
+    for cell in tables[0].children:
+        assert cell.cell is not None
+        rows[cell.cell.row].append(text_of(cell))
+    return rows
+
+
+_OPEN_BODY = [[f"cell{row}{col}" for col in range(4)] for row in range(3)]
+
+
+def test_req_eng_024_columns_outside_the_outer_drawn_lines_of_an_open_sided_table_belong_to_it() -> None:
+    assert _rows_of(_open_sided_table_pdf()) == _OPEN_BODY
+
+
+def test_req_eng_024_inner_lines_ending_a_little_apart_below_the_last_rule_still_close_the_last_row() -> None:
+    # 세로선 끝이 276·280으로 4pt 어긋난다(아래 가로선에서 늘어난 길이 120pt의 3.3%).
+    assert _rows_of(_open_sided_table_pdf(bottom_ends=(262.0, 276.0, 280.0))) == _OPEN_BODY
+
+
+def test_req_eng_024_single_rule_running_past_the_drawn_lines_does_not_widen_the_table() -> None:
+    data = _open_sided_table_pdf(rule_ends=((100.0, 500.0), (200.0, 400.0), (200.0, 400.0)))
+    assert _rows_of(data) == [row[1:3] for row in _OPEN_BODY]
+
+
+def test_req_eng_024_open_sided_table_read_from_a_scan_is_not_widened_past_its_outer_rules() -> None:
+    # 스캔 선 격자에는 양옆 닫기를 걸지 않는다. 끝이 모인 세로선으로 아래를 닫는 예전 규칙만 걸려 세 행 두 열이다.
+    horizontal = [(100.0, y, 500.0, y) for y in _OPEN_RULES]
+    vertical = [(x, _OPEN_RULES[0], x, _OPEN_BOTTOM) for x in _OPEN_COLUMNS[1:-1]]
+    [scanned] = grids_from_rules(horizontal, vertical)
+    assert (len(scanned.ys) - 1, len(scanned.xs) - 1) == (3, 2)
+
+
+def test_req_eng_024_labels_centred_over_the_columns_above_the_top_rule_become_the_header_row() -> None:
+    data = _open_sided_table_pdf(_centred("One", 1), _centred("Two", 2), _centred("Three", 3))
+    assert _rows_of(data) == [["", "One", "Two", "Three"], *_OPEN_BODY]
+    assert invariant_problems(convert(data).canonical) == []
+
+
+def test_req_eng_024_title_and_unit_note_at_the_table_edges_above_the_top_rule_stay_outside() -> None:
+    data = _open_sided_table_pdf((_OPEN_COLUMNS[0] + 5, "Table 1"), (_OPEN_COLUMNS[-1] - 35, "(unit)"))
+    assert _rows_of(data) == _OPEN_BODY
+
+
+def test_req_eng_024_text_running_over_a_column_edge_above_the_top_rule_stays_outside() -> None:
+    # 「m」 열세 자는 202pt에서 310pt까지라 둘째 열 가운데에 놓이면서 오른쪽 열 경계(300pt)를 넘는다.
+    data = _open_sided_table_pdf((_OPEN_COLUMNS[1] + 2, "m" * 13), _centred("Three", 3))
+    assert _rows_of(data) == _OPEN_BODY
+
+
+def test_req_eng_024_labels_above_a_table_with_drawn_sides_stay_outside() -> None:
+    data = _open_sided_table_pdf(_centred("One", 1), _centred("Two", 2), _centred("Three", 3), outer_lines=True)
+    assert _rows_of(data) == _OPEN_BODY
+
+
+def test_req_eng_024_labels_beside_text_left_of_the_table_stay_outside() -> None:
+    data = _open_sided_table_pdf((40.0, "Note"), _centred("One", 1), _centred("Two", 2), _centred("Three", 3))
+    assert _rows_of(data) == _OPEN_BODY
+
+
+def test_req_eng_024_single_label_centred_over_one_column_above_the_top_rule_stays_outside() -> None:
+    assert _rows_of(_open_sided_table_pdf(_centred("Total", 2))) == _OPEN_BODY
+
+
+_VALUE_ROWS = [("alpha", "0.91", "1.5"), ("beta", "0.85", "2.5"), ("gamma", "0.70", "3.5"), ("delta", "0.66", "4.5")]
+
+
+def _ruled_rows(
+    *head_rows: tuple[tuple[float, str], ...],
+    second_value_x: float = 290.0,
+    value_rows: tuple[tuple[str, str, str], ...] = (),
+) -> list[list[str]]:
+    """위·머리글 아래·아래 가로선만 있는 표를 변환해 행마다 칸 글을 돌려준다. head_rows는 머리글 줄마다 (x, 글)이고,
+    본문 네 행(value_rows, 없으면 _VALUE_ROWS)은 80·200·second_value_x에 값을 둔다. 빈 값은 쓰지 않는다."""
+    value_rows = value_rows or tuple(_VALUE_ROWS)
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    rule_under_head = 106.0 + 16.0 * len(head_rows)
+    for y in (100.0, rule_under_head, rule_under_head + 16.0 * len(value_rows) + 12.0):
+        page.draw_line((70, y), (520, y), width=0.5)
+    for index, row in enumerate(head_rows):
+        for x, text in row:
+            page.insert_text((x, 115.0 + 16.0 * index), text, fontsize=10, fontname="helv")
+    for index, values in enumerate(value_rows):
+        for x, text in zip((80.0, 200.0, second_value_x), values, strict=True):
+            if text:
+                page.insert_text((x, rule_under_head + 17.0 + 16.0 * index), text, fontsize=10, fontname="helv")
+    tables = tables_of(convert(document.tobytes()).canonical)
+    assert len(tables) == 1
+    assert tables[0].table is not None
+    rows: list[list[str]] = [[] for _ in range(tables[0].table.rows)]
+    for cell in tables[0].children:
+        assert cell.cell is not None
+        rows[cell.cell.row].append(text_of(cell) + ("[2]" if cell.cell.col_span == 2 else ""))
+    return rows
+
+
+_VALUE_CELLS = [list(values) for values in _VALUE_ROWS]
+
+
+def test_req_eng_024_heading_over_two_value_columns_of_a_ruled_table_spans_them() -> None:
+    # 「Group heading wide」가 둘째·셋째 열 사이 틈 위에 놓여, 글자 없는 세로 틈으로는 두 열이 한 열로 보인다.
+    rows = _ruled_rows(
+        ((80.0, "Model"), (215.0, "Group heading wide")), ((80.0, "name"), (200.0, "first"), (290.0, "second"))
+    )
+    assert rows == [["Model", "Group heading wide[2]"], ["name", "first", "second"], *_VALUE_CELLS]
+
+
+def test_req_eng_024_text_over_the_blank_in_too_many_rows_keeps_one_column() -> None:
+    # 여섯 행 가운데 두 행(33%)의 글이 값 사이 틈을 건넌다.
+    wide = ((80.0, "Model"), (215.0, "Group heading wide"))
+    rows = _ruled_rows(wide, wide)
+    assert rows == [["Model", "Group heading wide"]] * 2 + [
+        [name, f"{first} {second}"] for name, first, second in _VALUE_ROWS
+    ]
+
+
+def test_req_eng_024_values_set_less_than_a_column_gap_apart_stay_one_column() -> None:
+    # 본문 값 사이가 8.5pt다. 값 사이 빈칸(0.5em)보다는 넓지만 열 사이 틈(10pt)보다 좁다.
+    rows = _ruled_rows(((80.0, "Model"), (200.0, "Group heading")), second_value_x=228.0)
+    assert rows == [["Model", "Group heading"]] + [[name, f"{first} {second}"] for name, first, second in _VALUE_ROWS]
+
+
+def test_req_eng_024_heading_ending_just_before_the_next_value_column_stays_in_its_own_column() -> None:
+    # 머리글이 셋째 열 값이 시작하는 자리 3pt 앞에서 끝난다. 열은 그 좁은 틈에서 나뉘고 머리글 칸은 걸치지 않는다.
+    heading = "Waterways with grade"
+    second = 200.0 + pymupdf.get_text_length(heading, fontname="helv", fontsize=10) + 3.0
+    rows = _ruled_rows(((80.0, "Model"), (200.0, heading)), second_value_x=second)
+    assert rows == [["Model", heading, ""], *_VALUE_CELLS]
+
+
+def test_req_eng_024_single_row_with_two_values_under_a_wide_heading_keeps_one_column() -> None:
+    # 값이 둘로 갈린 행이 하나뿐이다. 두 행 이상이 같은 자리에서 값을 띄워야 열로 본다.
+    values = (("alpha", "0.91", "1.5"), ("beta", "0.85", ""), ("gamma", "0.70", ""), ("delta", "0.66", ""))
+    rows = _ruled_rows(((80.0, "Model"), (215.0, "Group heading wide")), value_rows=values)
+    assert rows == [
+        ["Model", "Group heading wide"],
+        ["alpha", "0.91 1.5"],
+        ["beta", "0.85"],
+        ["gamma", "0.70"],
+        ["delta", "0.66"],
+    ]
+
+
+def _two_borderless_tables(second_header: str) -> list[tuple[int, int]]:
+    """선 없는 표 아래에 굵은 머리 행과 본문 한 행을 더 둔 쪽에서 찾은 표마다 (행 수, 열 수)."""
+    columns = _label_columns(_BORDERLESS_LABELS)
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((80, 100), _BORDERLESS_HEADER, fontsize=10, fontname="hebo")
+    for index, row in enumerate(_BORDERLESS_BODY):
+        for col, text in enumerate(row):
+            page.insert_text((columns[col], 116 + index * 16), text, fontsize=10, fontname="helv")
+    page.insert_text((80, 220), "A sentence between the two tables.", fontsize=10, fontname="helv")
+    page.insert_text((80, 260), second_header, fontsize=10, fontname="hebo")
+    for col, text in enumerate(["1", "16 ml", "12 ml", "0 ml"]):
+        page.insert_text((columns[col], 276), text, fontsize=10, fontname="helv")
+    tables = tables_of(convert(document.tobytes()).canonical)
+    return [(table.table.rows, table.table.cols) for table in tables if table.table]
+
+
+def test_req_eng_024_header_of_an_earlier_borderless_table_over_a_single_row_makes_a_second_table() -> None:
+    assert _two_borderless_tables(_BORDERLESS_HEADER) == [(4, 4), (2, 4)]
+
+
+def test_req_eng_024_new_bold_line_over_a_single_row_after_a_borderless_table_makes_no_table() -> None:
+    # 두 글자만 자리를 바꿔 단어 폭과 뒤 단어의 자리가 앞 표 머리 행과 같다. 글이 달라 되풀이된 머리 행이 아니다.
+    assert _two_borderless_tables(_BORDERLESS_HEADER.replace("number", "numbre")) == [(4, 4)]
+
+
+def _value_grid(rows: int, value_columns: int) -> tuple[Grid, list[PlacedGlyph]]:
+    """한 열짜리 가로선 표 격자와, 행마다 22pt 간격으로 늘어놓은 한 글자 값 value_columns개(값 사이 틈 16pt)."""
+    right = 120.0 + 22.0 * value_columns
+    ys = tuple(100.0 + 20.0 * row for row in range(rows + 1))
+    cells = tuple(GridCell(row, 0, 1, 1, (100.0, ys[row], right, ys[row + 1]), _NO_BORDERS) for row in range(rows))
+    glyphs = [
+        PlacedGlyph(110.0 + 22.0 * col, 116.0 + 22.0 * col, 113.0 + 22.0 * col, ys[row] + 10.0, 6.0, "1", row)
+        for row in range(rows)
+        for col in range(value_columns)
+    ]
+    return Grid((100.0, right), ys, cells, {(row, 0): row for row in range(rows)}), glyphs
+
+
+def test_req_eng_024_value_columns_are_parted_up_to_the_ruled_column_limit() -> None:
+    grid, glyphs = _value_grid(3, _MAX_RULED_COLUMNS)
+    assert len(_with_value_columns_parted(grid, glyphs).xs) - 1 == _MAX_RULED_COLUMNS
+
+
+def test_req_eng_024_value_columns_are_not_parted_past_the_ruled_column_limit() -> None:
+    grid, glyphs = _value_grid(3, _MAX_RULED_COLUMNS + 1)
+    assert _with_value_columns_parted(grid, glyphs) is grid
+
+
+def test_req_eng_024_value_columns_are_parted_in_a_table_at_the_glyph_limit() -> None:
+    grid, glyphs = _value_grid(_MAX_PARTED_TABLE_GLYPHS // 2, 2)
+    assert len(glyphs) <= _MAX_PARTED_TABLE_GLYPHS
+    assert len(_with_value_columns_parted(grid, glyphs).xs) == 3
+
+
+def test_req_eng_024_value_columns_are_not_parted_in_a_table_over_the_glyph_limit() -> None:
+    grid, glyphs = _value_grid(_MAX_PARTED_TABLE_GLYPHS // 2 + 1, 2)
+    assert _with_value_columns_parted(grid, glyphs) is grid
+
+
+def test_req_eng_024_cut_rounding_onto_a_column_edge_leaves_that_column_and_parts_the_next() -> None:
+    # 첫 열에서 고른 자리(199.9997)가 소수 셋째 자리로 반올림되면 열 경계 200과 같아진다. 둘째 열은 260에서 나뉜다.
+    ys = (100.0, 120.0, 140.0, 160.0)
+    cells = tuple(
+        GridCell(row, col, 1, 1, (left, ys[row], right, ys[row + 1]), _NO_BORDERS)
+        for row in range(3)
+        for col, (left, right) in enumerate(((100.0, 200.0), (200.0, 400.0)))
+    )
+    grid = Grid((100.0, 200.0, 400.0), ys, cells, {(cell.row, cell.col): index for index, cell in enumerate(cells)})
+    glyphs = [
+        PlacedGlyph(105.0, 110.0, 107.5, 110.0, 10.0, "a", 0),
+        PlacedGlyph(199.9998, 200.0, 199.9999, 110.0, 10.0, "b", 1),
+        PlacedGlyph(105.0, 110.0, 107.5, 130.0, 10.0, "c", 2),
+        PlacedGlyph(199.9998, 200.0, 199.9999, 130.0, 10.0, "d", 3),
+        PlacedGlyph(104.0, 199.9996, 151.8, 150.0, 10.0, "e", 4),
+        *(PlacedGlyph(x, x + 10.0, x + 5.0, y, 10.0, "v", 5) for x in (210.0, 300.0) for y in (110.0, 130.0, 150.0)),
+    ]
+    assert _with_value_columns_parted(grid, glyphs).xs == (100.0, 200.0, 260.0, 400.0)
+
+
+def test_req_eng_024_finding_the_cut_between_thousands_of_staggered_values_takes_well_under_a_second() -> None:
+    # 행마다 값 자리를 조금씩 밀어 끝점이 모두 다르다. 끝점 쌍마다 행 전체를 다시 보면 조각 수의 제곱으로 늘어 수 초가 걸린다.
+    pieces = {
+        row: [(150.0 + 22.0 * col + (row * 1.73) % 21.0, 153.0 + 22.0 * col + (row * 1.73) % 21.0) for col in range(33)]
+        for row in range(_MAX_PARTED_TABLE_GLYPHS // 33)
+    }
+    started = time.monotonic()
+    _cut_between_values(pieces)
+    assert time.monotonic() - started < 1.0
+
+
+def _staggered_ruled_table_pdf(rows: int, values: int) -> bytes:
+    """가로선 셋 사이에 첫 열 이름표와, 넓은 머리글 한 줄 아래 행마다 자리를 조금씩 민 한 글자 값을 둔 쪽."""
+    document = pymupdf.open()
+    page = document.new_page(width=2000, height=180.0 + rows * 16.0)
+    for y in (100.0, 122.0, 140.0 + rows * 16.0):
+        page.draw_line((50.0, y), (1950.0, y), width=0.5)
+    writer = pymupdf.TextWriter(page.rect)
+    font = pymupdf.Font("helv")
+    writer.append((60.0, 115.0), "ID", font=font, fontsize=6)
+    writer.append((150.0, 115.0), "H" * 400, font=font, fontsize=6)
+    for row in range(rows):
+        y = 138.0 + row * 16.0
+        writer.append((60.0, y), f"r{row}", font=font, fontsize=5)
+        for col in range(values):
+            writer.append((150.0 + col * 22.0 + (row * 1.73) % 21.0, y), "a", font=font, fontsize=5)
+    writer.write_text(page)
+    return document.tobytes()
+
+
+def test_req_eng_024_ruled_table_with_thousands_of_staggered_values_converts_in_seconds() -> None:
+    # 검토에서 쓴 입력(한 쪽 9,600개 값)이다. 0.0.7은 개발 기계에서 2.4초에 끝났다.
+    data = _staggered_ruled_table_pdf(120, 80)
+    started = time.monotonic()
+    tables = tables_of(convert(data).canonical)
+    elapsed = time.monotonic() - started
+    assert [(table.table.rows, table.table.cols) for table in tables if table.table] == [(121, 2)]
+    assert elapsed < 15.0

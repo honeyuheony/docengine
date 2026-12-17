@@ -22,9 +22,11 @@ from docengine.engines.pdf.tables import (
     RuleBand,
     TextLine,
     find_text_grids,
+    glyphs_of_spanning_cells,
     grids_with_text,
     table_element,
     with_blank_columns_split,
+    with_spanning_cells_split,
 )
 from docengine.model import (
     Anchor,
@@ -503,16 +505,17 @@ def _text_line(line: list[_Glyph]) -> TextLine:
         _dominant_size(line),
         all(glyph.style.bold for glyph in glyphs),
         tuple((glyph.x, glyph.x + glyph.advance) for glyph in glyphs),
+        "".join(glyph.char for glyph in glyphs),
     )
 
 
 def _placed_glyphs(lines: list[list[_Glyph]]) -> list[PlacedGlyph]:
     placed = []
-    for line in lines:
+    for number, line in enumerate(lines):
         for glyph in line:
             if not glyph.char.isspace() and not glyph.style.rotation:
                 x, y = _glyph_center(glyph)
-                placed.append(PlacedGlyph(glyph.x, glyph.x + glyph.advance, x, y, glyph.style.size, glyph.char))
+                placed.append(PlacedGlyph(glyph.x, glyph.x + glyph.advance, x, y, glyph.style.size, glyph.char, number))
     return placed
 
 
@@ -545,12 +548,23 @@ def page_text(
             continue
         glyphs.append(glyph)
     stripped = [kept for line in _lines(glyphs) if (kept := _strip_spaces(line.glyphs))]
+    placed = _placed_glyphs(stripped)
     tables = grids_with_text(
-        grids, [_glyph_center(g) for line in stripped for g in line if not g.char.isspace()], rule_bands
+        grids,
+        [_glyph_center(g) for line in stripped for g in line if not g.char.isspace()],
+        rule_bands,
+        on_drawn_page=True,
+        glyphs=placed,
     )
-    placed = _placed_glyphs(stripped) if tables else []
     vertical_rules = grids.vertical_rules if isinstance(grids, GridCandidates) else ()
-    tables = _with_text_grids([with_blank_columns_split(grid, placed) for grid in tables], stripped, vertical_rules)
+    # 걸친 칸의 글은 칸을 나누기 전 격자로 고른다. 나눈 뒤에도 열 나누기는 그 글을 한 열의 값으로 세지 않는다.
+    tables = [
+        with_blank_columns_split(
+            with_spanning_cells_split(grid, placed), placed, glyphs_of_spanning_cells(grid, placed)
+        )
+        for grid in tables
+    ]
+    tables = _with_text_grids(tables, stripped, vertical_rules)
     pieces = _split_at_cells(stripped, tables)
     lines = [line for line, _ in pieces]
     layouts = [

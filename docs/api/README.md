@@ -32,7 +32,7 @@ assert api.needs_reprocess(canonical) is False
 
 | 선택지 | 기본값 | 뜻 |
 |---|---|---|
-| `ocr_images` | 참 | hwp5·PDF 그림 속 글을 OCR로 읽어 그림 요소의 자식 글로 둔다 |
+| `ocr_images` | 참 | hwp5·PDF 그림 속 글을 OCR로 읽어 그림 요소의 자식 글로 둔다. PDF는 그림 속 표(그은 선 표, 그림 넓이의 절반 이상을 차지하는 선 없는 표)도 찾아 그림 요소의 자식 표로 둔다 |
 | `picture_layout` | 거짓 | hwp5 그림 OCR 줄을 제목·문단·표로 나눈다(`docs/spec/canonical.md` 「그림 OCR 선택지」) |
 | `ocr_furniture_pictures` | 참 | 거짓이면 hwp5 머리말·꼬리말 그림을 OCR하지 않고 그림 목록에 `furniture_skipped`로 남긴다 |
 
