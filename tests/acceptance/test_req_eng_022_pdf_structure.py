@@ -939,6 +939,17 @@ def test_req_eng_022_larger_text_with_notes_below_under_column_headings_is_not_a
     assert _page_headings(*lines) == list(_COLUMN_LABELS)
 
 
+def test_req_eng_022_second_row_of_column_headings_further_down_the_page_stays_headings() -> None:
+    lower = ("Dry Beans", "Cut Flowers", "Fresh Herbs")
+    lines = [
+        *_row_of(100, 13, _COLUMN_LABELS),
+        *[line for row in range(6) for line in _row_of(122 + 14 * row, 10, _COLUMN_NOTES)],
+        *_row_of(300, 13, lower),
+        *_row_of(322, 10, _COLUMN_NOTES),
+    ]
+    assert sorted(_page_headings(*lines)) == sorted([*_COLUMN_LABELS, *lower])
+
+
 def test_req_eng_022_smaller_headings_under_column_headings_stay_headings() -> None:
     large, small = ("Spring", "Summer", "Autumn"), ("Early Apples", "Late Pears", "Wild Plums")
     lines = [*_row_of(200, 23, large), *_row_of(226, 13, small), *_row_of(246, 10, _COLUMN_NOTES)]
