@@ -7,9 +7,10 @@ pytest.importorskip("onnxruntime")
 
 from PIL import Image, ImageDraw
 
+from docengine.engines.image import page_tables
 from docengine.engines.image.page_model import OcrLine, PageScale
 from docengine.engines.image.page_structure import page_text_tables_and_headings
-from docengine.engines.image.page_tables import _collinear_joined, find_rules, page_text_and_tables
+from docengine.engines.image.page_tables import find_rules, page_text_and_tables
 from docengine.model import Element, Kind
 
 SCALE = 0.5
@@ -101,7 +102,7 @@ def test_req_eng_023_rule_pieces_a_pixel_apart_in_height_join_from_left_to_right
     # 200dpi(1화소 0.36pt)에서 세로선 자리에 끊긴 가로선의 오른쪽 조각이 1화소 위에 놓였다.
     left, right = (36.0, 100.44, 180.0, 100.8), (180.72, 100.08, 360.0, 100.44)
 
-    assert _collinear_joined([left, right]) == [(36.0, 100.08, 360.0, 100.8)]
+    assert page_tables._collinear_joined([left, right]) == [(36.0, 100.08, 360.0, 100.8)]
 
 
 def test_req_eng_023_open_sided_form_with_its_bottom_rule_broken_at_the_inner_rule_is_a_table() -> None:
