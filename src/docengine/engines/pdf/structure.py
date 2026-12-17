@@ -28,6 +28,8 @@ _TEXT_COLUMN_WIDTH_RATIO = 1.5
 #: 단 맨 아래 줄들이 바로 위 줄의 이 배수 이하 크기로 두 줄 이상 이어지면 각주다. 쪽 전체 크기와 비교하지 않는다(각주가 본문보다 많은 쪽이 있다).
 #: 측정함: ODL 200건의 두 단 각주(008·009·011)는 본문의 0.80~0.84배였다. 검증 안 됨: 0.9는 다른 값과 비교하지 않았다.
 _SMALL_PRINT_RATIO = 0.9
+#: 각주로 떼는 단 끝 작은 글의 최소 줄 수. 측정함: ODL 200건에서 다른 조건을 채운 단 끝 작은 글은 한 줄인 곳이 19곳, 두 줄 이상인 곳이 17곳(008·009·011 등)이었다.
+#: 검증 안 됨: 1로 낮춘 값과 ODL 점수를 비교하지 않았다.
 _MIN_SMALL_PRINT_LINES = 2
 #: 각주 바로 위에 같은 크기로 이어져야 하는 본문 줄 수. 측정함: ODL 200건에서 큰 숫자 아래 이름표(043), 두 줄 제목 아래 설명(183·184)이 각주로 잡히지 않는 가장 작은 값이다.
 _MIN_BODY_LINES_ABOVE_SMALL_PRINT = 3
@@ -98,7 +100,8 @@ _MAX_COLUMN_HEADINGS = 3
 _COLUMN_HEADING_SIZE_RATIO = 1.15
 #: 단 제목 아래 글이 이어진다고 보는 틈(제목 줄 높이 배수). 측정함: ODL 200건의 나란한 정답 제목은 아래 글까지 0.4~1.7배였다. 검증 안 됨: 3은 넉넉히 잡았다.
 _COLUMN_CONTENT_GAP_RATIO = 3.0
-#: 단 제목 아래 글을 찾을 때 보는 상자 수의 상한. 한 쪽에 줄이 수만 개여도 후보마다 이만큼만 본다.
+#: 단 제목 아래 글과 같은 높이의 쉼표 글을 찾을 때 보는 상자 수의 상한. 한 쪽에 줄이 수만 개여도 후보마다 이만큼만 본다.
+#: 측정함: ODL 200건에서 답이 정해질 때까지 본 상자는 6개, 같은 높이 오른쪽의 쉼표 글은 4개가 가장 많았고 상한이 답을 바꾼 곳은 없다. 검증 안 됨: 64는 넉넉히 잡았다.
 _MAX_BOXES_SCANNED_BELOW = 64
 #: 한 쪽에 같은 크기·굵기의 큰 후보가 이만큼 있으면 도표·양식의 이름표다. 측정함: ODL 200건에서 맞은 제목은 한 쪽에 같은 크기 6개까지(103)였고 표 행 이름표는 16개(200)였다. 검증 안 됨: 10은 그 사이에서 골랐다.
 _MIN_LABEL_CROWD = 10
@@ -203,21 +206,19 @@ def _is_one_row(block: Sequence[int], lines: Sequence[LineLayout]) -> bool:
     """덩어리의 줄이 모두 한 줄 높이에 나란히 놓였다(쪽 머리말·꼬리말처럼 단에 걸쳐 흩어진 한 줄)."""
     top = min(lines[i].box[1] for i in block)
     bottom = max(lines[i].box[3] for i in block)
+    # 측정함: ODL 200건(1,398번)에서 한 줄 덩어리는 가장 높은 줄의 1.47배 이하, 두 줄 이상 덩어리는 1.57배 이상이었다.
     return bottom - top <= 1.5 * max(lines[i].box[3] - lines[i].box[1] for i in block)
 
 
 def _text_columns_before_blocks(
     blocks: list[list[int]], lines: Sequence[LineLayout], size: float
 ) -> list[list[int]] | None:
-    """가로 틈으로 나뉜 덩어리들을 본문 단이 가로지르는 곳마다 단을 먼저 읽는 차례를 돌려준다. 그런 곳이 없으면 None이다.
-
-    두 단의 문단 사이 틈이 같은 높이에 놓이면 가로 틈이 단 사이 틈보다 먼저 잡혀 두 단을 번갈아 읽게 된다.
-    한 줄짜리 덩어리(머리말·꼬리말)와 단 사이 틈을 막는 덩어리(쪽 폭 제목·그림 설명)는 제자리에 둔다.
-    """
+    """가로 틈으로 나뉜 덩어리들을 본문 단이 가로지르는 곳마다 단을 먼저 읽는 차례를 돌려준다(그런 곳이 없으면 None)."""
     parts: list[list[int]] = []
     found = False
     start = 0
     while start < len(blocks):
+        # 한 줄짜리 덩어리(머리말·꼬리말)와 단 사이 틈을 막는 덩어리(쪽 폭 제목·그림 설명)는 단에 넣지 않고 제자리에 둔다.
         end = (
             start + 1
             if _is_one_row(blocks[start], lines)
@@ -329,7 +330,7 @@ def _bold_heading_line_above_body(previous: LineLayout, line: LineLayout) -> boo
     # 색이 바뀌면 굵게 시작하든 소문자로 시작하든 다른 글이다(색 제목 아래 「l. 굵은 항목 이름」).
     if previous.color and line.first_color != previous.color:
         return previous.box[2] < line.box[2] - line.size
-    # 굵게 시작하는 줄은 앞줄의 굵은 글이 이어진 것이다.
+    # 굵게 시작하는 줄은 앞줄의 굵은 글에 이어진다.
     if line.starts_bold:
         return False
     if previous.last_char in _LABEL_ENDINGS:
@@ -456,11 +457,7 @@ def _table_paragraphs(elements: Sequence[Element]) -> list[Element]:
 
 
 def _paragraphs_that_set_the_body_size(candidates: Sequence[Element], elements: Sequence[Element]) -> list[Element]:
-    """본문 크기는 표 밖 문단으로 정한다. 표 밖 글이 표 안 글보다 아주 적으면 표가 곧 본문이라 칸 문단을 함께 본다.
-
-    표가 쪽 글의 대부분이면 표 밖에는 제목만 남아 제목 크기가 본문 크기가 된다. 반대로 표 안 글이 많기만 한 문서에서
-    칸 문단을 넣으면 본문 크기가 표 글자 크기로 내려가 본문 줄이 제목이 된다.
-    """
+    """본문 크기를 정할 문단: 표 밖 문단, 그리고 표 밖 글이 표 안 글보다 아주 적으면(표가 곧 본문) 표 칸 문단."""
     cells = _table_paragraphs(elements)
     outside = sum(len(element.text or "") for element in candidates)
     inside = sum(len(paragraph.text or "") for paragraph in cells)
@@ -532,10 +529,7 @@ def _side_by_side_rows(elements: Sequence[Element], sizes: dict[str, float]) -> 
 def _side_by_side_ids_on_drawn_pages(
     elements: Sequence[Element], enlarged: dict[str, float], emphasized: set[str], body: float
 ) -> set[str]:
-    """나란한 후보 가운데 단 제목이 아닌 것. 본문보다 뚜렷이 큰 글 두세 개가 나란하면 단마다 붙은 제목이다.
-
-    바로 위 단 제목 행과 왼쪽 끝이 맞고 그 행보다 작지 않은 행은 제목 아래 크게 쓴 본문이다.
-    """
+    """나란한 후보 가운데 단 제목(본문보다 뚜렷이 크고 저마다 아래 글을 이끄는 두세 개)이 아닌 것."""
     rows = _side_by_side_rows(elements, {**dict.fromkeys(emphasized, body), **enlarged})
     boxes_of_page = _boxes_by_top(elements) if rows else {}
     excluded: set[str] = set()
@@ -564,10 +558,7 @@ def _boxes_by_top(elements: Sequence[Element]) -> dict[int, tuple[list[float], l
 
 
 def _has_text_right_below(element: Element, tops: Sequence[float], boxes: Sequence[Box], wider: bool = False) -> bool:
-    """제목은 아래 글을 이끈다. 끝 줄 아래 가까이에 가로로 겹치는 글이 없으면 따로 떠 있는 이름표다.
-
-    wider를 주면 끝 줄보다 넓은 글만 센다. 두 줄 이름표의 둘째 줄이나 아래 칸의 값은 이름표보다 넓지 않다.
-    """
+    """끝 줄 아래 가까이에 가로로 겹치는 글이 있다(wider면 끝 줄보다 넓은 글만 센다)."""
     first, last = element.anchors[0].boxes[0], element.anchors[0].boxes[-1]
     reach = last[3] + _COLUMN_CONTENT_GAP_RATIO * (first[3] - first[1])
     start = bisect_right(tops, last[1] + _SAME_ROW_PT)
@@ -581,6 +572,7 @@ def _has_text_right_below(element: Element, tops: Sequence[float], boxes: Sequen
 
 
 def _large_text_under_headings(row: Sequence[Element], above: Sequence[Element], sizes: dict[str, float]) -> bool:
+    """바로 위 단 제목 행과 왼쪽 끝이 둘 이상 맞고 그 행보다 작지 않은 행이다(제목 아래 크게 쓴 본문)."""
     if not above or above[0].anchors[0].page != row[0].anchors[0].page:
         return False
     lefts = [element.anchors[0].boxes[0][0] for element in above]
@@ -607,6 +599,7 @@ def _ids_continued_by_a_comma(elements: Sequence[Element], candidates: set[str])
         for start in by_top[page][first : first + _MAX_BOXES_SCANNED_BELOW]:
             if start[1] > last[1] + _SAME_ROW_PT:
                 break
+            # 측정함: ODL 200건에서 같은 높이 오른쪽에 쉼표 글이 있는 후보는 하나(185, 틈 0.40배)였다. 검증 안 됨: 2배는 _line_fragment_ids의 오른쪽 조각 문턱과 같게 잡았다.
             if 0 <= start[0] - last[2] <= 2 * (last[3] - last[1]):
                 found.add(element.id)
                 break
@@ -629,10 +622,7 @@ def _chapter_numbers(
 
 
 def _crowded_label_ids(elements: Sequence[Element], styles: dict[str, tuple[float, bool]]) -> set[str]:
-    """한 쪽에 같은 크기·굵기로 많이 흩어진 큰 후보는 제목이 아니라 도표·양식의 이름표나 크게 쓴 본문 줄이다.
-
-    무리 안에서도 바로 아래에 제 폭보다 넓은 본문(후보가 아닌 글)을 이끄는 후보는 남긴다. 본문이 딸린 소제목은 한 쪽에 많아도 제목이다.
-    """
+    """한 쪽에 같은 크기·굵기로 많이 흩어진 큰 후보 가운데 바로 아래에 제 폭보다 넓은 본문을 이끌지 않는 것(도표·양식의 이름표)."""
     groups: dict[tuple[int, float, bool], list[Element]] = {}
     for element in elements:
         if element.id in styles and element.anchors and element.anchors[0].boxes:
@@ -643,6 +633,7 @@ def _crowded_label_ids(elements: Sequence[Element], styles: dict[str, tuple[floa
     body_boxes = _boxes_by_top([element for element in elements if element.id not in styles])
     found: set[str] = set()
     for group in crowded:
+        # 본문이 딸린 소제목은 한 쪽에 많아도 남긴다. 두 줄 이름표의 둘째 줄이나 아래 칸 값은 이름표보다 좁아 본문으로 치지 않는다.
         page = group[0].anchors[0].page
         found.update(
             element.id
