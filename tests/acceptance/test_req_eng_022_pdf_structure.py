@@ -5,7 +5,7 @@ import pymupdf
 from docengine import api
 from docengine.engines.pdf import convert
 from docengine.engines.pdf.structure import LineLayout, group_paragraphs, reading_order
-from docengine.model import Canonical, GlyphRun, HeadingSource, Kind, Page, iter_draw_items
+from docengine.model import Canonical, Element, GlyphRun, HeadingSource, Kind, Page, iter_draw_items
 
 
 def pdf_of(*pages: list[tuple[float, float, str, float, str]]) -> bytes:
@@ -57,6 +57,171 @@ def test_req_eng_022_block_above_columns_comes_first() -> None:
     assert texts[0].startswith("A heading line")
     assert texts[1].startswith("left line 0")
     assert texts[2].startswith("right line 0")
+
+
+def _paragraph_lines(
+    x: float, y: float, label: str, count: int, size: float = 10
+) -> list[tuple[float, float, str, float, str]]:
+    return [(x, y + (size + 4) * row, f"{label} line {row}", size, "helv") for row in range(count)]
+
+
+def _paragraph_text(label: str, count: int) -> str:
+    return " ".join(f"{label} line {row}" for row in range(count))
+
+
+def _two_columns_with_paragraph_gaps_at_the_same_height() -> list[tuple[float, float, str, float, str]]:
+    return [
+        *_paragraph_lines(50, 100, "left first", 6),
+        *_paragraph_lines(50, 200, "left second", 6),
+        *_paragraph_lines(320, 100, "right first", 6),
+        *_paragraph_lines(320, 200, "right second", 6),
+    ]
+
+
+def test_req_eng_022_text_columns_whose_paragraph_gaps_line_up_are_read_one_after_the_other() -> None:
+    texts = body_of(convert(pdf_of(_two_columns_with_paragraph_gaps_at_the_same_height())).canonical)
+    assert texts == [
+        _paragraph_text(label, 6) for label in ("left first", "left second", "right first", "right second")
+    ]
+
+
+def test_req_eng_022_text_columns_above_lines_that_span_the_page_are_read_one_after_the_other() -> None:
+    wide = "two lines under the columns that run across the whole width of this page"
+    spanning = [(50, 320 + 14 * row, wide, 10, "helv") for row in range(2)]
+    texts = body_of(convert(pdf_of([*_two_columns_with_paragraph_gaps_at_the_same_height(), *spanning])).canonical)
+    labels = ("left first", "left second", "right first", "right second")
+    assert texts == [*(_paragraph_text(label, 6) for label in labels), " ".join([wide] * 2)]
+
+
+def test_req_eng_022_three_text_columns_with_one_short_column_are_read_one_after_the_other() -> None:
+    lines = [
+        *_paragraph_lines(50, 100, "left first", 6),
+        *_paragraph_lines(50, 200, "left second", 6),
+        *_paragraph_lines(230, 100, "mid first", 2),
+        *_paragraph_lines(230, 200, "mid second", 1),
+        *_paragraph_lines(410, 100, "right first", 6),
+        *_paragraph_lines(410, 200, "right second", 6),
+    ]
+    texts = body_of(convert(pdf_of(lines)).canonical)
+    assert texts == [
+        _paragraph_text("left first", 6),
+        _paragraph_text("left second", 6),
+        _paragraph_text("mid first", 2),
+        _paragraph_text("mid second", 1),
+        _paragraph_text("right first", 6),
+        _paragraph_text("right second", 6),
+    ]
+
+
+def test_req_eng_022_one_line_header_above_text_columns_is_read_before_both_columns() -> None:
+    header = [(50, 40, "18", 10, "helv"), (360, 40, "ALMANAC", 10, "helv")]
+    texts = body_of(convert(pdf_of([*header, *_two_columns_with_paragraph_gaps_at_the_same_height()])).canonical)
+    assert texts[:3] == ["18", "ALMANAC", _paragraph_text("left first", 6)]
+
+
+def test_req_eng_022_rows_of_labels_and_values_are_read_row_by_row() -> None:
+    rows = [
+        line
+        for row, (label, value) in enumerate((("Colour", "Blue"), ("Shape", "Round"), ("Weight", "Light")))
+        for line in ((50, 100 + 30 * row, label, 10, "helv"), (320, 100 + 30 * row, value, 10, "helv"))
+    ]
+    assert body_of(convert(pdf_of(rows)).canonical) == ["Colour", "Blue", "Shape", "Round", "Weight", "Light"]
+
+
+def test_req_eng_022_rows_of_two_line_cells_are_read_row_by_row() -> None:
+    rows = [
+        line
+        for row, (label, value) in enumerate((("Colour", "Blue"), ("Shape", "Round"), ("Weight", "Light")))
+        for line in (
+            *_paragraph_lines(50, 100 + 50 * row, label, 2),
+            *_paragraph_lines(320, 100 + 50 * row, value, 2),
+        )
+    ]
+    texts = body_of(convert(pdf_of(rows)).canonical)
+    assert texts == [
+        _paragraph_text(cell, 2)
+        for label, value in (("Colour", "Blue"), ("Shape", "Round"), ("Weight", "Light"))
+        for cell in (label, value)
+    ]
+
+
+def test_req_eng_022_wide_column_beside_a_narrow_one_keeps_reading_block_by_block() -> None:
+    wide = "a wide line of the main text that runs across most of the page"
+    lines = [
+        *[(50, 100 + 14 * row, wide, 10, "helv") for row in range(6)],
+        *[(50, 200 + 14 * row, wide, 10, "helv") for row in range(6)],
+        *_paragraph_lines(480, 100, "aside one", 6),
+        *_paragraph_lines(480, 200, "aside two", 6),
+    ]
+    texts = body_of(convert(pdf_of(lines)).canonical)
+    assert texts == [
+        " ".join([wide] * 6),
+        _paragraph_text("aside one", 6),
+        " ".join([wide] * 6),
+        _paragraph_text("aside two", 6),
+    ]
+
+
+def _columns_with_text_below(below_size: float, body_lines: int = 4) -> list[tuple[float, float, str, float, str]]:
+    """두 단의 본문 아래 작은 글을 서로 다른 높이에서 시작하게 둔다. 두 단에 걸친 가로 틈이 없다."""
+    return [
+        *_paragraph_lines(50, 100, "left body", body_lines),
+        *_paragraph_lines(50, 104 + 14 * body_lines, "left note", 3, below_size),
+        *_paragraph_lines(320, 100, "right body", body_lines + 2),
+        *_paragraph_lines(320, 132 + 14 * body_lines, "right note", 3, below_size),
+    ]
+
+
+def test_req_eng_022_footnotes_under_two_columns_are_read_after_both_columns() -> None:
+    texts = body_of(convert(pdf_of(_columns_with_text_below(8))).canonical)
+    assert texts == [
+        _paragraph_text("left body", 4),
+        _paragraph_text("right body", 6),
+        _paragraph_text("left note", 3),
+        _paragraph_text("right note", 3),
+    ]
+
+
+def test_req_eng_022_text_a_little_smaller_under_a_column_stays_in_its_column() -> None:
+    texts = body_of(convert(pdf_of(_columns_with_text_below(9.5))).canonical)
+    assert texts[:2] == [_paragraph_text("left body", 4), _paragraph_text("left note", 3)]
+
+
+def test_req_eng_022_small_text_under_a_two_line_heading_in_a_column_stays_in_its_column() -> None:
+    texts = body_of(convert(pdf_of(_columns_with_text_below(8, body_lines=2))).canonical)
+    assert texts[:2] == [_paragraph_text("left body", 2), _paragraph_text("left note", 3)]
+
+
+def _contents_lines(entries: list[tuple[str, str]]) -> list[tuple[float, float, str, float, str]]:
+    """항목 줄마다 오른쪽 끝에 쪽 번호를 둔다. 쪽 번호가 빈 문자열이면 앞 항목이 넘어온 줄이다."""
+    lines = []
+    for row, (entry, page_number) in enumerate(entries):
+        lines.append((50, 100 + 14 * row, entry, 10, "helv"))
+        if page_number:
+            lines.append((500, 100 + 14 * row, page_number, 10, "helv"))
+    return lines
+
+
+def test_req_eng_022_page_numbers_in_a_column_of_their_own_are_read_after_their_entries() -> None:
+    entries = [("1. Planting the Orchard", "7"), ("2. Pruning in Late Winter", "12"), ("3. Storing the Crop", "xxiv")]
+    texts = body_of(convert(pdf_of(_contents_lines(entries))).canonical)
+    assert texts == [text for entry in entries for text in entry]
+
+
+def test_req_eng_022_contents_entry_that_wraps_under_its_page_number_stays_one_paragraph() -> None:
+    entries = [("Soil Testing, Drainage Plans and Seasonal", "20"), ("Mulching", ""), ("Frost Protection", "25")]
+    texts = body_of(convert(pdf_of(_contents_lines(entries))).canonical)
+    assert texts == ["Soil Testing, Drainage Plans and Seasonal Mulching", "20", "Frost Protection", "25"]
+
+
+def test_req_eng_022_column_of_words_beside_the_entries_is_still_read_as_a_column() -> None:
+    entries = [
+        ("1. Planting the Orchard", "two leaves"),
+        ("2. Pruning in Late Winter", "four leaves"),
+        ("3. Storing", "six leaves"),
+    ]
+    texts = body_of(convert(pdf_of(_contents_lines(entries))).canonical)
+    assert texts == [" ".join(entry for entry, _ in entries), " ".join(note for _, note in entries)]
 
 
 def test_req_eng_022_lines_join_and_a_wide_gap_starts_a_new_paragraph() -> None:
@@ -141,6 +306,29 @@ def test_req_eng_022_many_lines_on_a_page_order_quickly() -> None:
     assert group_paragraphs(lines) == [list(range(20000))]
 
 
+def test_req_eng_022_raised_mark_at_the_end_of_a_line_is_read_after_the_line() -> None:
+    line = LineLayout((40.0, 80.0, 120.0, 94.0), 14.0, False)
+    mark = LineLayout((123.0, 76.0, 128.0, 85.0), 8.0, False)
+    assert reading_order([mark, line]) == [1, 0]
+
+
+def test_req_eng_022_footnote_mark_after_a_heading_follows_the_heading_in_the_body() -> None:
+    end = 50 + pymupdf.get_text_length("Seed Saving", fontname="helv", fontsize=14)
+    lines = [
+        (50, 100, "Seed Saving", 14, "helv"),
+        (end + 1, 94, "2", 8, "helv"),
+        *[(50, 140 + 14 * row, "ordinary words of the sheet carry on below", 10, "helv") for row in range(6)],
+    ]
+    assert body_of(convert(pdf_of(lines)).canonical)[:2] == ["Seed Saving", "2"]
+
+
+def test_req_eng_022_lines_beside_a_tall_initial_letter_keep_their_order() -> None:
+    initial = LineLayout((50.0, 100.0, 80.0, 150.0), 40.0, False)
+    beside = [LineLayout((85.0, 100.0 + 14 * row, 300.0, 112.0 + 14 * row), 12.0, False) for row in range(3)]
+    below = LineLayout((50.0, 142.0, 300.0, 154.0), 12.0, False)
+    assert reading_order([initial, *beside, below]) == [0, 1, 2, 3, 4]
+
+
 def test_req_eng_023_size_ranks_headings_over_the_whole_document() -> None:
     body = {element.text: element for element in convert(report_pdf()).canonical.document.body}
     assert body["Annual Report"].kind == Kind.HEADING
@@ -167,6 +355,34 @@ def test_req_eng_023_level_stays_at_six_with_many_sizes() -> None:
     lines = [*sizes, *[(50, 560 + 14 * row, "plain body text of the document " * 2, 10, "helv") for row in range(10)]]
     levels = [e.heading.level for e in convert(pdf_of(lines)).canonical.document.body if e.heading]
     assert levels == [1, 2, 3, 4, 5, 6, 6, 6]
+
+
+def _page_with_a_table(outside: list[tuple[float, float, str, float]], cell_text: str) -> list[Element]:
+    """3×3 표(칸 글 10pt)와 표 밖 (x, y, 글, 크기) 줄이 있는 쪽의 본문 요소."""
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    for x, y, text, size in outside:
+        page.insert_text((x, y), text, fontsize=size)
+    for y in (100, 130, 160, 190):
+        page.draw_line((100, y), (460, y))
+    for x in (100, 220, 340, 460):
+        page.draw_line((x, 100), (x, 190))
+    for row in range(3):
+        for col in range(3):
+            page.insert_text((105 + 120 * col, 120 + 30 * row), f"{cell_text} {row}{col}", fontsize=10)
+    return list(convert(document.tobytes()).canonical.document.body)
+
+
+def test_req_eng_022_title_above_a_table_holding_nearly_all_of_the_page_text_is_a_heading() -> None:
+    body = _page_with_a_table([(100, 60, "Harvest Totals", 20)], "sample reading")
+    assert [element.kind for element in body] == [Kind.HEADING, Kind.TABLE]
+    assert body[0].text == "Harvest Totals"
+
+
+def test_req_eng_022_body_lines_larger_than_the_text_of_a_table_beside_them_are_not_headings() -> None:
+    paragraph = [(100, 230 + 16 * row, "ordinary prose printed bigger here", 12) for row in range(3)]
+    body = _page_with_a_table([*paragraph, (100, 300, "More prose follows", 12)], "sample reading")
+    assert [element.text for element in body if element.heading] == []
 
 
 def _headings_of(*lines: tuple[float, str, float, str]) -> list[str]:
@@ -334,6 +550,125 @@ def test_req_eng_022_bold_line_followed_by_a_partly_bold_line_stays_one_paragrap
     assert body_of(convert(document.tobytes()).canonical) == [
         "Applicants must register Within ten days of the notice or lose the place"
     ]
+
+
+def _pieces_on_a_line(
+    x: float, y: float, *pieces: tuple[str, float, str]
+) -> list[tuple[float, float, str, float, str]]:
+    """(글, 크기, 글꼴) 조각을 한 기준선에 이어 붙인 줄."""
+    placed = []
+    for piece, size, font in pieces:
+        placed.append((x, y, piece, size, font))
+        x += pymupdf.get_text_length(piece, fontname=font, fontsize=size)
+    return placed
+
+
+def test_req_eng_022_bold_line_above_a_plain_line_with_a_bold_word_inside_is_a_heading_of_its_own() -> None:
+    lines = [
+        (50, 100, "Irrigation", 10, "hebo"),
+        *_pieces_on_a_line(
+            50,
+            114,
+            ("Each plot gets a ", 10, "helv"),
+            ("dark ", 10, "hebo"),
+            ("stake beside its gate", 10, "helv"),
+        ),
+        (50, 128, "so the rows stay easy to tell apart", 10, "helv"),
+    ]
+    assert _page_headings(*lines) == ["Irrigation"]
+
+
+def _coloured_line_above_a_bold_item(colour: tuple[float, float, float]) -> list[str]:
+    document = pymupdf.open()
+    page = document.new_page(width=600, height=800)
+    item = "a. Reuse Jars."
+    page.insert_text((50, 100), "Reuse", fontsize=10, fontname="hebo", color=colour)
+    page.insert_text((50, 114), item, fontsize=10, fontname="hebo")
+    rest = 54 + pymupdf.get_text_length(item, fontname="hebo", fontsize=10)
+    page.insert_text((rest, 114), "Jars keep dry beans for many months", fontsize=10, fontname="helv")
+    page.insert_text((50, 128), "when the lids are closed tight each time", fontsize=10, fontname="helv")
+    return body_of(convert(document.tobytes()).canonical)
+
+
+def test_req_eng_022_bold_line_in_another_colour_than_the_bold_item_below_is_a_paragraph_of_its_own() -> None:
+    assert _coloured_line_above_a_bold_item((0.2, 0.6, 0.3))[0] == "Reuse"
+
+
+def test_req_eng_022_bold_line_in_the_same_colour_as_the_bold_item_below_stays_in_its_paragraph() -> None:
+    assert _coloured_line_above_a_bold_item((0, 0, 0))[0].startswith("Reuse a. Reuse Jars.")
+
+
+_PLAIN_BELOW_CAPITALS = "Growers kept a weekly note of the yield from every plot they tended"
+
+
+def test_req_eng_022_line_in_capitals_above_a_sentence_is_a_paragraph_of_its_own() -> None:
+    lines = [(50, 100, "3. YIELD NOTEBOOKS", 10, "helv"), (50, 114, _PLAIN_BELOW_CAPITALS, 10, "helv")]
+    assert body_of(convert(pdf_of(lines)).canonical) == ["3. YIELD NOTEBOOKS", _PLAIN_BELOW_CAPITALS]
+
+
+def test_req_eng_022_line_in_capitals_inside_a_paragraph_does_not_split_it() -> None:
+    lines = [
+        (50, 100, "The cooperative changed its name in the autumn of that year to", 10, "helv"),
+        (50, 114, "VALLEY GROWERS UNION", 10, "helv"),
+        (50, 128, "After the change it grew steadily over the next few seasons", 10, "helv"),
+    ]
+    assert len(body_of(convert(pdf_of(lines)).canonical)) == 1
+
+
+def test_req_eng_022_line_in_capitals_that_fills_its_line_runs_on_into_the_next() -> None:
+    lines = [
+        (50, 100, "NOTICE TO EVERY GROWER WHO RENTS A PLOT IN THE NORTH FIELD AND", 10, "helv"),
+        (50, 114, "Their families who help with the harvest each year", 10, "helv"),
+    ]
+    assert len(body_of(convert(pdf_of(lines)).canonical)) == 1
+
+
+def test_req_eng_022_short_marker_in_capitals_on_its_own_line_stays_with_the_text_below() -> None:
+    lines = [
+        (50, 100, "A.", 10, "helv"),
+        (50, 114, "Each grower brings one basket to the shed on Monday", 10, "helv"),
+        (50, 160, "XIV.", 10, "helv"),
+        (50, 174, "Every plot is checked for weeds before the rain comes", 10, "helv"),
+    ]
+    assert body_of(convert(pdf_of(lines)).canonical) == [
+        "A. Each grower brings one basket to the shed on Monday",
+        "XIV. Every plot is checked for weeds before the rain comes",
+    ]
+
+
+def test_req_eng_022_word_of_four_capitals_above_a_sentence_is_a_paragraph_of_its_own() -> None:
+    lines = [
+        (50, 100, "NOTE", 10, "helv"),
+        (50, 114, "Each grower brings one basket to the shed on Monday", 10, "helv"),
+    ]
+    assert body_of(convert(pdf_of(lines)).canonical) == ["NOTE", "Each grower brings one basket to the shed on Monday"]
+
+
+def test_req_eng_022_korean_line_with_a_capital_word_runs_on_into_the_korean_line_below() -> None:
+    lines = [
+        (50, 100, "마을 도서관의 IT 교실", 10, "korea"),
+        (50, 114, "주민 누구나 들을 수 있는 수업 일정을 오늘 알렸다", 10, "korea"),
+    ]
+    assert body_of(convert(pdf_of(lines)).canonical) == [
+        "마을 도서관의 IT 교실 주민 누구나 들을 수 있는 수업 일정을 오늘 알렸다"
+    ]
+
+
+def test_req_eng_022_korean_text_with_one_capital_and_a_large_symbol_is_not_a_heading() -> None:
+    fragment = _pieces_on_a_line(50, 100, ("무게는 W", 10, "korea"), ("(", 20, "helv"))
+    assert _page_headings(*fragment) == []
+
+
+def test_req_eng_022_heading_in_small_capitals_takes_the_size_of_its_capital_letters() -> None:
+    small_capitals = _pieces_on_a_line(
+        50,
+        100,
+        ("H", 14, "helv"),
+        ("ARVEST ", 11, "helv"),
+        ("N", 14, "helv"),
+        ("OTES", 11, "helv"),
+    )
+    assert _page_headings(*small_capitals) == ["HARVEST NOTES"]
 
 
 def test_req_eng_022_bold_label_ending_with_a_colon_splits_from_the_lowercase_line_below() -> None:
@@ -524,6 +859,224 @@ def test_req_eng_022_side_by_side_labels_are_not_headings() -> None:
     page.insert_text((50, 200), "Alone On Its Line", fontsize=12, fontname="helv")
     body = convert(document.tobytes()).canonical.document.body
     assert [element.text for element in body if element.heading] == ["Alone On Its Line"]
+
+
+def test_req_eng_022_plain_line_slightly_larger_than_the_body_is_not_a_heading() -> None:
+    assert _headings_of((100, "Office of Orchard Studies", 11.2, "helv")) == []
+
+
+def test_req_eng_022_numbered_line_slightly_larger_than_the_body_stays_a_heading() -> None:
+    assert _headings_of((100, "12) Seed Storage Rules", 11.2, "helv")) == ["12) Seed Storage Rules"]
+
+
+def test_req_eng_022_line_in_another_typeface_slightly_larger_than_the_body_stays_a_heading() -> None:
+    assert _headings_of((100, "Office of Orchard Studies", 11.2, "tiro")) == ["Office of Orchard Studies"]
+
+
+def test_req_eng_022_bold_line_slightly_larger_than_the_body_stays_a_heading() -> None:
+    assert _headings_of((100, "Office of Orchard Studies", 11.2, "hebo")) == ["Office of Orchard Studies"]
+
+
+_LONG_LINES = ("Growers across the valley picked more apples this", "season than during the ten years before it")
+
+
+def test_req_eng_022_long_plain_sentence_in_somewhat_larger_type_is_not_a_heading() -> None:
+    assert len(" ".join(_LONG_LINES)) >= 80
+    assert _headings_of((100, _LONG_LINES[0], 13, "helv"), (116, _LONG_LINES[1], 13, "helv")) == []
+
+
+def test_req_eng_022_long_bold_line_in_somewhat_larger_type_stays_a_heading() -> None:
+    assert _headings_of((100, _LONG_LINES[0], 12, "hebo"), (115, _LONG_LINES[1], 12, "hebo")) == [" ".join(_LONG_LINES)]
+
+
+def test_req_eng_022_long_plain_line_in_much_larger_type_stays_a_heading() -> None:
+    assert _headings_of((100, _LONG_LINES[0], 16, "helv"), (119, _LONG_LINES[1], 16, "helv")) == [" ".join(_LONG_LINES)]
+
+
+def test_req_eng_022_date_alone_in_large_type_is_not_a_heading() -> None:
+    dates = [(100, "March 2031", 15, "helv"), (200, "14 March 2031", 15, "helv"), (300, "Oct. 9, 2031", 15, "helv")]
+    assert _headings_of(*dates) == []
+
+
+def test_req_eng_022_heading_that_starts_with_a_date_stays_a_heading() -> None:
+    assert _headings_of((100, "March 2031 Review", 15, "helv")) == ["March 2031 Review"]
+
+
+def test_req_eng_022_word_that_starts_like_a_month_before_a_year_stays_a_heading() -> None:
+    words = [(100, "Market 2031", 15, "helv"), (200, "Decision 2031", 15, "helv"), (300, "Juniors 2031", 15, "helv")]
+    assert _headings_of(*words) == ["Market 2031", "Decision 2031", "Juniors 2031"]
+
+
+def _row_of(
+    y: float, size: float, texts: tuple[str, ...], pitch: float = 180
+) -> list[tuple[float, float, str, float, str]]:
+    return [(60 + pitch * column, y, text, size, "helv") for column, text in enumerate(texts)]
+
+
+_COLUMN_LABELS = ("Fresh Seeds", "Rich Soil", "Clean Water")
+_COLUMN_NOTES = ("note under the first", "note under the second", "note under the third")
+
+
+def test_req_eng_022_large_labels_side_by_side_above_their_own_text_are_column_headings() -> None:
+    lines = [*_row_of(200, 13, _COLUMN_LABELS), *_row_of(222, 10, _COLUMN_NOTES)]
+    assert _page_headings(*lines) == list(_COLUMN_LABELS)
+
+
+def test_req_eng_022_four_large_labels_side_by_side_are_a_table_header() -> None:
+    labels = ("Plot", "Crop", "Yield", "Notes")
+    notes = ("entry one", "entry two", "entry three", "entry four")
+    assert _page_headings(*_row_of(200, 13, labels, pitch=130), *_row_of(222, 10, notes, pitch=130)) == []
+
+
+def test_req_eng_022_larger_text_under_column_headings_is_not_a_heading() -> None:
+    statements = ("Grown Nearby", "Picked By Hand", "Sold Fresh")
+    assert _page_headings(*_row_of(200, 13, _COLUMN_LABELS), *_row_of(230, 18, statements)) == list(_COLUMN_LABELS)
+
+
+def test_req_eng_022_larger_text_with_notes_below_under_column_headings_is_not_a_heading() -> None:
+    statements = ("Grown Nearby", "Picked By Hand", "Sold Fresh")
+    lines = [*_row_of(200, 13, _COLUMN_LABELS), *_row_of(230, 18, statements), *_row_of(252, 10, _COLUMN_NOTES)]
+    assert _page_headings(*lines) == list(_COLUMN_LABELS)
+
+
+def test_req_eng_022_second_row_of_column_headings_further_down_the_page_stays_headings() -> None:
+    lower = ("Dry Beans", "Cut Flowers", "Fresh Herbs")
+    lines = [
+        *_row_of(100, 13, _COLUMN_LABELS),
+        *[line for row in range(6) for line in _row_of(122 + 14 * row, 10, _COLUMN_NOTES)],
+        *_row_of(300, 13, lower),
+        *_row_of(322, 10, _COLUMN_NOTES),
+    ]
+    assert sorted(_page_headings(*lines)) == sorted([*_COLUMN_LABELS, *lower])
+
+
+def test_req_eng_022_rows_stacked_right_under_column_headings_are_not_headings() -> None:
+    lines = []
+    for row in range(5):
+        lines += _row_of(100 + 30 * row, 13, (f"Bed {row} North", f"Bed {row} Middle", f"Bed {row} South"))
+        lines += _row_of(114 + 30 * row, 10, _COLUMN_NOTES)
+    assert sorted(_page_headings(*lines)) == ["Bed 0 Middle", "Bed 0 North", "Bed 0 South"]
+
+
+def test_req_eng_022_smaller_headings_under_column_headings_stay_headings() -> None:
+    large, small = ("Spring", "Summer", "Autumn"), ("Early Apples", "Late Pears", "Wild Plums")
+    lines = [*_row_of(200, 23, large), *_row_of(226, 13, small), *_row_of(246, 10, _COLUMN_NOTES)]
+    assert sorted(_page_headings(*lines)) == sorted([*large, *small])
+
+
+def test_req_eng_022_headings_of_very_different_sizes_at_the_same_height_are_not_a_row() -> None:
+    label = (60, 200, "As a member:", 10, "hebo")
+    banner = (300, 218, "MEADOWS", 33, "hebo")
+    assert sorted(_page_headings(label, banner)) == ["As a member:", "MEADOWS"]
+
+
+_KICKER = (60, 50, "Orchard Guide", 13, "helv")
+_TITLE_UNDER_KICKER = (60, 76, "Caring for young fruit trees", 22, "helv")
+
+
+def test_req_eng_022_small_label_right_above_the_title_at_the_top_of_a_page_is_not_a_heading() -> None:
+    assert _page_headings(_KICKER, _TITLE_UNDER_KICKER) == ["Caring for young fruit trees"]
+
+
+def test_req_eng_022_chapter_label_right_above_the_title_stays_a_heading() -> None:
+    label = (60, 50, "Chapter Twelve", 13, "helv")
+    assert _page_headings(label, _TITLE_UNDER_KICKER) == ["Chapter Twelve", "Caring for young fruit trees"]
+
+
+def test_req_eng_022_small_heading_above_a_larger_one_below_other_text_stays_a_heading() -> None:
+    lines = [
+        (60, 40, "a plain opening remark sits up here", 10, "helv"),
+        (60, 100, "Orchard Guide", 13, "helv"),
+        (60, 126, "Caring for young fruit trees", 22, "helv"),
+    ]
+    assert _page_headings(*lines) == ["Orchard Guide", "Caring for young fruit trees"]
+
+
+def test_req_eng_022_small_heading_at_the_top_with_a_larger_title_below_off_to_the_side_stays_a_heading() -> None:
+    lines = [(60, 50, "Orchard Guide", 13, "helv"), (330, 76, "Young fruit trees", 22, "helv")]
+    assert _page_headings(*lines) == ["Orchard Guide", "Young fruit trees"]
+
+
+def _labels_down_the_page(count: int) -> list[tuple[float, float, str, float, str]]:
+    return [(60, 40 + 40 * row, f"Label number {row}", 12, "hebo") for row in range(count)]
+
+
+def test_req_eng_022_ten_large_labels_of_one_style_on_a_page_are_not_headings() -> None:
+    assert _page_headings(*_labels_down_the_page(10)) == []
+
+
+def _labels_above_a_plain_line(below: str) -> list[tuple[float, float, str, float, str]]:
+    return [
+        line
+        for row in range(10)
+        for line in ((60, 40 + 40 * row, f"Label number {row}", 12, "hebo"), (60, 53 + 40 * row, below, 10, "helv"))
+    ]
+
+
+def test_req_eng_022_ten_headings_of_one_style_that_each_lead_wider_body_text_stay_headings() -> None:
+    lines = _labels_above_a_plain_line("ordinary words under the label that reach past it")
+    assert _page_headings(*lines) == [f"Label number {row}" for row in range(10)]
+
+
+def test_req_eng_022_ten_large_labels_above_a_narrower_second_line_are_not_headings() -> None:
+    assert _page_headings(*_labels_above_a_plain_line("and its tail")) == []
+
+
+def test_req_eng_022_nine_large_headings_of_one_style_on_a_page_stay_headings() -> None:
+    assert _page_headings(*_labels_down_the_page(9)) == [f"Label number {row}" for row in range(9)]
+
+
+def test_req_eng_022_large_chapter_number_right_above_its_title_is_one_heading_with_it() -> None:
+    lines = [(60, 60, "3", 25, "hebo"), (60, 84, "Growing Seasons", 17, "hebo")]
+    assert _page_headings(*lines) == ["3 Growing Seasons"]
+
+
+def test_req_eng_022_title_set_in_two_sizes_is_one_heading() -> None:
+    lines = [(60, 100, "MEADOWS", 33, "hebo"), (60, 126, "BY THE OLD MILL", 24, "hebo")]
+    assert _page_headings(*lines) == ["MEADOWS BY THE OLD MILL"]
+
+
+def test_req_eng_022_two_large_lines_drawn_over_each_other_are_not_one_heading() -> None:
+    lines = [(60, 100, "MEADOWS", 33, "hebo"), (60, 104, "BY THE OLD", 24, "hebo")]
+    assert _page_headings(*lines) == ["MEADOWS", "BY THE OLD"]
+
+
+def test_req_eng_022_large_number_a_wide_gap_above_the_title_stays_apart() -> None:
+    lines = [(60, 100, "2", 30, "helv"), (60, 160, "The River Path", 24, "hebo")]
+    canonical = convert(
+        pdf_of([*lines, *[(50, 500 + row * 14, "plain body text here", 10, "helv") for row in range(12)]])
+    )
+    assert body_of(canonical.canonical)[:2] == ["2", "The River Path"]
+
+
+def _name_before_a_comma(gap: float) -> list[tuple[float, float, str, float, str]]:
+    """굵은 이름 끝에 위 첨자 표지를 달고 gap만큼 띄워 쉼표로 시작하는 다음 이름을 둔다."""
+    end = 50 + pymupdf.get_text_length("First Author", fontname="hebo", fontsize=11.5)
+    return [
+        (50, 100, "First Author", 11.5, "hebo"),
+        (end, 95, "*", 7, "helv"),
+        (end + gap, 100, ", Second Author", 11.5, "hebo"),
+    ]
+
+
+def test_req_eng_022_bold_name_followed_by_a_comma_on_its_line_is_not_a_heading() -> None:
+    assert _page_headings(*_name_before_a_comma(gap=6)) == []
+
+
+def test_req_eng_022_bold_heading_with_a_comma_far_to_its_right_stays_a_heading() -> None:
+    assert _page_headings(*_name_before_a_comma(gap=200)) == ["First Author"]
+
+
+def _number_above_a_title(title_y: float) -> list[str]:
+    return _page_headings((200, 150, "2", 30, "helv"), (110, title_y, "The River Path", 24, "hebo"))
+
+
+def test_req_eng_022_large_number_close_above_a_title_is_a_chapter_number_heading() -> None:
+    assert _number_above_a_title(200) == ["2", "The River Path"]
+
+
+def test_req_eng_022_large_number_far_above_a_title_is_not_a_heading() -> None:
+    assert _number_above_a_title(260) == ["The River Path"]
 
 
 def test_req_eng_022_section_number_and_title_with_a_wide_gap_stay_one_line() -> None:
