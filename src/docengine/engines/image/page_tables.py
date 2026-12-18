@@ -355,7 +355,7 @@ def _filled_cells(grid: Grid, points: Sequence[tuple[float, float]]) -> set[int]
 
 
 def _dropped_form_grids(
-    candidates: Sequence[Grid], kept: Sequence[Grid], points: Sequence[tuple[float, float]], open_sides: Sequence[Box]
+    candidates: Sequence[Grid], kept: Sequence[Grid], points: Sequence[tuple[float, float]], side_rules: Sequence[Box]
 ) -> list[Grid]:
     """grids_with_text가 버린 격자 가운데 머리 행 칸이 거의 다 찬 빈 서식 표와, 옆선 없는 띠를 안쪽 세로선으로 나눈 한 행 칸."""
     found: list[Grid] = []
@@ -369,19 +369,19 @@ def _dropped_form_grids(
             and len(grid.ys) - 1 >= _MIN_FORM_ROWS
             and sum(index in filled for index in top) >= len(top) * _MIN_FORM_HEADER_SHARE
         )
-        open_band = len(grid.ys) == 2 and len(top) >= 2 and bool(filled) and _has_open_sides(grid, open_sides)
+        open_band = len(grid.ys) == 2 and len(top) >= 2 and bool(filled) and _has_side_rules(grid, side_rules)
         if empty_form or open_band:
             found.append(grid)
     return found
 
 
-def _has_open_sides(grid: Grid, open_sides: Sequence[Box]) -> bool:
+def _has_side_rules(grid: Grid, side_rules: Sequence[Box]) -> bool:
     def added_at(x: float) -> bool:
         return any(
             abs(side[0] - x) <= _OPEN_SIDE_SNAP_PT
             and side[1] <= grid.ys[0] + _OPEN_SIDE_SNAP_PT
             and side[3] >= grid.ys[-1] - _OPEN_SIDE_SNAP_PT
-            for side in open_sides
+            for side in side_rules
         )
 
     return added_at(grid.xs[0]) and added_at(grid.xs[-1])
@@ -439,11 +439,11 @@ def read_tables(
         for i in range(len(line.text))
     ]
     horizontal, vertical = find_rules(picture, scale, faint=faint_rules)
-    open_sides = _open_side_rules(horizontal, vertical, picture.width * scale.x) if form_tables else []
-    candidates = grids_from_rules(horizontal, [*vertical, *open_sides])
+    side_rules = _open_side_rules(horizontal, vertical, picture.width * scale.x) if form_tables else []
+    candidates = grids_from_rules(horizontal, [*vertical, *side_rules])
     grids = grids_with_text(candidates, points)
     if form_tables:
-        grids = _stacked_grids_joined([*grids, *_dropped_form_grids(candidates, grids, points, open_sides)])
+        grids = _stacked_grids_joined([*grids, *_dropped_form_grids(candidates, grids, points, side_rules)])
     if min_ruled_width_lines and lines:
         line_height = statistics.median(line.box[3] - line.box[1] for line in lines) * scale.y
         grids = [grid for grid in grids if grid.xs[-1] - grid.xs[0] >= line_height * min_ruled_width_lines]

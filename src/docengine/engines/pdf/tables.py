@@ -358,22 +358,22 @@ def _open_edge(ends: Sequence[float], outermost: float, ragged: bool = False) ->
 
 
 def _with_open_edges_closed(
-    horizontal: list[_Segment], vertical: list[_Segment], open_sides: bool = False
+    horizontal: list[_Segment], vertical: list[_Segment], close_sides: bool = False
 ) -> tuple[list[_Segment], list[_Segment]]:
     """머리글·합계 행에 바깥 가로선 없이 세로선만 이어지면 세로선 끝에 그리지 않은 가로 경계를 더한다.
 
-    open_sides면 바깥 세로선 없이 가로선만 양옆으로 이어진 표에도 가로선 끝에 그리지 않은 세로 경계를 더하고, 세로선 끝이 조금 어긋나도 받는다.
+    close_sides면 바깥 세로선 없이 가로선만 양옆으로 이어진 표에도 가로선 끝에 그리지 않은 세로 경계를 더하고, 세로선 끝이 조금 어긋나도 받는다.
     """
     top = min(segment.position for segment in horizontal)
     bottom = max(segment.position for segment in horizontal)
     left = min(segment.start for segment in horizontal)
     right = max(segment.end for segment in horizontal)
     edges = (
-        _open_edge([segment.start for segment in vertical if segment.start < top - _SNAP_PT], top, open_sides),
-        _open_edge([segment.end for segment in vertical if segment.end > bottom + _SNAP_PT], bottom, open_sides),
+        _open_edge([segment.start for segment in vertical if segment.start < top - _SNAP_PT], top, close_sides),
+        _open_edge([segment.end for segment in vertical if segment.end > bottom + _SNAP_PT], bottom, close_sides),
     )
     closed = [_Segment(edge, left, right, _NO_BORDER) for edge in edges if edge is not None]
-    if not open_sides:
+    if not close_sides:
         return [*horizontal, *closed], vertical
     first = min(segment.position for segment in vertical)
     last = max(segment.position for segment in vertical)
@@ -387,7 +387,7 @@ def _with_open_edges_closed(
     return [*horizontal, *closed], [*vertical, *closed_sides]
 
 
-def _grids_from_segments(horizontal: list[_Segment], vertical: list[_Segment], open_sides: bool = False) -> list[Grid]:
+def _grids_from_segments(horizontal: list[_Segment], vertical: list[_Segment], close_sides: bool = False) -> list[Grid]:
     # _joined가 선을 고치므로 복사본을 넘긴다. 같은 선으로 격자를 두 번 찾는다.
     joined_h, joined_v = _joined(map(replace, horizontal)), _joined(map(replace, vertical))
     if len(joined_h) > _MAX_SEGMENTS or len(joined_v) > _MAX_SEGMENTS:
@@ -397,7 +397,7 @@ def _grids_from_segments(horizontal: list[_Segment], vertical: list[_Segment], o
         # 닫기는 이미 격자인 무리만 늘린다. 칸 하나짜리 그림표 틀 아래 눈금이 표가 되지 않게 한다.
         if (grid := _grid_of(*group)) is not None:
             is_grid = len(grid.cells) >= _MIN_CELLS
-            closed = _grid_of(*_with_open_edges_closed(*group, open_sides=open_sides)) if is_grid else None
+            closed = _grid_of(*_with_open_edges_closed(*group, close_sides=close_sides)) if is_grid else None
             grids.append(closed or grid)
     return sorted(grids, key=lambda grid: (grid.ys[0], grid.xs[0]))
 
@@ -430,8 +430,8 @@ def find_grids(items: Iterable[DrawItem]) -> GridCandidates:
     drawn_v = [segment for segment in vertical if segment.border is not _NO_BORDER]
     # 양옆이 열린 표의 가장자리 닫기는 쪽에 그린 선에만 건다. 스캔 그림의 선 격자(grids_from_rules)는 예전 규칙 그대로다.
     return GridCandidates(
-        _grids_from_segments(horizontal, vertical, open_sides=True)
-        + _grids_from_segments(drawn_h, drawn_v, open_sides=True),
+        _grids_from_segments(horizontal, vertical, close_sides=True)
+        + _grids_from_segments(drawn_h, drawn_v, close_sides=True),
         ((rule.position, rule.start, rule.position, rule.end) for rule in drawn_v),
     )
 
