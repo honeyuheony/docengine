@@ -530,8 +530,8 @@ def test_req_eng_024_header_cell_wrapped_onto_two_lines_stays_one_row_of_a_ruled
     for y in (100.0, 128.0, 230.0):
         page.draw_line((70, y), (520, y), width=0.5)
     # 첫 열 머리글만 두 줄이고 나머지 머리글은 그 가운데 높이에 한 줄로 놓인다.
-    page.insert_text((80, 112), "Slope", fontsize=10, fontname="helv")
-    page.insert_text((80, 121), "Gradient", fontsize=10, fontname="helv")
+    page.insert_text((80, 112), "Frost", fontsize=10, fontname="helv")
+    page.insert_text((80, 121), "Hardiness", fontsize=10, fontname="helv")
     for col, word in ((1, "Score"), (2, "Rank")):
         page.insert_text((80 + col * 120, 116.5), word, fontsize=10, fontname="helv")
     body = (("alpha", "0.91", "1"), ("beta", "0.85", "2"), ("gamma", "0.70", "3"), ("delta", "0.64", "4"))
@@ -540,7 +540,7 @@ def test_req_eng_024_header_cell_wrapped_onto_two_lines_stays_one_row_of_a_ruled
             page.insert_text((80 + col * 120, 145 + row * 20), word, fontsize=10, fontname="helv")
     tables = [e for e in convert(document.tobytes()).canonical.document.body if e.kind is Kind.TABLE]
     assert [(table.table.rows, table.table.cols) for table in tables if table.table] == [(5, 3)]
-    assert text_of(cell_at(tables[0], 0, 0)) == "Slope Gradient"
+    assert text_of(cell_at(tables[0], 0, 0)) == "Frost Hardiness"
 
 
 def test_req_eng_024_close_rules_are_not_a_two_rule_table() -> None:
@@ -624,13 +624,13 @@ def test_req_eng_024_ticks_below_a_one_box_chart_frame_do_not_make_a_table() -> 
     page.draw_rect((COLUMNS[0], ROWS[0], COLUMNS[-1], ROWS[-1]))
     for x in COLUMNS[1:-1]:
         page.draw_line((x, ROWS[0]), (x, ROWS[-1] + 25))
-    for col, label in enumerate(("Jul 2020", "Oct 2020", "Jan 2021")):
+    for col, label in enumerate(("Mar 2016", "Jun 2016", "Sep 2016")):
         page.insert_text((COLUMNS[col] + 5, ROWS[-1] + 18), label, fontsize=10)
     assert tables_of(convert(document.tobytes()).canonical) == []
 
 
 def test_req_eng_024_title_row_spanning_the_columns_of_a_two_rule_table_becomes_one_merged_cell() -> None:
-    rows = [["Species held in public aquariums of the region"], *[[f"name {row}", f"genus {row}"] for row in range(4)]]
+    rows = [["Ferns grown in glasshouse beds near the pond"], *[[f"name {row}", f"genus {row}"] for row in range(4)]]
     tables = _ruled_page((100, 70, 400), (190, 70, 400), rows=rows, first_y=115)
     assert len(tables) == 1
     table = tables[0]
@@ -639,7 +639,7 @@ def test_req_eng_024_title_row_spanning_the_columns_of_a_two_rule_table_becomes_
     title = cell_at(table, 0, 0)
     assert title.cell is not None
     assert title.cell.col_span == 2
-    assert text_of(title) == "Species held in public aquariums of the region"
+    assert text_of(title) == "Ferns grown in glasshouse beds near the pond"
     assert [text_of(cell_at(table, 4, col)) for col in range(2)] == ["name 3", "genus 3"]
 
 
@@ -665,7 +665,7 @@ def test_req_eng_024_line_starting_left_of_the_rules_is_not_taken_as_a_table_tit
     page = document.new_page(width=600, height=800)
     for y in (100.0, 190.0):
         page.draw_line((90.0, y), (400.0, y), width=0.5)
-    page.insert_text((60, 115), "Example 104: check whether a pair of properties has values", fontsize=10)
+    page.insert_text((60, 115), "Query 9: confirm every record keeps two filled cells today", fontsize=10)
     for row in range(4):
         page.insert_text((100, 135 + 16 * row), f"name {row}", fontsize=10)
         page.insert_text((220, 135 + 16 * row), f"genus {row}", fontsize=10)
@@ -677,7 +677,7 @@ def test_req_eng_024_one_column_shaded_code_box_inside_rules_is_not_split_into_c
     page = document.new_page(width=600, height=800)
     code = [
         "1.  {",
-        '2.      "ids":        [ "A-101",',
+        '2.      "ids":        [ "Q-417",',
         '3.      "more":       "",',
         '4.      "count":      2',
         "5.  }",
@@ -693,7 +693,7 @@ def test_req_eng_024_one_column_shaded_code_box_inside_rules_is_not_split_into_c
 
 
 def test_req_eng_024_sentence_above_a_single_command_line_between_rules_is_not_a_table() -> None:
-    sentence = "The rule provides a default value, but the tool allows the user to override it on the line"
+    sentence = "The card shows one stamped figure, yet each clerk may cross it out by hand on this row"
     rows = [[sentence], ["Scanner", "*.c", "--rule", "80"]]
     document = pymupdf.open()
     page = document.new_page(width=600, height=800)
@@ -705,8 +705,8 @@ def test_req_eng_024_sentence_above_a_single_command_line_between_rules_is_not_a
     assert tables_of(convert(document.tobytes()).canonical) == []
 
 
-_BORDERLESS_BODY = [["1", "8 ml", "6 ml", "0 ml"], ["2", "12 ml", "0 ml", "2 ml"], ["3", "6 ml", "6 ml", "2 ml"]]
-_BORDERLESS_LABELS = ["Sample number", "Water amount", "Glucose solution", "Yeast"]
+_BORDERLESS_BODY = [["1", "9 ml", "7 ml", "1 ml"], ["2", "14 ml", "1 ml", "9 ml"], ["3", "7 ml", "7 ml", "9 ml"]]
+_BORDERLESS_LABELS = ["Sample number", "Flour quantity", "Almond measure", "Spice"]
 
 
 def _label_columns(labels: list[str]) -> list[float]:
@@ -749,7 +749,7 @@ def test_req_eng_024_bold_header_over_aligned_rows_without_lines_becomes_a_table
     assert (table.table.rows, table.table.cols) == (4, 4)
     cells = _cell_texts(table)
     assert [cells[(0, col)] for col in range(4)] == _BORDERLESS_LABELS
-    assert [cells[(2, col)] for col in range(4)] == ["2", "12 ml", "0 ml", "2 ml"]
+    assert [cells[(2, col)] for col in range(4)] == ["2", "14 ml", "1 ml", "9 ml"]
     assert all(cell.cell.borders.top.style == "none" for cell in table.children if cell.cell)
 
 
@@ -808,7 +808,7 @@ def test_req_eng_024_words_with_ordinary_spaces_do_not_split_the_column() -> Non
     assert table.table.cols == 3
 
 
-_BLANK_FORM_ROWS = [["Added cation", "Settling rate"], ["K+"], ["Na+"], ["Ca2+"], ["Check"]]
+_BLANK_FORM_ROWS = [["Mineral dosed", "Clearing time"], ["K+"], ["Na+"], ["Ca2+"], ["Check"]]
 
 
 def test_req_eng_024_blank_form_with_only_the_first_column_filled_between_two_rules_is_found() -> None:
@@ -817,7 +817,7 @@ def test_req_eng_024_blank_form_with_only_the_first_column_filled_between_two_ru
     assert table.table is not None
     assert (table.table.rows, table.table.cols) == (5, 2)
     cells = {(cell.cell.row, cell.cell.col): text_of(cell) for cell in table.children if cell.cell}
-    assert cells[(0, 1)] == "Settling rate"
+    assert cells[(0, 1)] == "Clearing time"
     assert cells[(4, 0)] == "Check"
     assert cells[(4, 1)] == ""
 
@@ -846,9 +846,9 @@ def test_req_eng_024_header_without_a_label_over_every_column_makes_no_table() -
     labels = ["Arithmetic", "Operators"]
     columns = _label_columns(labels)
     body = [
-        ["add", "Addition", "Price add 5"],
-        ["sub", "Subtraction", "Price sub 5"],
-        ["mul", "Product", "Price mul 2"],
+        ["add", "Addition", "Fee add 4"],
+        ["sub", "Subtraction", "Fee sub 4"],
+        ["mul", "Product", "Fee mul 3"],
     ]
     columns.append(columns[-1] + 140.0)
     assert _borderless_page(" ".join(labels), body, body_columns=columns) == []
@@ -859,9 +859,9 @@ def test_req_eng_024_code_block_with_an_indented_line_between_two_rules_is_not_a
     page = document.new_page(width=600, height=800)
     for y in (100.0, 190.0):
         page.draw_line((70.0, y), (520.0, y), width=0.5)
-    page.insert_text((80, 115), "PATCH /service/Products", fontsize=10, fontname="cour")
-    page.insert_text((330, 115), "eq 'brown'", fontsize=10, fontname="cour")
-    for row, (indent, text) in enumerate([(0, "Content-Type: json"), (0, "{"), (24, '"Color": "taupe"'), (0, "}")]):
+    page.insert_text((80, 115), "PATCH /library/Lanterns", fontsize=10, fontname="cour")
+    page.insert_text((330, 115), "eq 'amber'", fontsize=10, fontname="cour")
+    for row, (indent, text) in enumerate([(0, "Content-Type: json"), (0, "{"), (24, '"Shade": "olive"'), (0, "}")]):
         page.insert_text((80 + indent, 131 + 16 * row), text, fontsize=10, fontname="cour")
     assert tables_of(convert(document.tobytes()).canonical) == []
 
@@ -872,8 +872,8 @@ def test_req_eng_024_lines_starting_left_of_the_rules_are_not_a_blank_form() -> 
     for y in (100.0, 190.0):
         page.draw_line((90.0, y), (520.0, y), width=0.5)
     page.insert_text((70, 115), "Example request", fontsize=10, fontname="helv")
-    page.insert_text((330, 115), "gt 5.00", fontsize=10, fontname="helv")
-    for row, text in enumerate(["Example 34: entity count", "Example 35: entity list", "Example 36: total"]):
+    page.insert_text((330, 115), "lt 7.50", fontsize=10, fontname="helv")
+    for row, text in enumerate(["Query 41: crate count", "Query 42: crate list", "Query 43: total"]):
         page.insert_text((70, 131 + 16 * row), text, fontsize=10, fontname="helv")
     assert tables_of(convert(document.tobytes()).canonical) == []
 
@@ -1016,13 +1016,13 @@ def _top_left_cells(data: bytes) -> list[tuple[int, int, str]]:
 
 
 def test_req_eng_024_cell_merged_for_a_missing_line_splits_where_each_column_has_its_own_text() -> None:
-    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Area"), (COLUMNS[1] + 5, "Competence"))
-    assert _top_left_cells(data) == [(0, 1, "Area"), (1, 1, "Competence")]
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Yard"), (COLUMNS[1] + 5, "Upkeep"))
+    assert _top_left_cells(data) == [(0, 1, "Yard"), (1, 1, "Upkeep")]
     assert invariant_problems(convert(data).canonical) == []
 
 
 def test_req_eng_024_split_cells_keep_the_outer_borders_and_have_none_between_them() -> None:
-    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Area"), (COLUMNS[1] + 5, "Competence"))
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Yard"), (COLUMNS[1] + 5, "Upkeep"))
     [table] = tables_of(convert(data).canonical)
     assert len(table.children) == 9
     left, right = cell_at(table, 0, 0), cell_at(table, 0, 1)
@@ -1038,9 +1038,9 @@ def test_req_eng_024_text_running_across_the_missing_line_keeps_the_merged_cell(
 
 
 def test_req_eng_024_two_texts_read_as_one_line_over_the_missing_line_keep_the_merged_cell() -> None:
-    # 「Area of competences」는 첫 열 글처럼 왼쪽 끝이 맞고 199.5pt에서 끝나, 둘째 열 글과 5.5pt만 떨어져 한 글줄로 읽힌다.
-    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Area of competences"), (COLUMNS[1] + 5, "Competence"))
-    assert _top_left_cells(data) == [(0, 2, "Area of competences Competence")]
+    # 「Yard and Horticulture」는 첫 열 글처럼 왼쪽 끝이 맞고 199.5pt에서 끝나, 둘째 열 글과 5.5pt만 떨어져 한 글줄로 읽힌다.
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Yard and Horticulture"), (COLUMNS[1] + 5, "Upkeep"))
+    assert _top_left_cells(data) == [(0, 2, "Yard and Horticulture Upkeep")]
 
 
 def test_req_eng_024_letter_spaced_word_over_the_missing_line_keeps_the_merged_cell() -> None:
@@ -1054,8 +1054,8 @@ def test_req_eng_024_justified_line_with_wide_blanks_keeps_the_merged_cell() -> 
 
 
 def test_req_eng_024_text_not_set_like_its_column_keeps_the_merged_cell() -> None:
-    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Area"), (COLUMNS[1] + 37, "zz"))
-    assert _top_left_cells(data) == [(0, 2, "Area zz")]
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Yard"), (COLUMNS[1] + 37, "zz"))
+    assert _top_left_cells(data) == [(0, 2, "Yard zz")]
 
 
 def test_req_eng_024_merged_cell_between_rows_merged_the_same_way_is_not_split() -> None:
@@ -1067,15 +1067,15 @@ def test_req_eng_024_merged_cell_between_rows_merged_the_same_way_is_not_split()
         page.draw_line((xs[0], y), (xs[-1], y))
     for x in xs:
         page.draw_line((x, ys[2] if x == xs[1] else ys[0]), (x, ys[-1]))
-    page.insert_text((xs[0] + 5, ys[0] + 20), "Area", fontsize=10)
-    page.insert_text((xs[1] + 5, ys[0] + 20), "Competence", fontsize=10)
+    page.insert_text((xs[0] + 5, ys[0] + 20), "Yard", fontsize=10)
+    page.insert_text((xs[1] + 5, ys[0] + 20), "Upkeep", fontsize=10)
     page.insert_text((xs[0] + 5, ys[1] + 20), "merged", fontsize=10)
     for row in (0, 1):
         page.insert_text((xs[2] + 5, ys[row] + 20), f"cell{row}2", fontsize=10)
     for row in (2, 3):
         for col in range(3):
             page.insert_text((xs[col] + 5, ys[row] + 20), f"cell{row}{col}", fontsize=10)
-    assert _top_left_cells(document.tobytes()) == [(0, 2, "Area Competence")]
+    assert _top_left_cells(document.tobytes()) == [(0, 2, "Yard Upkeep")]
 
 
 def test_req_eng_024_split_cell_text_is_not_counted_as_a_value_of_its_new_column() -> None:
@@ -1334,7 +1334,7 @@ def test_req_eng_024_values_set_less_than_a_column_gap_apart_stay_one_column() -
 
 def test_req_eng_024_heading_ending_just_before_the_next_value_column_stays_in_its_own_column() -> None:
     # 머리글이 셋째 열 값이 시작하는 자리 3pt 앞에서 끝난다. 열은 그 좁은 틈에서 나뉘고 머리글 칸은 걸치지 않는다.
-    heading = "Waterways with grade"
+    heading = "Footpath surface width"
     second = 200.0 + pymupdf.get_text_length(heading, fontname="helv", fontsize=10) + 3.0
     rows = _ruled_rows(((80.0, "Model"), (200.0, heading)), second_value_x=second)
     assert rows == [["Model", heading, ""], *_VALUE_CELLS]
@@ -1364,7 +1364,7 @@ def _two_borderless_tables(second_header: str) -> list[tuple[int, int]]:
             page.insert_text((columns[col], 116 + index * 16), text, fontsize=10, fontname="helv")
     page.insert_text((80, 220), "A sentence between the two tables.", fontsize=10, fontname="helv")
     page.insert_text((80, 260), second_header, fontsize=10, fontname="hebo")
-    for col, text in enumerate(["1", "16 ml", "12 ml", "0 ml"]):
+    for col, text in enumerate(["1", "14 ml", "18 ml", "7 ml"]):
         page.insert_text((columns[col], 276), text, fontsize=10, fontname="helv")
     tables = tables_of(convert(document.tobytes()).canonical)
     return [(table.table.rows, table.table.cols) for table in tables if table.table]
