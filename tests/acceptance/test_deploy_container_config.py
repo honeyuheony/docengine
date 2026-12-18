@@ -114,12 +114,9 @@ def stage_env(stage: list[str]) -> dict[str, str]:
     return dict(pairs)
 
 
-#: FROM scratch가 물려받지 못하는 python:3.12-slim(3.12.16) 이미지 ENV
+#: FROM scratch가 물려받지 못하는 python:3.12-slim 이미지 ENV 중 동작에 쓰는 값(PATH는 runtime 단계 값)
 PYTHON_SLIM_ENV = {
     "LANG": "C.UTF-8",
-    "GPG_KEY": "7169605F62C751356D054A26A821E680E5FA6305",
-    "PYTHON_VERSION": "3.12.16",
-    "PYTHON_SHA256": "b5796915dc45ff745cfb4e990a7e7c93d6f546328a102ce31448d69ebc37575c",
 }
 
 

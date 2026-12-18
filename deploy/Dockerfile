@@ -97,16 +97,13 @@ RUN --mount=type=bind,target=/tmp/bundle,readonly \
     install -m 0755 /tmp/bundle/healthcheck.py /usr/local/bin/docengine-healthcheck
 
 # 완성 이미지: runtime 단계의 파일 시스템을 한 층으로 편다. 기반 이미지 층(원본 perl-base 파일이 든 층)은 이미지에 남지 않는다.
-# FROM scratch는 기반 이미지의 Config를 물려받지 않으므로 python:3.12-slim(3.12.16)의 ENV와 runtime 단계의 ENV를 다시 적는다.
+# FROM scratch는 기반 이미지의 Config를 물려받지 않으므로 python:3.12-slim의 ENV 중 동작에 쓰는 PATH·LANG과 runtime 단계의 ENV를 다시 적는다.
 FROM scratch
 
 COPY --from=runtime / /
 
 ENV PATH="/opt/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     LANG=C.UTF-8 \
-    GPG_KEY=7169605F62C751356D054A26A821E680E5FA6305 \
-    PYTHON_VERSION=3.12.16 \
-    PYTHON_SHA256=b5796915dc45ff745cfb4e990a7e7c93d6f546328a102ce31448d69ebc37575c \
     DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

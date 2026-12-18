@@ -61,7 +61,7 @@ perl을 지운 기반에서도 빌드되는 이유와 방법은 다음과 같다
 **perl을 지운 기반 이미지를 쓸 때 확인할 것**
 
 - **반입 검사**: 이 방식은 perl-base `.deb`를 묶음에 담아 사내로 들여온다. 2026-12-17 사내 반입 검사의 패키지 취약점 검사에서 perl-base 5.40.1-6+deb13u1 `.deb`가 든 묶음은 검출 0건으로 통과했다. 이후 반입 검사가 이 `.deb`를 막으면, `--server-image` 묶음에는 기반 이미지와 관계없이 perl-base `.deb`가 늘 들어가므로 원본 `python:3.12-slim`으로 빌드하더라도 같은 묶음은 반입할 수 없다. 그때는 인터넷이 되는 기계에서 빌드한 완성 이미지를 반입한다(완성 이미지의 모든 층에 perl이 없다).
-- **ENV**: 최종 단계는 `FROM scratch`라서 기반 이미지의 Config(ENV·LABEL 등)를 물려받지 않는다. `deploy/Dockerfile` 최종 단계는 `python:3.12-slim`(3.12.16)의 ENV(`PATH`, `LANG`, `GPG_KEY`, `PYTHON_VERSION`, `PYTHON_SHA256`)를 다시 적는다. 사내 기반 이미지가 ENV(프록시, 인증서 경로, 시간대 등)를 더 정하거나 파이썬 버전이 다르면, 그 값을 최종 단계 `ENV`에 옮겨야 완성 이미지에 남는다. `PYTHON_VERSION`·`GPG_KEY`·`PYTHON_SHA256`은 표시용 값이고 서버 동작에는 쓰이지 않는다.
+- **ENV**: 최종 단계는 `FROM scratch`라서 기반 이미지의 Config(ENV·LABEL 등)를 물려받지 않는다. `deploy/Dockerfile` 최종 단계는 `python:3.12-slim`의 ENV 가운데 동작에 쓰는 `PATH`와 `LANG`만 다시 적는다. 사내 기반 이미지가 ENV(프록시, 인증서 경로, 시간대 등)를 더 정하거나 파이썬 버전이 다르면, 그 값을 최종 단계 `ENV`에 옮겨야 완성 이미지에 남는다. 기반 이미지의 `GPG_KEY`·`PYTHON_VERSION`·`PYTHON_SHA256`은 표시용 값이라 옮기지 않는다. 특히 `GPG_KEY`는 CPython 배포 서명 공개키의 식별 값이지만, 변수 이름의 `_KEY` 때문에 정적 비밀 값 검사가 비밀 노출로 보고 반입을 막는다.
 
 ### 1.3 오프라인 빌드(`--network none`)와 빌드 인자
 
@@ -105,7 +105,7 @@ docker build --network none \
   docengine-server-bundle
 ```
 
-빌드는 `wheel-builder`(가상환경과 wheel 설치), `runtime`(`.deb` 설치와 perl-base 제거, OCR 모델, 사용자), 최종 단계 세 단계로 이뤄진다. 최종 단계는 `FROM scratch`에서 `COPY --from=runtime / /`로 `runtime` 단계의 파일 시스템을 한 층으로 펴고 ENV·`USER`·`WORKDIR`·`EXPOSE`·`STOPSIGNAL`·`HEALTHCHECK`·`ENTRYPOINT`를 다시 적는다. 그래서 완성 이미지의 층은 파일 시스템 층과 `WORKDIR /tmp`가 만드는 4.1 kB 층 두 개다. 기반 이미지 층을 그대로 쓰지 않으므로 운영 기계에 기반 이미지가 이미 있어도 기반 층(약 178 MB)을 나눠 쓰지 못하고, 이미지마다 그만큼 더 받고 저장한다. 같은 묶음으로 같은 기계에서 잰 무캐시 빌드는 0.0.6 구조(설치 `RUN`이 나뉘고 층을 펴지 않는 구조)보다 10~12초 더 걸렸다(두 번씩 잰 값이 59.5·59.0초와 47.1·49.2초이고, 늘어난 시간은 대부분 한 층으로 내보내는 단계다). 빌드 때 `SecretsUsedInArgOrEnv ... (ENV "GPG_KEY")` 경고가 한 줄 나오는데, `GPG_KEY`는 CPython 배포 서명 공개키의 식별 값을 `python:3.12-slim`에서 옮겨 적은 것이라 비밀 값이 아니다.
+빌드는 `wheel-builder`(가상환경과 wheel 설치), `runtime`(`.deb` 설치와 perl-base 제거, OCR 모델, 사용자), 최종 단계 세 단계로 이뤄진다. 최종 단계는 `FROM scratch`에서 `COPY --from=runtime / /`로 `runtime` 단계의 파일 시스템을 한 층으로 펴고 ENV·`USER`·`WORKDIR`·`EXPOSE`·`STOPSIGNAL`·`HEALTHCHECK`·`ENTRYPOINT`를 다시 적는다. 그래서 완성 이미지의 층은 파일 시스템 층과 `WORKDIR /tmp`가 만드는 4.1 kB 층 두 개다. 기반 이미지 층을 그대로 쓰지 않으므로 운영 기계에 기반 이미지가 이미 있어도 기반 층(약 178 MB)을 나눠 쓰지 못하고, 이미지마다 그만큼 더 받고 저장한다. 같은 묶음으로 같은 기계에서 잰 무캐시 빌드는 0.0.6 구조(설치 `RUN`이 나뉘고 층을 펴지 않는 구조)보다 10~12초 더 걸렸다(두 번씩 잰 값이 59.5·59.0초와 47.1·49.2초이고, 늘어난 시간은 대부분 한 층으로 내보내는 단계다).
 
 | 빌드 조합(`INCLUDE_LIBREOFFICE` / `INCLUDE_OCR_MODELS`) | 이미지 크기(Docker 표시) | 오피스 쪽 보기 | 이미지 OCR |
 |---|---:|---|---|
