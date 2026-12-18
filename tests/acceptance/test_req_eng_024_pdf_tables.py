@@ -1016,13 +1016,13 @@ def _top_left_cells(data: bytes) -> list[tuple[int, int, str]]:
 
 
 def test_req_eng_024_cell_merged_for_a_missing_line_splits_where_each_column_has_its_own_text() -> None:
-    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Area"), (COLUMNS[1] + 5, "Competence"))
-    assert _top_left_cells(data) == [(0, 1, "Area"), (1, 1, "Competence")]
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Yard"), (COLUMNS[1] + 5, "Upkeep"))
+    assert _top_left_cells(data) == [(0, 1, "Yard"), (1, 1, "Upkeep")]
     assert invariant_problems(convert(data).canonical) == []
 
 
 def test_req_eng_024_split_cells_keep_the_outer_borders_and_have_none_between_them() -> None:
-    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Area"), (COLUMNS[1] + 5, "Competence"))
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Yard"), (COLUMNS[1] + 5, "Upkeep"))
     [table] = tables_of(convert(data).canonical)
     assert len(table.children) == 9
     left, right = cell_at(table, 0, 0), cell_at(table, 0, 1)
@@ -1038,9 +1038,9 @@ def test_req_eng_024_text_running_across_the_missing_line_keeps_the_merged_cell(
 
 
 def test_req_eng_024_two_texts_read_as_one_line_over_the_missing_line_keep_the_merged_cell() -> None:
-    # 「Area of competences」는 첫 열 글처럼 왼쪽 끝이 맞고 199.5pt에서 끝나, 둘째 열 글과 5.5pt만 떨어져 한 글줄로 읽힌다.
-    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Area of competences"), (COLUMNS[1] + 5, "Competence"))
-    assert _top_left_cells(data) == [(0, 2, "Area of competences Competence")]
+    # 「Yard and Horticulture」는 첫 열 글처럼 왼쪽 끝이 맞고 199.5pt에서 끝나, 둘째 열 글과 5.5pt만 떨어져 한 글줄로 읽힌다.
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Yard and Horticulture"), (COLUMNS[1] + 5, "Upkeep"))
+    assert _top_left_cells(data) == [(0, 2, "Yard and Horticulture Upkeep")]
 
 
 def test_req_eng_024_letter_spaced_word_over_the_missing_line_keeps_the_merged_cell() -> None:
@@ -1054,8 +1054,8 @@ def test_req_eng_024_justified_line_with_wide_blanks_keeps_the_merged_cell() -> 
 
 
 def test_req_eng_024_text_not_set_like_its_column_keeps_the_merged_cell() -> None:
-    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Area"), (COLUMNS[1] + 37, "zz"))
-    assert _top_left_cells(data) == [(0, 2, "Area zz")]
+    data = _merged_top_left_pdf((COLUMNS[0] + 5, "Yard"), (COLUMNS[1] + 37, "zz"))
+    assert _top_left_cells(data) == [(0, 2, "Yard zz")]
 
 
 def test_req_eng_024_merged_cell_between_rows_merged_the_same_way_is_not_split() -> None:
@@ -1067,15 +1067,15 @@ def test_req_eng_024_merged_cell_between_rows_merged_the_same_way_is_not_split()
         page.draw_line((xs[0], y), (xs[-1], y))
     for x in xs:
         page.draw_line((x, ys[2] if x == xs[1] else ys[0]), (x, ys[-1]))
-    page.insert_text((xs[0] + 5, ys[0] + 20), "Area", fontsize=10)
-    page.insert_text((xs[1] + 5, ys[0] + 20), "Competence", fontsize=10)
+    page.insert_text((xs[0] + 5, ys[0] + 20), "Yard", fontsize=10)
+    page.insert_text((xs[1] + 5, ys[0] + 20), "Upkeep", fontsize=10)
     page.insert_text((xs[0] + 5, ys[1] + 20), "merged", fontsize=10)
     for row in (0, 1):
         page.insert_text((xs[2] + 5, ys[row] + 20), f"cell{row}2", fontsize=10)
     for row in (2, 3):
         for col in range(3):
             page.insert_text((xs[col] + 5, ys[row] + 20), f"cell{row}{col}", fontsize=10)
-    assert _top_left_cells(document.tobytes()) == [(0, 2, "Area Competence")]
+    assert _top_left_cells(document.tobytes()) == [(0, 2, "Yard Upkeep")]
 
 
 def test_req_eng_024_split_cell_text_is_not_counted_as_a_value_of_its_new_column() -> None:
@@ -1334,7 +1334,7 @@ def test_req_eng_024_values_set_less_than_a_column_gap_apart_stay_one_column() -
 
 def test_req_eng_024_heading_ending_just_before_the_next_value_column_stays_in_its_own_column() -> None:
     # 머리글이 셋째 열 값이 시작하는 자리 3pt 앞에서 끝난다. 열은 그 좁은 틈에서 나뉘고 머리글 칸은 걸치지 않는다.
-    heading = "Waterways with grade"
+    heading = "Footpath surface width"
     second = 200.0 + pymupdf.get_text_length(heading, fontname="helv", fontsize=10) + 3.0
     rows = _ruled_rows(((80.0, "Model"), (200.0, heading)), second_value_x=second)
     assert rows == [["Model", heading, ""], *_VALUE_CELLS]
@@ -1364,7 +1364,7 @@ def _two_borderless_tables(second_header: str) -> list[tuple[int, int]]:
             page.insert_text((columns[col], 116 + index * 16), text, fontsize=10, fontname="helv")
     page.insert_text((80, 220), "A sentence between the two tables.", fontsize=10, fontname="helv")
     page.insert_text((80, 260), second_header, fontsize=10, fontname="hebo")
-    for col, text in enumerate(["1", "16 ml", "12 ml", "0 ml"]):
+    for col, text in enumerate(["1", "14 ml", "18 ml", "7 ml"]):
         page.insert_text((columns[col], 276), text, fontsize=10, fontname="helv")
     tables = tables_of(convert(document.tobytes()).canonical)
     return [(table.table.rows, table.table.cols) for table in tables if table.table]
