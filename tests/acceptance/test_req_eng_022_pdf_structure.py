@@ -403,13 +403,13 @@ def _headings_of(*lines: tuple[float, str, float, str]) -> list[str]:
 
 def test_req_eng_022_figure_and_table_captions_are_not_headings() -> None:
     assert (
-        _headings_of((100, "Figure 2.1: Surveyed firms", 10, "hebo"), (200, "Table: accredited observers", 12, "helv"))
+        _headings_of((100, "Figure 3.4: Sampled shops", 10, "hebo"), (200, "Table: visiting reviewers", 12, "helv"))
         == []
     )
 
 
 def test_req_eng_022_diagram_caption_is_not_a_heading() -> None:
-    assert _headings_of((100, "Diagram 2", 10, "hebo"), (200, "Diagrams Explained", 12, "helv")) == [
+    assert _headings_of((100, "Diagram 6", 10, "hebo"), (200, "Diagrams Explained", 12, "helv")) == [
         "Diagrams Explained"
     ]
 
@@ -426,21 +426,21 @@ def _page_headings(*lines: tuple[float, float, str, float, str]) -> list[str]:
 
 def test_req_eng_022_bold_title_beside_a_diagram_label_is_part_of_the_caption() -> None:
     lines = [
-        (60, 105, "Diagram 2", 10, "hebo"),
-        (120, 100, "Participation of Institutions in the Meeting of", 10, "hebo"),
-        (120, 113, "Indonesia 2021.", 10, "hebo"),
+        (60, 105, "Diagram 6", 10, "hebo"),
+        (120, 100, "Attendance of Member Groups at the Spring Session of", 10, "hebo"),
+        (120, 113, "Larkvale 2019.", 10, "hebo"),
     ]
     assert _page_headings(*lines) == []
 
 
 def test_req_eng_022_bold_line_right_under_a_table_caption_is_part_of_the_caption() -> None:
-    caption = (50, 100, "Table 15.6. Observations of Returns on the Portfolio", 9, "hebo")
-    assert _page_headings(caption, (120, 112, "New Investment", 10, "hebo")) == []
+    caption = (50, 100, "Table 12.4. Records of Yields for the Sample Fund", 9, "hebo")
+    assert _page_headings(caption, (120, 112, "Added Holdings", 10, "hebo")) == []
 
 
 def test_req_eng_022_heading_a_paragraph_gap_below_a_caption_stays_a_heading() -> None:
-    caption = (50, 100, "Table 15.6. Observations of Returns on the Portfolio", 9, "hebo")
-    assert _page_headings(caption, (120, 130, "New Investment", 10, "hebo")) == ["New Investment"]
+    caption = (50, 100, "Table 12.4. Records of Yields for the Sample Fund", 9, "hebo")
+    assert _page_headings(caption, (120, 130, "Added Holdings", 10, "hebo")) == ["Added Holdings"]
 
 
 def test_req_eng_022_korean_captions_are_not_headings_but_words_starting_alike_are() -> None:
@@ -455,12 +455,12 @@ def test_req_eng_022_lowercase_fragment_is_not_a_heading() -> None:
 
 
 def _line_with_a_footnote_mark(rest_gap: float) -> list[tuple[float, float, str, float, str]]:
-    """「Review Figure 2.10」 끝에 위첨자 각주 번호를 달고 rest_gap만큼 띄워 소문자로 이어지는 글을 둔다."""
-    end = 50 + pymupdf.get_text_length("Review Figure 2.10", fontname="helv", fontsize=12)
+    """「Compare Figure 4.12」 끝에 위첨자 각주 번호를 달고 rest_gap만큼 띄워 소문자로 이어지는 글을 둔다."""
+    end = 50 + pymupdf.get_text_length("Compare Figure 4.12", fontname="helv", fontsize=12)
     return [
-        (50, 100, "Review Figure 2.10", 12, "helv"),
+        (50, 100, "Compare Figure 4.12", 12, "helv"),
         (end, 95, "23", 8, "helv"),
-        (end + rest_gap, 100, "below, which shows a line graph", 12, "helv"),
+        (end + rest_gap, 100, "below, near a tiny bar plot", 12, "helv"),
     ]
 
 
@@ -493,7 +493,7 @@ def test_req_eng_022_bold_heading_right_after_a_section_number_and_a_mark_stays_
 
 
 def test_req_eng_022_heading_with_lowercase_text_far_to_its_right_stays_a_heading() -> None:
-    assert _page_headings(*_line_with_a_footnote_mark(rest_gap=200)) == ["Review Figure 2.10"]
+    assert _page_headings(*_line_with_a_footnote_mark(rest_gap=200)) == ["Compare Figure 4.12"]
 
 
 def test_req_eng_022_block_of_bold_lines_is_not_headings() -> None:
@@ -503,11 +503,11 @@ def test_req_eng_022_block_of_bold_lines_is_not_headings() -> None:
 
 def test_req_eng_022_bold_line_right_above_plain_body_lines_is_a_heading_of_its_own() -> None:
     lines = [
-        (100, "4.3.2 Alignment Tuning", 10, "hebo"),
-        (114, "As we utilize the method for practical tuning of the model", 10, "helv"),
-        (128, "we compare several datasets in the following experiments", 10, "helv"),
+        (100, "4.3.2 Sample Weighting", 10, "hebo"),
+        (114, "As we give every sample pool its own weighting rule", 10, "helv"),
+        (128, "we later sort pools from largest to smallest in three brief trials", 10, "helv"),
     ]
-    assert _headings_of(*lines) == ["4.3.2 Alignment Tuning"]
+    assert _headings_of(*lines) == ["4.3.2 Sample Weighting"]
 
 
 def test_req_eng_022_bold_words_at_the_start_of_a_line_do_not_split_the_paragraph() -> None:
@@ -534,10 +534,10 @@ def test_req_eng_022_bold_sentence_filling_its_line_runs_on_into_the_plain_line_
 def test_req_eng_022_short_bold_line_followed_by_a_lowercase_line_stays_one_paragraph() -> None:
     document = pymupdf.open()
     page = document.new_page(width=600, height=800)
-    page.insert_text((50, 100), "All numbers comply with", fontsize=10, fontname="hebo")
-    page.insert_text((50, 114), "the published guidance on customer service lines here", fontsize=10, fontname="helv")
+    page.insert_text((50, 100), "Every reply needs to obey", fontsize=10, fontname="hebo")
+    page.insert_text((50, 114), "these printed hints about writing inside each blank box", fontsize=10, fontname="helv")
     assert body_of(convert(document.tobytes()).canonical) == [
-        "All numbers comply with the published guidance on customer service lines here"
+        "Every reply needs to obey these printed hints about writing inside each blank box"
     ]
 
 
@@ -685,12 +685,12 @@ def test_req_eng_022_bold_label_ending_with_a_colon_splits_from_the_lowercase_li
 def test_req_eng_022_bold_label_ending_with_a_colon_splits_from_the_bold_lines_below() -> None:
     document = pymupdf.open()
     page = document.new_page(width=600, height=800)
-    page.insert_text((50, 100), "As a boater:", fontsize=10, fontname="hebo")
-    page.insert_text((70, 114), "Check tidal conditions beforehand", fontsize=10, fontname="hebo")
-    page.insert_text((70, 128), "Stay within marked channels", fontsize=10, fontname="hebo")
+    page.insert_text((50, 100), "As a cyclist:", fontsize=10, fontname="hebo")
+    page.insert_text((70, 114), "Inspect brake pads before riding", fontsize=10, fontname="hebo")
+    page.insert_text((70, 128), "Keep to painted cycle lanes", fontsize=10, fontname="hebo")
     assert body_of(convert(document.tobytes()).canonical) == [
-        "As a boater:",
-        "Check tidal conditions beforehand Stay within marked channels",
+        "As a cyclist:",
+        "Inspect brake pads before riding Keep to painted cycle lanes",
     ]
 
 
@@ -721,7 +721,7 @@ def test_req_eng_022_two_separate_bold_lines_stay_headings() -> None:
 
 
 def test_req_eng_022_bold_line_written_a_rounding_step_larger_than_the_body_is_a_heading() -> None:
-    assert _headings_of((100, "01 - Find Open Resources", 10.005, "hebo")) == ["01 - Find Open Resources"]
+    assert _headings_of((100, "01 - Gather Shared Tools", 10.005, "hebo")) == ["01 - Gather Shared Tools"]
 
 
 def test_req_eng_022_chapter_number_line_at_body_size_is_a_heading() -> None:
@@ -736,12 +736,12 @@ def test_req_eng_022_chapter_number_inside_a_body_line_is_not_a_heading() -> Non
 
 
 def test_req_eng_022_dotted_table_of_contents_line_is_not_a_heading() -> None:
-    assert _headings_of((100, "Viewing prepared slides.......................32", 10, "hebo")) == []
+    assert _headings_of((100, "Sorting seed packets.......................32", 10, "hebo")) == []
 
 
 def test_req_eng_022_table_of_contents_line_with_a_short_dot_leader_is_not_a_heading() -> None:
-    assert _headings_of((100, "GENETICS AND STATISTICS . 80", 10, "hebo")) == []
-    assert _headings_of((100, "Record your traits:.. 97", 10, "hebo")) == []
+    assert _headings_of((100, "WEATHER AND HARVESTS . 80", 10, "hebo")) == []
+    assert _headings_of((100, "Count your seeds:.. 97", 10, "hebo")) == []
 
 
 def test_req_eng_022_heading_ending_with_a_numbered_section_stays_a_heading() -> None:
@@ -833,11 +833,11 @@ def test_req_eng_022_heading_with_one_number_on_its_right_stays_a_heading() -> N
 
 
 def test_req_eng_022_fragment_starting_with_punctuation_is_not_a_heading() -> None:
-    assert _headings_of((100, ", Chanjun Park", 12, "helv")) == []
+    assert _headings_of((100, ", Field Notes Team", 12, "helv")) == []
 
 
 def test_req_eng_022_bold_note_starting_with_a_footnote_mark_is_not_a_heading() -> None:
-    assert _headings_of((100, "*Double these amounts for long tubes", 10, "hebo")) == []
+    assert _headings_of((100, "*Halve the timings for small trays", 10, "hebo")) == []
 
 
 def test_req_eng_022_mostly_numeric_text_is_not_a_heading() -> None:
@@ -854,8 +854,8 @@ def test_req_eng_022_side_by_side_labels_are_not_headings() -> None:
             fontsize=10,
             fontname="helv",
         )
-    page.insert_text((50, 100), "Service Stage", fontsize=12, fontname="helv")
-    page.insert_text((300, 100), "Function Name", fontsize=12, fontname="helv")
+    page.insert_text((50, 100), "Order Step", fontsize=12, fontname="helv")
+    page.insert_text((300, 100), "Unit Label", fontsize=12, fontname="helv")
     page.insert_text((50, 200), "Alone On Its Line", fontsize=12, fontname="helv")
     body = convert(document.tobytes()).canonical.document.body
     assert [element.text for element in body if element.heading] == ["Alone On Its Line"]
@@ -1090,9 +1090,9 @@ def test_req_eng_022_section_number_and_title_with_a_wide_gap_stay_one_line() ->
             fontname="helv",
         )
     page.insert_text((50, 100), "7", fontsize=12, fontname="helv")
-    page.insert_text((80, 100), "Variants of Models", fontsize=12, fontname="helv")
+    page.insert_text((80, 100), "Kinds of Layouts", fontsize=12, fontname="helv")
     body = convert(document.tobytes()).canonical.document.body
-    assert [element.text for element in body if element.heading] == ["7 Variants of Models"]
+    assert [element.text for element in body if element.heading] == ["7 Kinds of Layouts"]
 
 
 def test_req_eng_022_number_far_from_the_next_word_stays_apart() -> None:
@@ -1119,7 +1119,7 @@ def _top_row_headings(beside: list[tuple[float, float, str, float, str]]) -> lis
 
 
 def test_req_eng_022_large_line_beside_a_short_label_in_the_top_row_is_a_running_header() -> None:
-    assert _top_row_headings([(450, 60, "BIO181", 12, "helv")]) == []
+    assert _top_row_headings([(450, 60, "GEO204", 12, "helv")]) == []
 
 
 def test_req_eng_022_column_heading_beside_a_paragraph_in_the_top_row_stays_a_heading() -> None:
