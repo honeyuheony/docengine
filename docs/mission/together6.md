@@ -254,7 +254,7 @@ guard5가 다시 만든 `md_fidelity.py`의 사본(저장소 경로 한 줄을 �
 | 검사 | 결과 |
 |---|---|
 | 회사 자료와 31자 넘게 겹치는 문자열 | 겹친 줄 4줄, 회사 문장은 0곳이다. 겹친 조각은 설치 명령 `uv sync --all-extras --python 3.12`(docxview6.md, 이 문서), 이 저장소의 계약 시험 파일 이름 `test_req_cmp_002_contract_signatures.py`(hwphead6.md), 이 저장소의 함수 경로 `docparse.extractors.select.source_kind_of`(review6.md)다 |
-| agent-w 내부 경로(`backend/`로 시작) | 0줄. 걸린 1줄은 docxview6.md의 점검 결과 문구(「`backend/`로 시작」)이고 경로가 아니다 |
+| 호출 서비스 내부 경로(`backend/`로 시작) | 0줄. 걸린 1줄은 docxview6.md의 점검 결과 문구(「`backend/`로 시작」)이고 경로가 아니다 |
 | 사내 저장소 커밋 값 | 0줄. 회사 자료에 나오는 16진 값과 같은 값이 추가 줄과 커밋 메시지에 없다 |
 | docparse 소스 경로·줄 번호 | 0줄 |
 | 이 기계 절대 경로(`/home/`) | 0줄. 걸린 1줄은 docxview6.md의 점검 결과 문구(「`/home/`」)이고 경로가 아니다 |
@@ -267,4 +267,4 @@ guard5가 다시 만든 `md_fidelity.py`의 사본(저장소 경로 한 줄을 �
 - 흔들리는 문서 셋(`numfmt.pptx`, `customIndexedColors.xlsx`, `56644.xlsx`의 머리글 날짜)은 같은 시간대에 docxview6 코드와 번갈아 다시 채점하지 않았다. 값의 차이가 지난 기록의 흔들림 범위와 같은 문서에서만 났으므로 코드 차이로 보지 않았다.
 - review6 Gemini 2라운드 목록 밖에도 같은 꼴의 조사 문구가 남아 있다. `cli.py`의 평가 묶음 목록 문구 두 곳(「{manifest}이 없다」, 4c3e531부터 있던 문구)과 검토 서버의 Host 거절 문구(「Host {host!r}를」)다. 이번에는 목록에 적힌 곳만 고쳤다.
 - 측정 스크립트(`compare_bench.py`, `okf_tab.py`, `odl_run.py`, `md_fidelity.py`, `measure6.py`, `capture.py`, `public_check.py`)는 저장소에 넣지 않았다. 지난 노드들의 스크립트는 이 기계의 지난 세션 보관 폴더와 노드 worktree에서 찾아 경로만 바꿔 썼다.
-- 회사 31건과 agent-w 시험은 이 저장소에서 돌릴 수 없다. hwphead6이 `src/docparse`를 바꿨으므로, 회사 쪽 확인 항목은 hwphead6.md 「확인하지 못한 것」과 `docs/compat/mapping.md`에 적힌 대로 남아 있다.
+- 회사 31건과 호출 서비스 시험은 이 저장소에서 돌릴 수 없다. hwphead6이 `src/docparse`를 바꿨으므로, 회사 쪽 확인 항목은 hwphead6.md 「확인하지 못한 것」과 `docs/compat/mapping.md`에 적힌 대로 남아 있다.

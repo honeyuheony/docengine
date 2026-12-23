@@ -1,6 +1,6 @@
 # mission-9 release15 노드: 열다섯 번째 묶음을 합친 커밋의 시험·재측정과 0.0.2 휠
 
-`mission/release15`는 feat/001의 69c14d6(together14 기록과 daemon14 병합 확인을 마친 커밋, 공개 develop 3303b31과 같은 코드)에서 갈라진 브랜치다. 여기에 열다섯 번째 묶음의 노드 네 브랜치를 `git merge --no-ff`로 합치고, 합친 코드로 시험과 재측정을 한 뒤 docengine 0.0.2 휠과 오프라인 묶음을 냈다. 이번 묶음은 회사(agent-w, docparse 0.4.0 자리에 docengine을 넣으려는 사내 모듈)가 요청한 그림 속 글(OCR) 기능 D1~D4다.
+`mission/release15`는 feat/001의 69c14d6(together14 기록과 daemon14 병합 확인을 마친 커밋, 공개 develop 3303b31과 같은 코드)에서 갈라진 브랜치다. 여기에 열다섯 번째 묶음의 노드 네 브랜치를 `git merge --no-ff`로 합치고, 합친 코드로 시험과 재측정을 한 뒤 docengine 0.0.2 휠과 오프라인 묶음을 냈다. 이번 묶음은 회사(호출 서비스, docparse 0.4.0 자리에 docengine을 넣으려는 사내 모듈)가 요청한 그림 속 글(OCR) 기능 D1~D4다.
 
 - fetch15(`docs/mission/fetch15.md`, D4): 설치한 휠만으로 OCR 모델 두 파일을 받는 `docengine fetch-ocr-models`, 오프라인 묶음의 `--ocr-models`.
 - figures15(`docs/mission/figures15.md`, D1): 정본 스키마 1.1의 그림 목록 `Canonical.figures`와 그림마다 OCR 결과·건너뛴 사유.

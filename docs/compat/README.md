@@ -1,11 +1,11 @@
 # 회사 기계에서 docparse 0.4.0과 대조하는 절차
 
-이 문서는 docparse 0.4.0이 설치된 회사 기계에서 호환 계층 `docparse`(이 저장소의 `src/docparse/`)를 대조하는 순서를 적는다. 호환 계층은 사내 서비스 agent-w가 의존 판만 바꿔 docengine으로 넘어가게 하려고, docparse와 같은 import 경로로 설치되는 패키지다. 개발 기계에는 docparse 0.4.0과 agent-w 소스가 없다. 그래서 시그니처와 출력 형식은 아직 대조하지 못했고, 이 절차로 대조에 필요한 자료를 가져온다. 이름마다의 대응과 확인하지 못한 것은 `docs/compat/mapping.md`에 있다.
+이 문서는 docparse 0.4.0이 설치된 회사 기계에서 호환 계층 `docparse`(이 저장소의 `src/docparse/`)를 대조하는 순서를 적는다. 호환 계층은 호출 서비스가 의존 판만 바꿔 docengine으로 넘어가게 하려고, docparse와 같은 import 경로로 설치되는 패키지다. 개발 기계에는 docparse 0.4.0과 호출 서비스 소스가 없다. 그래서 시그니처와 출력 형식은 아직 대조하지 못했고, 이 절차로 대조에 필요한 자료를 가져온다. 이름마다의 대응과 확인하지 못한 것은 `docs/compat/mapping.md`에 있다.
 
 가져올 것은 두 가지다.
 
 1. 추출 JSON: docparse 0.4.0의 부록 B 이름 30개에 대한 시그니처, 데이터 클래스·enum 필드, 상수(`OUTPUT_VERSION`, `REA_LAYOUT_FORMAT`)를 담은 파일 하나.
-2. agent-w 시험 결과: agent-w backend 시험을 docparse 대신 호환 계층으로 돌린 결과(REQ-CMP-005). 맨 아래 양식으로 적는다.
+2. 호출 서비스 시험 결과: 호출 서비스 backend 시험을 docparse 대신 호환 계층으로 돌린 결과(REQ-CMP-005). 맨 아래 양식으로 적는다.
 
 이 절차는 회사 기계가 GitHub의 이 저장소와 파이썬 패키지 색인(PyPI)에 닿는다고 전제한다. 사내 문서의 글, 파일 경로, 고객 자료는 가져오지 않는다. 추출 스크립트는 허용한 모양만 내보내고, 어떤 객체의 repr·str도 JSON에 쓰지 않는다. 허용한 모양은 다음과 같다.
 
@@ -19,7 +19,7 @@
 ## 1. 저장소 내려받기와 환경 준비
 
 ```bash
-git clone https://github.com/honeyuheony/docengine docengine
+git clone <docengine 저장소> docengine
 cd docengine
 git switch main   # 호환 계층이 main에 합쳐지기 전이면 mission/compat-skeleton
 uv sync --all-extras
@@ -35,7 +35,7 @@ uv run python tools/check_compat.py names
 추출은 docparse 0.4.0이 설치된 파이썬으로 한다. docengine 가상환경(`uv run`)으로 돌리면 호환 계층 자신을 뽑게 되므로 쓰지 않는다. `tools/extract_docparse_contract.py`는 표준 라이브러리만 쓰고 Python 3.10 이상에서 돈다. 이 파일 하나만 그 환경으로 옮겨도 된다.
 
 ```bash
-# agent-w나 docparse 0.4.0을 쓰는 가상환경의 파이썬
+# 호출 서비스나 docparse 0.4.0을 쓰는 가상환경의 파이썬
 DOCPARSE_PY=/path/to/docparse-venv/bin/python
 $DOCPARSE_PY -c "import importlib.metadata as m; print(m.version('docparse'))"   # 0.4.0이어야 한다
 $DOCPARSE_PY -I tools/extract_docparse_contract.py --out docparse-0.4.0-contract.json
@@ -78,27 +78,27 @@ uv run python tools/check_compat.py signatures --reference-json /저장소/밖/d
 - 지금 호환 계층은 계약을 확인하지 못한 이름을 `(*args, **kwargs)`로 두었으므로 차이가 많이 나는 것이 정상이다. 차이 목록이 다음 작업의 입력이다.
 - `--reference-json`에는 파일 경로와 JSON 문자열을 모두 줄 수 있다. 어느 쪽이든 추출 JSON 모양(`names`가 있는 것)이어야 한다. 파일이 없거나 JSON이 깨졌거나 `names`가 없으면 「검사불가: 기준 계약을 읽지 못했습니다(이유)」를 출력하고 종료 코드 2로 끝난다.
 
-## 4. 호환 계층으로 agent-w 시험 돌리기(REQ-CMP-005)
+## 4. 호환 계층으로 호출 서비스 시험 돌리기(REQ-CMP-005)
 
-agent-w backend 시험을, docparse 0.4.0을 빼고 호환 계층을 넣은 환경에서 돌린다. agent-w 저장소는 바꾸지 않는다. docengine wheel은 Python 3.12 이상을 요구하므로(`Requires-Python >=3.12`) agent-w 가상환경도 3.12 이상이어야 한다.
+호출 서비스 backend 시험을, docparse 0.4.0을 빼고 호환 계층을 넣은 환경에서 돌린다. 호출 서비스 저장소는 바꾸지 않는다. docengine wheel은 Python 3.12 이상을 요구하므로(`Requires-Python >=3.12`) 호출 서비스 가상환경도 3.12 이상이어야 한다.
 
 ```bash
 # docengine 저장소에서 wheel을 만든다. docengine과 docparse 호환 계층이 한 wheel에 들어 있다.
 uv build --wheel --out-dir dist
 
-# agent-w의 backend 가상환경을 하나 복제하거나 새로 만든 뒤(원래 환경은 그대로 둔다)
+# 호출 서비스의 backend 가상환경을 하나 복제하거나 새로 만든 뒤(원래 환경은 그대로 둔다)
 pip uninstall -y docparse
 pip install "dist/docengine-0.0.2-py3-none-any.whl[hwp]"   # hwp extras(olefile·cryptography)는 PyPI에서 받는다
 python -c "import docparse, docengine; print(docparse.__file__)"   # 경로가 site-packages/docparse 아래여야 한다
 pip show docparse || true   # 「not found」가 나와야 한다(docparse 배포물이 남아 있지 않다는 뜻)
 python -c "import docparse, importlib.metadata as m; print(m.version('docparse'), docparse.engine_version())"   # 0.4.0과 docengine 판(docparse 판은 import 때 호환 계층이 등록한다)
 
-# agent-w backend 시험(agent-w 저장소의 시험 명령을 그대로 쓴다)
-cd /path/to/agent-w/backend
-python -m pytest -q -rf 2>&1 | tee /tmp/agent-w-compat.txt
+# 호출 서비스 backend 시험(호출 서비스 저장소의 시험 명령을 그대로 쓴다)
+cd /path/to/caller/backend
+python -m pytest -q -rf 2>&1 | tee /tmp/caller-compat.txt
 ```
 
-- docengine은 문서를 별도 작업 프로세스에서 읽는다. 리눅스·macOS에서는 그 프로세스가 호출한 스크립트를 다시 읽지 않으므로 `build_document`를 모듈 최상위에서 불러도 된다. Windows에서 돌리거나 스크립트에 정의한 함수·클래스를 엔진에 넘기면 호출을 `if __name__ == "__main__":` 아래에 둔다(저장소 README 「읽는 형식」 절의 엔진 프로세스 문단). agent-w 시험이 「엔진 프로세스가 시작하지 못하고」로 시작하는 `ENGINE_CRASH`로 실패하면 원인을 「spawn」으로 분류한다.
+- docengine은 문서를 별도 작업 프로세스에서 읽는다. 리눅스·macOS에서는 그 프로세스가 호출한 스크립트를 다시 읽지 않으므로 `build_document`를 모듈 최상위에서 불러도 된다. Windows에서 돌리거나 스크립트에 정의한 함수·클래스를 엔진에 넘기면 호출을 `if __name__ == "__main__":` 아래에 둔다(저장소 README 「읽는 형식」 절의 엔진 프로세스 문단). 호출 서비스 시험이 「엔진 프로세스가 시작하지 못하고」로 시작하는 `ENGINE_CRASH`로 실패하면 원인을 「spawn」으로 분류한다.
 - 동작을 확인하지 못한 이름은 부르면 로거 `docparse.extractors.hwp.extract`에 WARNING을 남긴 뒤 `docparse._gap.CompatGapError`(「docparse 호환 계층은 …의 동작을 아직 정하지 않았습니다」)를 낸다. 이 오류로 실패한 시험은 따로 센다.
 - 비교를 위해 같은 시험을 docparse 0.4.0 환경에서도 한 번 돌려, 원래부터 실패하던 시험을 뺀다.
 
@@ -126,7 +126,7 @@ python -m pytest -q -rf 2>&1 | tee /tmp/agent-w-compat.txt
 - 종료 코드:
 - 통과 / 결함 / 검사불가 수:
 
-[agent-w backend 시험]
+[호출 서비스 backend 시험]
 - docparse 0.4.0 환경: 통과 / 실패 / 오류 / 건너뜀
 - 호환 계층 환경:      통과 / 실패 / 오류 / 건너뜀
 - 호환 계층에서만 실패한 시험, 원인별 수:

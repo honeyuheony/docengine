@@ -1,13 +1,13 @@
-# mission-14 compatfix9 노드: agent-w parser_version·표 서식·참고 문서 사유
+# mission-14 compatfix9 노드: 호출 서비스 parser_version·표 서식·참고 문서 사유
 
-docparse 0.4.0 호환 계층(`src/docparse`)은 사내 모듈 agent-w가 쓰는 docparse 0.4.0을 코드 수정 없이 갈아 끼우려고 만든 계층이다. 5차 회사 대조(2026-12-03, 공개 develop efa5ba2)에서 호환 계층에서만 실패하는 agent-w 시험은 37건이었다. 이 노드는 그 가운데 `parser_version` 값 2건, 표 서식 포착(표 칸 시험) 5건 가운데 둘, 참고 문서 읽기의 사유 1건을 맡았다. 회사 시험 코드는 받을 수 없어 오류 문구와 계약 JSON·3차 보고서로 docparse 동작을 추론했고, 규칙마다 근거 수준(측정함·추론함)을 `docs/compat/mapping.md`에 적었다.
+docparse 0.4.0 호환 계층(`src/docparse`)은 사내 모듈 호출 서비스가 쓰는 docparse 0.4.0을 코드 수정 없이 갈아 끼우려고 만든 계층이다. 5차 회사 대조(2026-12-03, 공개 develop efa5ba2)에서 호환 계층에서만 실패하는 호출 서비스 시험은 37건이었다. 이 노드는 그 가운데 `parser_version` 값 2건, 표 서식 포착(표 칸 시험) 5건 가운데 둘, 참고 문서 읽기의 사유 1건을 맡았다. 회사 시험 코드는 받을 수 없어 오류 문구와 계약 JSON·3차 보고서로 docparse 동작을 추론했고, 규칙마다 근거 수준(측정함·추론함)을 `docs/compat/mapping.md`에 적었다.
 
 출발 커밋은 51650cc이고, 코드 커밋은 다음 다섯 개다. 구조 변경 커밋은 없다. 뒤의 두 개는 1라운드 검토 지적을 고친 것이다.
 
 | 커밋 | 내용 |
 |---|---|
 | 91f797c | `importlib.metadata.version("docparse")`와 rea 서식 `docparse_version`이 `0.4.0`을 내고, docengine 판은 `docparse.engine_version()`으로 얻는다 |
-| dff43a0 | `.pdf`·`.pptx`·`.xlsx` 파일을 읽지 못하면 `FormatNotInstalledError`(agent-w는 부품 없음 사유로 옮긴다)를 낸다 |
+| dff43a0 | `.pdf`·`.pptx`·`.xlsx` 파일을 읽지 못하면 `FormatNotInstalledError`(호출 서비스는 부품 없음 사유로 옮긴다)를 낸다 |
 | 5c5651a | 칸 줄의 공백 묶음을 빈칸 하나로 접고 앞뒤 빈칸을 걷는다(docparse의 칸 줄 다듬기 규칙) |
 | d2595a0 | 탭만 있는 칸 문단을 5c5651a 전처럼 빈 줄로 둔다 |
 | d3e358d | 암호 pdf와 상한 초과 오류가 부품 없음 사유로 바뀌지 않음을 지키는 시험(시험만) |
@@ -23,7 +23,7 @@ efa5ba2는 이 저장소 사본에 없다. together8 기록에 따르면 efa5ba2
 
 ## parser_version
 
-5차 대조는 agent-w가 「docparse {판}」 문자열을 문서의 `parser_version`에 기록만 하고, 옛 문서는 「docparse 」 앞부분 일치로 고르며, 다시 처리할 문서는 판이 아니라 `OUTPUT_VERSION['text']`로 고른다고 알려 주었다. 「0.4.0」을 그대로 기대하는 곳은 시험 2건이었다. 이 근거로 운영자가 docparse와 같은 판을 내기로 정했다(2026-12-03).
+5차 대조는 호출 서비스가 「docparse {판}」 문자열을 문서의 `parser_version`에 기록만 하고, 옛 문서는 「docparse 」 앞부분 일치로 고르며, 다시 처리할 문서는 판이 아니라 `OUTPUT_VERSION['text']`로 고른다고 알려 주었다. 「0.4.0」을 그대로 기대하는 곳은 시험 2건이었다. 이 근거로 운영자가 docparse와 같은 판을 내기로 정했다(2026-12-03).
 
 - `src/docparse/_distribution.py`: `DOCPARSE_VERSION = "0.4.0"`(계약 JSON의 `docparse_version`)을 두고 `compat_version()`이 이 값을 낸다. 이 함수는 배포물 메타데이터의 `Version`과 `build_rea_layout`의 `docparse_version`에 쓰인다.
 - docengine 판은 새 함수 `engine_version()`이 `importlib.metadata.version("docengine")`으로 낸다. `docparse.engine_version`으로 다시 내보내되, docparse 0.4.0에 없는 이름이라 `__all__`에는 넣지 않았다. check_compat names·signatures는 계약 이름만 보므로 결과가 바뀌지 않는다.
@@ -31,9 +31,9 @@ efa5ba2는 이 저장소 사본에 없다. together8 기록에 따르면 efa5ba2
 
 ## 참고 문서의 읽지 못하는 형식 사유
 
-3차 대조 부록 A 2.5·2.8은 agent-w 환경에 설치된 docparse가 pdf·pptx·xlsx 선택 부품 없이 깔려 있어, 세 확장자를 파일을 열기 전에 `FormatNotInstalledError`(`unsupported_format`)로 멈춘다고 알려 주었다(측정함). 호환 계층은 확장자가 아는 형식이면 서명이 맞지 않아도 `DocumentParseError`(`parse_error`)를 냈다. 5차 대조의 실패 문구(깨진 문서 사유가 나왔으나 부품 없음 사유를 기대함)를 agent-w가 `DocumentParseError`를 깨진 문서 사유로, `FormatNotInstalledError`를 부품 없음 사유로 옮긴 결과로 읽었다(추론함).
+3차 대조 부록 A 2.5·2.8은 호출 서비스 환경에 설치된 docparse가 pdf·pptx·xlsx 선택 부품 없이 깔려 있어, 세 확장자를 파일을 열기 전에 `FormatNotInstalledError`(`unsupported_format`)로 멈춘다고 알려 주었다(측정함). 호환 계층은 확장자가 아는 형식이면 서명이 맞지 않아도 `DocumentParseError`(`parse_error`)를 냈다. 5차 대조의 실패 문구(깨진 문서 사유가 나왔으나 부품 없음 사유를 기대함)를 호출 서비스가 `DocumentParseError`를 깨진 문서 사유로, `FormatNotInstalledError`를 부품 없음 사유로 옮긴 결과로 읽었다(추론함).
 
-고친 규칙은 `.pdf`·`.pptx`·`.xlsx` 파일을 docengine이 서명 불일치(`UNSUPPORTED_FORMAT`)나 손상(`CORRUPT`)으로 읽지 못할 때만 `FormatNotInstalledError`를 내는 것이다(`translate_parse_error`). 읽을 수 있는 파일은 지금처럼 docengine 엔진으로 읽어, agent-w 환경의 docparse보다 넓게 읽는다. 암호(`ENCRYPTED`), 시간·크기 상한, 엔진 비정상 종료는 지금처럼 각자의 예외로 둔다. 깨진 hwp는 지금처럼 `parse_error`이고(2차 대조의 agent-w 시험 5건), 모르는 확장자는 `UnknownFormatError`다.
+고친 규칙은 `.pdf`·`.pptx`·`.xlsx` 파일을 docengine이 서명 불일치(`UNSUPPORTED_FORMAT`)나 손상(`CORRUPT`)으로 읽지 못할 때만 `FormatNotInstalledError`를 내는 것이다(`translate_parse_error`). 읽을 수 있는 파일은 지금처럼 docengine 엔진으로 읽어, 호출 서비스 환경의 docparse보다 넓게 읽는다. 암호(`ENCRYPTED`), 시간·크기 상한, 엔진 비정상 종료는 지금처럼 각자의 예외로 둔다. 깨진 hwp는 지금처럼 `parse_error`이고(2차 대조의 호출 서비스 시험 5건), 모르는 확장자는 `UnknownFormatError`다.
 
 고치기 전 이 노드에서 잰 값은 다음과 같다(시험 파일과 같은 입력). 임의 바이트의 `.pdf`·`.pptx`·`.xlsx`와 빈 `.pdf`는 `UNSUPPORTED_FORMAT`, ZIP 서명만 맞는 `.xlsx`와 PDF 머리만 맞는 `.pdf`는 `CORRUPT`였고 모두 `DocumentParseError`로 나왔다.
 
@@ -75,7 +75,7 @@ d2595a0에서는 탭까지 뺀 비교와 줄 수 비교도 모든 항목에서 �
 
 ## 표 서식 열린 변 값과 나머지 표 시험
 
-열린 변 값 `''` 대 `None`은 고치지 않았다. 계약 JSON에는 `cell_look_for`의 시그니처만 있고 `text` 인자의 쓰임이 없으며, 보고서에도 agent-w가 표 서식을 찾는 열쇠 규칙이 없어 어느 쪽을 고쳐야 `''`가 되는지 근거가 없다. 13건에서 `read_table_grid`의 표 1,190개·칸 24,604개는 모두 서식이 있었고, `build_document` 기본 출력의 표 879개 가운데 165개만 `tables` 열쇠에 바로 맞지 않았다. 165개는 모두 선 없는 행으로 나뉜 조각(「표 기록 번호:첫 행」 꼴)이다. 지휘자 결정으로 이 측정과 함께 mapping.md 「5차 대조 뒤 남은 항목」 2번에 남겼고, 회사에 실패 단언 전문을 따로 요청했다.
+열린 변 값 `''` 대 `None`은 고치지 않았다. 계약 JSON에는 `cell_look_for`의 시그니처만 있고 `text` 인자의 쓰임이 없으며, 보고서에도 호출 서비스가 표 서식을 찾는 열쇠 규칙이 없어 어느 쪽을 고쳐야 `''`가 되는지 근거가 없다. 13건에서 `read_table_grid`의 표 1,190개·칸 24,604개는 모두 서식이 있었고, `build_document` 기본 출력의 표 879개 가운데 165개만 `tables` 열쇠에 바로 맞지 않았다. 165개는 모두 선 없는 행으로 나뉜 조각(「표 기록 번호:첫 행」 꼴)이다. 지휘자 결정으로 이 측정과 함께 mapping.md 「5차 대조 뒤 남은 항목」 2번에 남겼고, 회사에 실패 단언 전문을 따로 요청했다.
 
 문맥 수 15 대 14와 추출기를 바꿔 끼우는 시험 2건도 근거가 없어 같은 절 3·4번에 남겼다.
 
@@ -85,8 +85,8 @@ d2595a0에서는 탭까지 뺀 비교와 줄 수 비교도 모든 항목에서 �
 
 | 시험 | 고치기 전 | 고친 뒤 |
 |---|---|---|
-| `test_req_cmp_005_view_calls.py::test_rea_layout_carries_the_docparse_version_agent_w_records` | `'1.0.0.dev0+docengine.0.0.1' == '0.4.0'` 단언 실패 | 통과 |
-| `test_req_cmp_005_agentw_call_shapes.py::test_02_docengine_version_is_readable_under_its_own_name` | 이름이 없어 `AttributeError`(준비 오류라 RED로 치지 않음). 고친 뒤 `engine_version`이 `0.4.0`을 내게 깨면 `'0.4.0' == '0.0.1'` 단언 실패 | 통과 |
+| `test_req_cmp_005_view_calls.py::test_rea_layout_carries_the_docparse_version_caller_records` | `'1.0.0.dev0+docengine.0.0.1' == '0.4.0'` 단언 실패 | 통과 |
+| `test_req_cmp_005_caller_call_shapes.py::test_02_docengine_version_is_readable_under_its_own_name` | 이름이 없어 `AttributeError`(준비 오류라 RED로 치지 않음). 고친 뒤 `engine_version`이 `0.4.0`을 내게 깨면 `'0.4.0' == '0.0.1'` 단언 실패 | 통과 |
 | `test_req_cmp_002_parse_error_codes.py::test_unreadable_file_of_a_format_needing_parts_says_the_parts_are_missing`(4건) | 네 입력 모두 `DocumentParseError is FormatNotInstalledError` 단언 실패 | 통과 |
 | `test_req_cmp_002_parse_error_codes.py::test_readable_pdf_is_still_read_without_the_parts_error` | 고치기 전에도 통과(지키는 시험). 모든 pdf를 거절하게 깨면 실패 | 통과 |
 | `test_req_cmp_004_table_grid.py::test_cell_lines_fold_space_runs_and_drop_edge_spaces` | d27 신청 문구 칸의 앞 빈칸 셋에서 단언 실패 | 통과 |
@@ -95,7 +95,7 @@ d2595a0에서는 탭까지 뺀 비교와 줄 수 비교도 모든 항목에서 �
 
 기존 시험의 기대값은 지휘자 승인을 받고 세 곳을 바꿨다.
 
-- `test_req_cmp_005_agentw_call_shapes.py::test_02_installed_docparse_version_is_readable`: 기대 판을 `1.0.0.dev0+docengine.<판>`에서 `0.4.0`으로 바꿨다(운영자 결정이 곧 바뀐 기대다).
+- `test_req_cmp_005_caller_call_shapes.py::test_02_installed_docparse_version_is_readable`: 기대 판을 `1.0.0.dev0+docengine.<판>`에서 `0.4.0`으로 바꿨다(운영자 결정이 곧 바뀐 기대다).
 - `test_req_cmp_004_note_groups.py::test_every_d10_note_text_comes_out_exactly_once`: 칸 안 각주 50개의 기대 블록에 3차 대조 1.6절 규칙을 시험 안에서 따로 적용했다(구현 함수를 쓰지 않음). 224·50 개수와 나머지 단언은 그대로다. 구현이 U+00A0을 접지 않게 깨면 이 시험이 실패한다(`... ?.\xa0World J ...: 0 != 1`).
 - `test_req_cmp_004_output_shape.py::test_markdown_chunks_keep_the_head_row_of_tables_whose_rows_pass_the_ceiling`: 표를 고르는 머리 행 조건을 「현  행」(빈칸 둘)에서 「현 행」으로 바꿨다. 표 10개와 머리 행 유지 단언은 그대로다.
 
@@ -140,4 +140,4 @@ dff43a0(parser_version과 참고 문서 사유)은 hwp 출력을 바꾸지 않�
 ## 남은 것
 
 - mapping.md 「5차 대조 뒤 남은 항목」 1~6번: 칸 줄 공백 규칙의 회사 확인, 열린 변 값, 문맥 수, 추출기 바꿔 끼우기 2건, 참고 문서 시험 입력과 사유 대응, rea 서식 판 표기.
-- 이 노드는 agent-w 시험을 돌리지 못했으므로 실패 6건(parser_version 2, 칸 글 들여쓰기 1, 참고 문서 사유 1과 그 밖의 표 서식 2)이 실제로 풀렸는지는 확인하지 못했다.
+- 이 노드는 호출 서비스 시험을 돌리지 못했으므로 실패 6건(parser_version 2, 칸 글 들여쓰기 1, 참고 문서 사유 1과 그 밖의 표 서식 2)이 실제로 풀렸는지는 확인하지 못했다.

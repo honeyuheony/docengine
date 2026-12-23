@@ -340,4 +340,4 @@ together7과의 비교:
 - 흔들리는 오피스 문서 셋(`numfmt.pptx`, `customIndexedColors.xlsx`, `56644.xlsx`) 가운데 `numfmt.pptx`만 together7 사본과 번갈아 다시 채점했다. 나머지 둘은 값이 오른 쪽이라 다시 채점하지 않았다.
 - md 본문 보존 측정에서 경로가 바뀐 청크의 맞고 틀림은 이 노드에서 다시 판정하지 않았다. weakhead8 4.4절의 판정(1,469개 가운데 나빠짐 136)이 그대로라고 보는 근거는 weakhead8 뒤로 hwp 엔진을 바꾼 노드가 없다는 것뿐이다.
 - 측정 스크립트(`compare_bench.py`, `odl_run.py`, `md_fidelity.py`, `measure8.py`, `summary8.py`, `inversions.py`, `office_table.py`, `pq_compare.py`, `okf_tab.py`, `capture.py`, `public_check.py`, 이 노드가 새로 쓴 `chunk_paths_diff.py`·`on_compare.py`·`on_sets.py`)는 저장소에 넣지 않았다. 지난 노드의 스크립트는 노드 worktree에서 찾아 경로만 바꿔 썼다.
-- 회사 31건과 agent-w 시험은 이 저장소에서 돌릴 수 없다. 엔진 제목 선택지는 기본값이 꺼짐이고 끈 출력이 together7과 같으므로, 회사 쪽 확인 항목은 headopt8.md와 `docs/compat/mapping.md`에 적힌 대로 남아 있다.
+- 회사 31건과 호출 서비스 시험은 이 저장소에서 돌릴 수 없다. 엔진 제목 선택지는 기본값이 꺼짐이고 끈 출력이 together7과 같으므로, 회사 쪽 확인 항목은 headopt8.md와 `docs/compat/mapping.md`에 적힌 대로 남아 있다.

@@ -402,8 +402,8 @@ hwpx 트리(`src/docengine/engines/hwpx/document.py`)도 같은 `look_headings`�
 
 | 검사 | 커밋 | 결과 | 명령 |
 |---|---|---|---|
-| 검사 명령 | 009fdc1 | 2,055 통과, 6 건너뜀(LibreOffice 시험), 경고 1건(starlette의 httpx 사용 안내), 7분 38초. ruff 통과 | `REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus uv run pytest -q && uv run ruff check src` |
-| 전체 pytest(LibreOffice 시험 포함) | 009fdc1 | 2,061 통과, 실패 0, 건너뜀 0, 경고 1건, 7분 46초 | `REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus DOCENGINE_TEST_LO_IMAGE=docengine-lo:26.2.6 DOCENGINE_TEST_LO_COMMAND='docker run --rm --network none --user {uid}:{gid} -e HOME={workdir} -v {workdir}:{workdir} docengine-lo:26.2.6 timeout -k 5 {timeout} soffice' uv run pytest -q` |
+| 검사 명령 | 009fdc1 | 2,055 통과, 6 건너뜀(LibreOffice 시험), 경고 1건(starlette의 httpx 사용 안내), 7분 38초. ruff 통과 | `REA_HWP_CORPUS=/home/woo/tools/hwp-corpus uv run pytest -q && uv run ruff check src` |
+| 전체 pytest(LibreOffice 시험 포함) | 009fdc1 | 2,061 통과, 실패 0, 건너뜀 0, 경고 1건, 7분 46초 | `REA_HWP_CORPUS=/home/woo/tools/hwp-corpus DOCENGINE_TEST_LO_IMAGE=docengine-lo:26.2.6 DOCENGINE_TEST_LO_COMMAND='docker run --rm --network none --user {uid}:{gid} -e HOME={workdir} -v {workdir}:{workdir} docengine-lo:26.2.6 timeout -k 5 {timeout} soffice' uv run pytest -q` |
 | mypy | 009fdc1 | 129개 파일 문제 없음 | `uv run mypy src` |
 | ruff format | 009fdc1 | 262개 파일 그대로 | `uv run ruff format --check src tests` |
 

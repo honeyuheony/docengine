@@ -1,8 +1,8 @@
-# mission-14 viewpath9 노드: agent-w 서식 보기 경로 실패 7건
+# mission-14 viewpath9 노드: 호출 서비스 서식 보기 경로 실패 7건
 
-회사 5차 대조(2026-12-03, 공개 develop efa5ba2와 docparse 0.4.0)에서 agent-w 시험 가운데 호환 계층에서만 실패하는 것이 37건 남았고, 그중 7건이 서식 보기 경로였다. 서식 보기는 agent-w가 저장해 둔 rea 서식(`build_rea_layout`이 만든 형식 2 dict)을 `render_rea_page_html`로 쪽 HTML로 바꿔 내는 경로다. 7건은 쪽 HTML에 `<div data-page="` 표지가 0개인 것 3건, 다른 형식 서식을 409로 거절하지 않은 것 1건, 다른 형식 rea 서식에서 옛 서식을 다시 만들라는 agent-w 쪽 처리로 이어지지 않은 것 3건이다.
+회사 5차 대조(2026-12-03, 공개 develop efa5ba2와 docparse 0.4.0)에서 호출 서비스 시험 가운데 호환 계층에서만 실패하는 것이 37건 남았고, 그중 7건이 서식 보기 경로였다. 서식 보기는 호출 서비스가 저장해 둔 rea 서식(`build_rea_layout`이 만든 형식 2 dict)을 `render_rea_page_html`로 쪽 HTML로 바꿔 내는 경로다. 7건은 쪽 HTML에 `<div data-page="` 표지가 0개인 것 3건, 다른 형식 서식을 409로 거절하지 않은 것 1건, 다른 형식 rea 서식에서 옛 서식을 다시 만들라는 호출 서비스 쪽 처리로 이어지지 않은 것 3건이다.
 
-agent-w 시험 코드는 받을 수 없으므로, 회사 대조 기록의 오류 문구·시험 이름·호출 위치와 계약 JSON으로 docparse 동작을 추론했다. 이 노드는 `src/docparse/render_rea.py`만 동작을 바꿨고 docengine 엔진과 `build_document`·`chunk_document`·`read_table_grid` 출력은 바꾸지 않았다. 출발 커밋은 51650cc이고, 동작 변경 커밋은 8edd432(쪽 표지)와 54425f5(다른 형식 서식 거절)다. 측정 자료는 저장소에 넣지 않는 `data/bench/viewpath9/`에 있다.
+호출 서비스 시험 코드는 받을 수 없으므로, 회사 대조 기록의 오류 문구·시험 이름·호출 위치와 계약 JSON으로 docparse 동작을 추론했다. 이 노드는 `src/docparse/render_rea.py`만 동작을 바꿨고 docengine 엔진과 `build_document`·`chunk_document`·`read_table_grid` 출력은 바꾸지 않았다. 출발 커밋은 51650cc이고, 동작 변경 커밋은 8edd432(쪽 표지)와 54425f5(다른 형식 서식 거절)다. 측정 자료는 저장소에 넣지 않는 `data/bench/viewpath9/`에 있다.
 
 ## 끝선과 결과
 
@@ -17,11 +17,11 @@ agent-w 시험 코드는 받을 수 없으므로, 회사 대조 기록의 오류
 |---|---|---|
 | 쪽 div의 첫 속성을 `data-page`로 둔다 | 5차 대조가 시험 오류 문구로 분류한 실패가 「`<div data-page="` 0개」다. 호환 계층의 쪽 div는 `<div class="page" data-page="1" …>`이어서 이 부분 문자열이 없었다. 3차 대조 부록 A 2.3은 docparse가 쪽 div에 `style`을 붙인다고 적었고, 계약 JSON 표본 출력의 `render_rea_page_html` 속성 목록에 `data-page`가 있다 | 부분 문자열은 회사 시험 결과로 확인함. 속성 차례 가운데 `data-page`가 처음이라는 것만 확인함 |
 | `class="page"`를 지우지 않고 `data-page` 뒤에 둔다 | docparse 쪽 div에 `class`가 있는지 알 수 없다. 계약 속성 목록의 `class`는 글 층 SVG에도 쓰이므로 쪽 div의 근거가 되지 않는다 | 추론(그대로 둠) |
-| 저장된 서식의 `format`이 `REA_LAYOUT_FORMAT`과 다르면 `VersionMismatchError`를 낸다 | 1차 대조 검토 표가 agent-w 서식 보기 코드에서 `render_rea_page_html` 호출 바로 다음 줄이 `except VersionMismatchError`라고 적었다. 1차 대조의 실패 시험 이름에 「다른 형식의 서식은 충돌로 거절한다」가 있다. 계약 JSON의 render_rea 이름 가운데 서식 형식 값을 아는 공개 이름은 `REA_LAYOUT_FORMAT`뿐이다(`module_all`에는 `ReaPage`·`render_rea_pages`도 있으나 호환 계층은 `build_rea_layout`·`render_rea_page_html`·`REA_LAYOUT_FORMAT`만 구현했다). 호환 계층이 이 오류를 내지 않아 agent-w가 409 응답이나 옛 서식을 다시 만들라는 처리로 바꿀 오류가 없었다 | 오류 이름과 호출 위치는 회사 기록으로 확인함. 이 함수가 `format`을 비교해서 낸다는 것은 추론함 |
+| 저장된 서식의 `format`이 `REA_LAYOUT_FORMAT`과 다르면 `VersionMismatchError`를 낸다 | 1차 대조 검토 표가 호출 서비스 서식 보기 코드에서 `render_rea_page_html` 호출 바로 다음 줄이 `except VersionMismatchError`라고 적었다. 1차 대조의 실패 시험 이름에 「다른 형식의 서식은 충돌로 거절한다」가 있다. 계약 JSON의 render_rea 이름 가운데 서식 형식 값을 아는 공개 이름은 `REA_LAYOUT_FORMAT`뿐이다(`module_all`에는 `ReaPage`·`render_rea_pages`도 있으나 호환 계층은 `build_rea_layout`·`render_rea_page_html`·`REA_LAYOUT_FORMAT`만 구현했다). 호환 계층이 이 오류를 내지 않아 호출 서비스가 409 응답이나 옛 서식을 다시 만들라는 처리로 바꿀 오류가 없었다 | 오류 이름과 호출 위치는 회사 기록으로 확인함. 이 함수가 `format`을 비교해서 낸다는 것은 추론함 |
 | `docparse_version`은 비교하지 않는다 | 1차 대조의 실패 시험 이름에 「예전 docparse가 만든 서식도 그대로 낸다」가 있다. 호환 계층의 `docparse_version`은 `1.0.0.dev0+docengine.<판>`이라 판을 비교하면 이 시험이 깨진다 | 추론함 |
 | 비교는 `!=`이고 `format` 키가 없으면 받아들인다. `found`는 서식의 `format` 값, `minimum`은 `"2"`다 | 계약 시그니처는 `VersionMismatchError(found, minimum: str)`뿐이다. `format` 키가 없는 서식은 기존 시험(`render_rea_page_html({"pages": []})`)이 받아들이는 동작이라 그대로 두었다 | 추론함, 회사 확인 목록 1·2번 |
 
-3차 보고서에는 409 응답이나 옛 서식을 다시 만들라는 agent-w 쪽 처리, 옛 판 서식에 관한 docparse 쪽 설명이 없다. 5차 보고서도 실패 수만 적었다. 회사에 실패 단언 전문을 따로 요청 중이므로, 받으면 `docs/compat/mapping.md` 「5차 대조 뒤 서식 보기 경로」 1~4번을 닫는다.
+3차 보고서에는 409 응답이나 옛 서식을 다시 만들라는 호출 서비스 쪽 처리, 옛 판 서식에 관한 docparse 쪽 설명이 없다. 5차 보고서도 실패 수만 적었다. 회사에 실패 단언 전문을 따로 요청 중이므로, 받으면 `docs/compat/mapping.md` 「5차 대조 뒤 서식 보기 경로」 1~4번을 닫는다.
 
 ## 시험
 
@@ -45,7 +45,7 @@ together8의 측정 스크립트(`measure8.py` 사본)를 `git archive 54425f5` 
 
 - `tools/check_compat.py names`: 통과 31, 결함 0. `signatures --reference-json <계약 JSON>`: 통과 30, 결함 0, 검사불가 0(`data/bench/viewpath9/check-compat.out`).
 - `shapes`: 공개 말뭉치 `public/law_17649223.hwp`로 뽑은 추출 JSON에서 차이 15개다. 바로 앞 커밋 51650cc 사본으로 같은 표본을 뽑은 결과와 출력이 한 글자도 다르지 않다(`diff` 빈 출력, `shapes.out`·`shapes-51650cc.out`). 회사가 적은 13개와의 차이는 회사가 쓴 법령 서식 표본과 이 표본이 달라서 생긴다. `render_rea_page_html`의 속성·태그 집합도 바뀌지 않았다.
-- 계약 시험 묶음(`tests/acceptance/test_req_cmp_00*.py`, 계약 JSON 변수 포함): 446 통과, 실패 0, 건너뜀 0(12분 4초, `data/bench/viewpath9/pytest-cmp.out`). agent-w 호출 모양 시험(`test_req_cmp_005_agentw_call_shapes.py`)이 이 묶음에 들어 있다.
+- 계약 시험 묶음(`tests/acceptance/test_req_cmp_00*.py`, 계약 JSON 변수 포함): 446 통과, 실패 0, 건너뜀 0(12분 4초, `data/bench/viewpath9/pytest-cmp.out`). 호출 서비스의 호출 모양 시험(`test_req_cmp_005_caller_call_shapes.py`)이 이 묶음에 들어 있다.
 - 전체 pytest: 54425f5 작업 폴더에서 Python 3.12, 말뭉치·LibreOffice·계약 JSON·KaTeX 변수를 주고 `uv run --python 3.12 pytest -q -rs -p no:cacheprovider`로 2,888 통과, 실패 0, 건너뜀 0(33분 46초, `data/bench/viewpath9/pytest-full.out`). together8의 2,883건에 새 시험 5건이 더해진 수다. 뷰어는 `npm ci && npm run build`로 먼저 빌드했다.
 - ruff check·ruff format --check·mypy: `ruff check src tests tools` 통과, `ruff format --check src tests tools` 353개 파일 그대로, `mypy src` 150개 파일 문제 없음(`data/bench/viewpath9/lint.out`).
 
@@ -56,5 +56,5 @@ together8의 측정 스크립트(`measure8.py` 사본)를 `git archive 54425f5` 
 
 ## 확인하지 못한 것
 
-- 고친 뒤 agent-w 시험에서 서식 보기 7건이 통과하는지. agent-w 시험은 회사에서만 돌 수 있다.
+- 고친 뒤 호출 서비스 시험에서 서식 보기 7건이 통과하는지. 호출 서비스 시험은 회사에서만 돌 수 있다.
 - `docs/compat/mapping.md` 「5차 대조 뒤 서식 보기 경로」 1~4번(비교 방식, 오류 인자 값, 쪽 div 속성 구성, 시험이 만드는 다른 형식 서식의 값).

@@ -1,6 +1,6 @@
 # mission-9 fetch15 노드: OCR 모델 받기 명령과 오프라인 묶음 선택
 
-docengine은 이미지 파일과 hwp 그림 속 글을 PP-OCRv5 ONNX 모델 두 파일로 읽는다. 엔진은 실행 중에 모델을 받지 않고 환경 변수 `DOCENGINE_OCR_MODEL_DIR`가 가리키는 폴더에서만 읽는다. 지금까지 모델을 받는 방법은 저장소의 `tools/fetch_ocr_models.py`뿐이었는데, 이 스크립트는 휠에 들어가지 않아 휠로 설치한 환경에서는 쓸 수 없었다. 이 노드는 받기 코드를 휠 안으로 옮겨 `docengine fetch-ocr-models <폴더>` 하위 명령을 만들고, 인터넷이 막힌 기계용 오프라인 묶음(`tools/build_offline_bundle.py`)에 모델을 함께 넣는 선택 옵션을 더했다. 회사(agent-w)의 기능 보강 요청 D4에 해당한다.
+docengine은 이미지 파일과 hwp 그림 속 글을 PP-OCRv5 ONNX 모델 두 파일로 읽는다. 엔진은 실행 중에 모델을 받지 않고 환경 변수 `DOCENGINE_OCR_MODEL_DIR`가 가리키는 폴더에서만 읽는다. 지금까지 모델을 받는 방법은 저장소의 `tools/fetch_ocr_models.py`뿐이었는데, 이 스크립트는 휠에 들어가지 않아 휠로 설치한 환경에서는 쓸 수 없었다. 이 노드는 받기 코드를 휠 안으로 옮겨 `docengine fetch-ocr-models <폴더>` 하위 명령을 만들고, 인터넷이 막힌 기계용 오프라인 묶음(`tools/build_offline_bundle.py`)에 모델을 함께 넣는 선택 옵션을 더했다. 회사(호출 서비스)의 기능 보강 요청 D4에 해당한다.
 
 출발 커밋은 feat/001의 69c14d6이고 커밋은 다음과 같다.
 

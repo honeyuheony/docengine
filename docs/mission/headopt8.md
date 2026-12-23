@@ -13,14 +13,14 @@ headopt7 검토에서 세 가지가 나왔다. 켬 표본 40개 가운데 틀린
 | 끝선 | 결과 | 근거 |
 |---|---|---|
 | c1: `DOCPARSE_ENGINE_HEADINGS`에 0·1 밖의 값이 들어오면 변환이 실패하지 않고 경고를 남긴 채 끔으로 동작하며, 끔 출력이 together7과 바이트로 같다는 것을 시험이 보인다 | 잘못된 값이면 로거 `docparse.extractors.hwp.extract`에 WARNING 1건을 남기고 끔과 같은 출력을 낸다. 시험이 경고 1건, 끔과 같은 repr, 정상 값(없음·0·1)의 경고 0건, 말뭉치 보도자료에서 잘못된 값과 변수 없음의 출력이 같음을 확인한다. 끔 출력이 together7과 바이트로 같다는 것은 측정이 보인다: 출력 repr 해시 네 가지가 H1 545/545건, 회사 표본 13/13건 같다 | 아래 「잘못된 값」「끔 출력이 together7과 같은지」, `data/bench/headopt8/h1-30d248a-summary-vs-together7.txt`·`c13-30d248a-summary-vs-together7.txt`의 「끔 해시가 다른 문서 0」 |
-| c2: 켬일 때 엔진 단계와 docparse 단계가 뒤집히는 경우(headopt7 검토 60건)가 줄고 표본 40개 이상에서 틀린 제목 비율이 5/40보다 낮다는 것을 기록의 측정이 보이며, 계약·agent-w 호출 모양 시험이 통과한다 | H1 545건의 실제 켬 출력에서 뒤집힘 60 → 0건. 표본 50개 두 벌(seed 8, seed 20261201)에서 틀림 2개(4%)와 3개(6%), 경계 사례까지 틀림으로 세도 각각 5/50(10%). 5/40은 12.5%다. 계약·호출 모양·선택지 시험 121건 통과, 건너뜀 0 | 아래 「단계 뒤집힘」「표본 판정」「시험」, `inversions-30d248a.txt`, `sample-v2-seed8-judged.txt`·`sample-v2-seed20261201-judged.txt`, `contract-30d248a.out` |
+| c2: 켬일 때 엔진 단계와 docparse 단계가 뒤집히는 경우(headopt7 검토 60건)가 줄고 표본 40개 이상에서 틀린 제목 비율이 5/40보다 낮다는 것을 기록의 측정이 보이며, 계약·호출 서비스의 호출 모양 시험이 통과한다 | H1 545건의 실제 켬 출력에서 뒤집힘 60 → 0건. 표본 50개 두 벌(seed 8, seed 20261201)에서 틀림 2개(4%)와 3개(6%), 경계 사례까지 틀림으로 세도 각각 5/50(10%). 5/40은 12.5%다. 계약·호출 모양·선택지 시험 121건 통과, 건너뜀 0 | 아래 「단계 뒤집힘」「표본 판정」「시험」, `inversions-30d248a.txt`, `sample-v2-seed8-judged.txt`·`sample-v2-seed20261201-judged.txt`, `contract-30d248a.out` |
 
 ## 잘못된 값
 
 고른 것: 0·1 밖의 값이면 끔으로 동작하고, 로거 `docparse.extractors.hwp.extract`에 WARNING을 공개 호출(`build_document`, `read_table_grid`)마다 한 번 남긴다. 문구는 「DOCPARSE_ENGINE_HEADINGS 값은 0이나 1이어야 합니다(지금 'yes'). 엔진 제목을 더하지 않고 docparse 0.4.0과 같은 출력을 냅니다. 켜려면 1을, 끄려면 0을 주거나 변수를 지웁니다.」이다(`src/docparse/assemble.py`의 `engine_headings_from_env`).
 
 - 끔으로 읽는 이유: 끔은 docparse 0.4.0과 같은 출력이라는 기본 약속이다. 오류로 두면 배포 설정 오타 하나로 엔진 제목과 상관없는 docx까지 모든 변환이 계약 밖 `ValueError`(`code` 없음)로 실패한다.
-- 로거를 고른 이유: agent-w는 이 로거의 경고 수를 문서마다 `parser_warnings`로 저장한다(`docs/compat/mapping.md` 「agent-w 호출 모양」 절). 그래서 잘못된 설정이 모든 문서의 저장 값에 드러난다. 호환 계층의 미완성 호출과 빈 값 칸 경고도 같은 로거에 남긴다. 파이썬 `warnings`는 agent-w가 세지 않고, 기본 필터가 같은 자리의 경고를 프로세스에서 한 번만 보여 주므로 쓰지 않았다.
+- 로거를 고른 이유: 호출 서비스는 이 로거의 경고 수를 문서마다 `parser_warnings`로 저장한다(`docs/compat/mapping.md` 「호출 서비스의 호출 모양」 절). 그래서 잘못된 설정이 모든 문서의 저장 값에 드러난다. 호환 계층의 미완성 호출과 빈 값 칸 경고도 같은 로거에 남긴다. 파이썬 `warnings`는 호출 서비스가 세지 않고, 기본 필터가 같은 자리의 경고를 프로세스에서 한 번만 보여 주므로 쓰지 않았다.
 - 호출마다 남기는 이유: 프로세스에서 한 번만 남기면 첫 문서 뒤의 문서는 설정이 잘못됐다는 표시 없이 저장된다.
 - 정상 값(없음·0·1)에서는 이 경고를 남기지 않으므로 정상 문서의 `parser_warnings` 수는 바뀌지 않는다.
 
@@ -196,7 +196,7 @@ c8544fe는 형제를 「같은 표지로 가장 최근에 나온 제목」 하�
 
 | 확인 | 결과 | 근거 |
 |---|---|---|
-| 계약 시험(계약 JSON 변수 포함), agent-w 호출 모양 시험, 선택지 시험(`test_req_cmp_001_contract_names.py`, `test_req_cmp_002_contract_signatures.py`, `test_req_cmp_005_agentw_call_shapes.py`, `test_req_cmp_005_view_calls.py`, `test_req_cmp_004_engine_headings.py`) | 121 통과, 건너뜀 0(30d248a) | `data/bench/headopt8/contract-30d248a.out` |
+| 계약 시험(계약 JSON 변수 포함), 호출 서비스의 호출 모양 시험, 선택지 시험(`test_req_cmp_001_contract_names.py`, `test_req_cmp_002_contract_signatures.py`, `test_req_cmp_005_caller_call_shapes.py`, `test_req_cmp_005_view_calls.py`, `test_req_cmp_004_engine_headings.py`) | 121 통과, 건너뜀 0(30d248a) | `data/bench/headopt8/contract-30d248a.out` |
 | `tools/check_compat.py names`, `signatures --reference-json <계약 JSON>` | 이름 31 통과, 시그니처 30 통과, 결함 0, 검사불가 0(30d248a) | 실행 출력 |
 | 선택지·호환 계층 제목·글자 보존 시험(`test_req_cmp_004_engine_headings.py`, `test_req_cmp_004_okf_headings.py`, `test_req_cmp_004_text_once.py`) | 147 통과(30d248a), 142 통과(c8544fe) | 실행 출력 |
 | 전체 pytest, ruff, mypy | 아래 「전체 확인」 | |
@@ -218,4 +218,4 @@ c8544fe는 형제를 「같은 표지로 가장 최근에 나온 제목」 하�
 - 같은 표지의 가장 최근 제목이 닫혀 있으면 엔진 단계를 지키므로, 장 번호 줄과 장 제목 줄이 두 줄로 나뉜 문서는 장 단계가 틀린다. task1725의 「제2장」~「제19장」(엔진 2단계)은 「제1장」이 다음 줄 「일반사항 및 요건」(docparse 1단계)에 닫혀 있어 2단계로 남고, 그 경로가 「일반사항 및 요건」 아래다. 1c41354·ac50ca9와 같다. 닫힌 형제의 단계를 따르게 하면 이 18개는 맞지만 tac-img-02의 하위 목록과 d10의 「제3절」이 틀려 그렇게 하지 않았다.
 - 40자 넘는 맞는 제목 가운데 맨 안쪽 열린 제목이 부모인 것(aift 「(1) 국내 기술(제품)의 수준 및 시장 동향 ※ …」, task2287 「가. 『범교과 학습 영역 …』」, issue7235 보도자료 제목, issue7336 「◆ 업력 7년 이내 …」)은 올리지 않는다. 내용은 부모 아래에 남는다. 앞 형제가 있는 맞는 긴 제목과 같은 단계의 엔진 제목 뒤에 오는 마침표 없는 긴 본문 줄(hwp-multi-002 「(나) DISK : 1GB …」)은 가르지 못한다.
 - 두 줄·세 줄 제목의 조각, 목차 줄(쪽 번호 없음), 그림 옆 지명, 정의 목록 항목, 시험용 줄처럼 40자 이하인 틀린 제목은 거르지 못한다.
-- agent-w가 이 선택지를 켤지와 켠 출력으로 agent-w의 저장 값이 어떻게 달라지는지는 회사에서 확인해야 한다. 이 저장소에서는 확인하지 못했다.
+- 호출 서비스가 이 선택지를 켤지와 켠 출력으로 호출 서비스의 저장 값이 어떻게 달라지는지는 회사에서 확인해야 한다. 이 저장소에서는 확인하지 못했다.

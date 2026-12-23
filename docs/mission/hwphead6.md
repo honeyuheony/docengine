@@ -162,7 +162,7 @@ d01(3)·d09(0)·d12(235)·d27(0)은 출발 커밋부터 docparse 값과 같고 �
 
 | 검사 | 결과 |
 |---|---|
-| 계약 시험(계약 JSON 변수 포함)과 agent-w 호출 모양 시험(`test_req_cmp_001_contract_names.py`·`test_req_cmp_002_contract_signatures.py`·`test_req_cmp_005_agentw_call_shapes.py`·`test_req_cmp_005_view_calls.py`) | 75 통과, 건너뜀 0(7ff0dae 상태에서 실행) |
+| 계약 시험(계약 JSON 변수 포함)과 호출 서비스의 호출 모양 시험(`test_req_cmp_001_contract_names.py`·`test_req_cmp_002_contract_signatures.py`·`test_req_cmp_005_caller_call_shapes.py`·`test_req_cmp_005_view_calls.py`) | 75 통과, 건너뜀 0(7ff0dae 상태에서 실행) |
 | `test_req_cmp_004_okf_headings.py`(말뭉치 포함) | 아래 전체 pytest에 포함 |
 | ruff(`ruff check src tests`, `ruff format --check src tests`) | 통과, 306개 파일 그대로 |
 | mypy(`mypy src`) | 143개 파일 문제 없음 |

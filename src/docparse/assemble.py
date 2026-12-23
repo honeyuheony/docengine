@@ -49,7 +49,7 @@ class ReadFile:
 
 
 def engine_headings_from_env() -> bool:
-    """0·1 밖의 값은 끔으로 읽는다. 설정 오타 하나로 모든 변환이 실패하지 않게 하고, agent-w가 parser_warnings로 세는 로거에 남긴다."""
+    """0·1 밖의 값은 끔으로 읽는다. 설정 오타 하나로 모든 변환이 실패하지 않게 하고, 호출 서비스가 parser_warnings로 세는 로거에 남긴다."""
     raw = os.environ.get(ENGINE_HEADINGS_ENV, "").strip()
     if raw == "1":
         return True
@@ -192,7 +192,7 @@ def _table_grid(
             "docparse 호환 계층의 미완성 호출: docparse.read_table_grid의 tables에 source_paragraph가 없는 표 %d개의 서식을 넣지 못합니다",
             len(unkeyed),
         )
-    # CellLook.style은 빈 값이지만 경고를 남기지 않는다. agent-w가 이 로거의 경고 수를 표 기록에 저장하고, 회사 표 기록에서 docparse는 0건이었다.
+    # CellLook.style은 빈 값이지만 경고를 남기지 않는다. 호출 서비스가 이 로거의 경고 수를 표 기록에 저장하고, 회사 표 기록에서 docparse는 0건이었다.
     return TableGrid(tuple(elements), table_looks(canonical, located.paragraphs, elements, data))
 
 

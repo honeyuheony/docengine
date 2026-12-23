@@ -202,7 +202,7 @@ xlsx 격자 보기 표시 문자열(TH-07 다른 몫)은 문서 모델의 표시
 
 ## 8. 공개 저장소 점검
 
-`git diff 4c3e531`의 모든 줄, 이 문서, `git log 4c3e531..HEAD`의 커밋 메시지를 검사했다. 이 기계 절대 경로(`/home/`), 홈 폴더 경로(`~/`), agent-w 내부 경로(`backend/`로 시작), 회사 대조 자료 폴더 이름, 사내 계정 문자열은 0줄이다. 깊은 상대 경로 없음. 이 노드는 회사 자료를 읽지 않았다. 저장소에 새로 든 바이너리는 OFL 파생 글꼴 여덟 개뿐이고, 정답 PDF에서 꺼낸 Microsoft 글꼴(Sans Serif Collection·Consolas·Lucida Sans Unicode)은 측정에만 쓰고 저장소와 `data/bench`에 두지 않았다.
+`git diff 4c3e531`의 모든 줄, 이 문서, `git log 4c3e531..HEAD`의 커밋 메시지를 검사했다. 이 기계 절대 경로(`/home/`), 홈 폴더 경로(`~/`), 호출 서비스 내부 경로(`backend/`로 시작), 회사 대조 자료 폴더 이름, 사내 계정 문자열은 0줄이다. 깊은 상대 경로 없음. 이 노드는 회사 자료를 읽지 않았다. 저장소에 새로 든 바이너리는 OFL 파생 글꼴 여덟 개뿐이고, 정답 PDF에서 꺼낸 Microsoft 글꼴(Sans Serif Collection·Consolas·Lucida Sans Unicode)은 측정에만 쓰고 저장소와 `data/bench`에 두지 않았다.
 
 ## 9. 측정하지 못한 것
 

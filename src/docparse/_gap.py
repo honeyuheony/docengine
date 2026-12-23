@@ -1,11 +1,11 @@
 """docparse 0.4.0의 동작을 확인하지 못해 호환 계층이 결과를 내지 않는 이름이 내는 오류. 이름별 대응: docs/compat/mapping.md
-agent-w는 일부 호출을 넓은 except Exception으로 받으므로, 오류를 내기 전에 로거에 WARNING을 남긴다."""
+호출 서비스는 일부 호출을 넓은 except Exception으로 받으므로, 오류를 내기 전에 로거에 WARNING을 남긴다."""
 
 import logging
 
-#: 확정에 필요한 자료의 공통 앞부분. 이름마다 볼 docparse·agent-w 자료를 뒤에 붙인다.
+#: 확정에 필요한 자료의 공통 앞부분. 이름마다 볼 docparse·호출 서비스 자료를 뒤에 붙인다.
 CONTRACT_SOURCE = "회사 기계에서 tools/extract_docparse_contract.py --sample로 뽑은 출력 구조"
-#: agent-w가 추출 경고 수를 세는 로거다. 미완성 호출도 그 수에 들어가게 같은 로거에 남긴다.
+#: 호출 서비스가 추출 경고 수를 세는 로거다. 미완성 호출도 그 수에 들어가게 같은 로거에 남긴다.
 GAP_LOGGER = logging.getLogger("docparse.extractors.hwp.extract")
 
 

@@ -1,7 +1,7 @@
 """REQ-CMP-002: build_document가 내는 오류의 code가 docparse 0.4.0과 같다.
 
 docparse는 확장자로 형식을 고르므로, 아는 확장자인데 내용을 읽지 못하면 parse_error, 모르는 확장자면
-unsupported_format이다(2차 회사 대조 보고: 깨진 hwp에 parse_error를 기대하는 agent-w 시험 5건).
+unsupported_format이다(2차 회사 대조 보고: 깨진 hwp에 parse_error를 기대하는 호출 서비스 시험 5건).
 """
 
 from pathlib import Path
@@ -48,7 +48,7 @@ def test_unknown_extension_stays_an_unsupported_format(tmp_path: Path) -> None:
 def test_unreadable_file_of_a_format_needing_parts_says_the_parts_are_missing(
     tmp_path: Path, name: str, content: bytes
 ) -> None:
-    # 3차 회사 대조 2.5·2.8: agent-w 환경의 docparse는 .pdf·.pptx·.xlsx를 열기 전에 FormatNotInstalledError로 멈춘다.
+    # 3차 회사 대조 2.5·2.8: 호출 서비스 환경의 docparse는 .pdf·.pptx·.xlsx를 열기 전에 FormatNotInstalledError로 멈춘다.
     unreadable = tmp_path / name
     unreadable.write_bytes(content)
 

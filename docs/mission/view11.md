@@ -1,9 +1,9 @@
 # mission-2 view11 노드: 쪽 HTML 글 층과 read_hwp_view의 파일 격자 추출기 경유
 
-docparse 0.4.0 호환 계층(`src/docparse`)은 사내 모듈 agent-w가 쓰는 docparse 0.4.0을 코드 수정 없이 갈아 끼우려고 만든 계층이다. 6차 회사 대조(2026-12-07, 공개 develop 13f6dca)에서 호환 계층에서만 실패한 agent-w 시험은 17건이고, 이 노드는 그 가운데 서식 보기 경로 2건을 맡았다.
+docparse 0.4.0 호환 계층(`src/docparse`)은 사내 모듈 호출 서비스가 쓰는 docparse 0.4.0을 코드 수정 없이 갈아 끼우려고 만든 계층이다. 6차 회사 대조(2026-12-07, 공개 develop 13f6dca)에서 호환 계층에서만 실패한 호출 서비스 시험은 17건이고, 이 노드는 그 가운데 서식 보기 경로 2건을 맡았다.
 
-- 쪽 HTML 글 층: agent-w는 저장해 둔 rea 서식(`build_rea_layout`·`read_hwp_view`가 만든 형식 2 dict)을 `render_rea_page_html`로 쪽 HTML로 바꾸고, 9쪽 문서에서 `<svg class="text-layer"`가 9개 나오기를 기대한다. 호환 계층은 0개였다.
-- 경고 집계: agent-w 시험은 파일 격자 추출기 메서드 `HwpExtractor.extract_with_layout`을 바꿔 끼워 경고 하나를 내게 하고, `read_hwp_view`로 만든 표 기록의 파서 경고 수가 1이기를 기대한다. 호환 계층은 0이었다. 10차 table10 노드는 `read_table_grid`만 이 메서드를 거치게 했다.
+- 쪽 HTML 글 층: 호출 서비스는 저장해 둔 rea 서식(`build_rea_layout`·`read_hwp_view`가 만든 형식 2 dict)을 `render_rea_page_html`로 쪽 HTML로 바꾸고, 9쪽 문서에서 `<svg class="text-layer"`가 9개 나오기를 기대한다. 호환 계층은 0개였다.
+- 경고 집계: 호출 서비스 시험은 파일 격자 추출기 메서드 `HwpExtractor.extract_with_layout`을 바꿔 끼워 경고 하나를 내게 하고, `read_hwp_view`로 만든 표 기록의 파서 경고 수가 1이기를 기대한다. 호환 계층은 0이었다. 10차 table10 노드는 `read_table_grid`만 이 메서드를 거치게 했다.
 
 회사 시험 코드는 이 기계에 없어, 회사 대조 기록의 실패 단언(pytest 실패 출력에서 실패가 난 소스 줄과 단언 비교 내용)과 계약 JSON, 3차 보고서, rea-hwp 공개 저장소로 docparse 동작을 추론했다. 근거 수준은 아래 「근거」 표와 `docs/compat/mapping.md` 「rea 서식 형식 2」의 「글 층」 표에 나눠 적었다.
 
@@ -68,7 +68,7 @@ docengine 자체 쪽 보기와 검토 화면(`docengine.view`, `docengine review
 
 ### 끔 출력(회사 표본 13건, H1 545건)
 
-together10의 `measure_t10.py`(문서마다 `build_document`·`chunk_document`(markdown·plain·agent-w 모양)·`read_table_grid` repr의 SHA-256, 제목·요소·청크 수, `read_table_grid`가 남긴 WARNING)로 78405f5를 측정하고, together10이 같은 스크립트로 측정한 0f77587 출력과 맞댔다. 0f77587과 b4ee674 사이에 src 변경은 없다(`git diff --stat 0f77587 b4ee674 -- src`가 빈 출력).
+together10의 `measure_t10.py`(문서마다 `build_document`·`chunk_document`(markdown·plain·호출 서비스 모양)·`read_table_grid` repr의 SHA-256, 제목·요소·청크 수, `read_table_grid`가 남긴 WARNING)로 78405f5를 측정하고, together10이 같은 스크립트로 측정한 0f77587 출력과 맞댔다. 0f77587과 b4ee674 사이에 src 변경은 없다(`git diff --stat 0f77587 b4ee674 -- src`가 빈 출력).
 
 | 표본 | 오류 문서 | 끔 필드가 다른 문서 |
 |---|---|---|
@@ -133,12 +133,12 @@ together10의 세 점검 스크립트를 이 worktree와 6차 회사 자료(2026
 ## 범위 밖 영향
 
 - 예전 호환 판으로 만든 서식(`text_layer`가 빈 값이거나 `<div class="tl">`)은 이제 docparse 모양 글 층(`ln fit` 줄)으로 그려진다. 이전 판의 쪽 HTML에 있던 `<svg class="text-lines">`와 그 줄 모양(`<text x y font-size data-source-paragraph>`)은 더 나오지 않는다.
-- `render_rea_page_html`은 빈 값 칸 WARNING(`data-band`·`data-end`)을 남기지 않는다. agent-w가 쪽 HTML을 만드는 동안 추출 로거의 경고를 센다면 그 수가 하나 준다.
+- `render_rea_page_html`은 빈 값 칸 WARNING(`data-band`·`data-end`)을 남기지 않는다. 호출 서비스가 쪽 HTML을 만드는 동안 추출 로거의 경고를 센다면 그 수가 하나 준다.
 - `HwpExtractor.extract_with_layout`은 이제 `document`로 호환 계층의 `ReadFile`을 받는다. 밖에서 만든 `document`는 전과 같이 미완성 호출이다.
 - docengine 엔진, `build_document`·`chunk_document`·`read_table_grid` 출력, docengine 뷰어와 검토 화면은 바뀌지 않았다(위 「전후 측정」).
 
 ## 확인하지 못한 것
 
-- 고친 뒤 agent-w 시험에서 두 건이 통과하는지. agent-w 시험은 회사에서만 돌 수 있다.
-- `docs/compat/mapping.md` 「6차 대조 뒤 보기 경로」 1~4번: docparse 글 층 svg의 `style`·`viewBox` 단위·장평 `transform`, 띠와 공백 자리 차이가 agent-w 화면에 주는 영향, docparse가 저장된 `text_layer`를 그대로 넣는지, docparse `read_hwp_view`가 `document`에 무엇을 넘기는지. 특히 agent-w 시험이 바꿔 끼운 메서드가 `document` 키워드를 받지 않으면 호환 계층의 호출은 `TypeError`로 끝난다.
+- 고친 뒤 호출 서비스 시험에서 두 건이 통과하는지. 호출 서비스 시험은 회사에서만 돌 수 있다.
+- `docs/compat/mapping.md` 「6차 대조 뒤 보기 경로」 1~4번: docparse 글 층 svg의 `style`·`viewBox` 단위·장평 `transform`, 띠와 공백 자리 차이가 호출 서비스 화면에 주는 영향, docparse가 저장된 `text_layer`를 그대로 넣는지, docparse `read_hwp_view`가 `document`에 무엇을 넘기는지. 특히 호출 서비스 시험이 바꿔 끼운 메서드가 `document` 키워드를 받지 않으면 호환 계층의 호출은 `TypeError`로 끝난다.
 - 장평이 1이 아닌 글자에서 rea-hwp가 넣는 `transform`을 호환 글 층은 넣지 않는다. 브라우저 글꼴 폭이 조판 폭과 달라 고르기 띠가 글자와 어긋나는 정도는 측정하지 않았다.

@@ -285,7 +285,7 @@ def test_report_gives_current_reasons_for_th41_th43_th81_th83() -> None:
     assert (
         thresholds["TH-81"]["reason"]
         == thresholds["TH-83"]["reason"]
-        == "docparse 0.4.0·agent-w 소스를 이 기계에서 볼 수 없다."
+        == "docparse 0.4.0·호출 서비스 소스를 이 기계에서 볼 수 없다."
     )
 
 

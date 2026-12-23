@@ -26,7 +26,7 @@
 
 | 코드 | 위치 | 출처 | 라이선스 |
 |---|---|---|---|
-| hwp5 읽기(OLE 컨테이너·레코드·복호화·문서 모델)와 한글 쪽 조판(장면·SVG·HTML·표·수식·기호) | `src/docengine/engines/hwp/binary/`, `src/docengine/engines/hwp_layout/`(원본 시험은 `tests/hwp_core/`에 두고 휠에는 넣지 않는다) | 같은 저자(김우헌)의 rea-hwp 0.2.22, 커밋 b81523f. `cli.py`는 옮기지 않았다 | MIT |
+| hwp5 읽기(OLE 컨테이너·레코드·복호화·문서 모델)와 한글 쪽 조판(장면·SVG·HTML·표·수식·기호) | `src/docengine/engines/hwp/binary/`, `src/docengine/engines/hwp_layout/`(원본 시험은 `tests/hwp_core/`에 두고 휠에는 넣지 않는다) | 같은 저자(woo)의 rea-hwp 0.2.22, 커밋 b81523f. `cli.py`는 옮기지 않았다 | MIT |
 | 열기 암호 키 유도, 글꼴 폭 표, 글자 폭 측정·문단 배치·표·쪽 배치·테두리·번호 매기기·각주 구분선 계산 | `binary`의 `crypto.py`·`models/controls.py`·`models/docinfo.py`, `hwp_layout`의 `borders.py`·`common.py`·`decor.py`·`forms.py`·`heads.py`·`layout.py`·`metrics.py`·`notes.py`·`objects.py`·`reflow.py`·`tables.py`(rea-hwp가 rhwp에서 옮기거나 따라 다시 쓴 부분) | rhwp(https://github.com/edwardkim/rhwp, Copyright (c) 2025-2026 Edward Kim) | MIT |
 | 한글 기본 금칙 문자 표, 줄 나눔 흉내, 제목 셀 속성 읽기 | `binary`의 `models/controls.py`, `hwp_layout`의 `reflow.py`·`metrics.py`(rea-hwp가 kordoc에서 옮긴 부분) | kordoc(https://github.com/chrisryugj/kordoc, Copyright (c) 2026 chrisryugj) | MIT |
 

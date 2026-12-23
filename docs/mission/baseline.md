@@ -8,29 +8,29 @@
 |---|---|
 | 기계 | 개발 기계(AMD Ryzen 5 8600G, CPU 6개, WSL2, 메모리 16GB). 기준 장비가 아니다 |
 | Python | 3.14.7(`uv sync --all-extras`로 만든 `.venv`) |
-| rea-hwp | 0.2.21, 커밋 cb266bb. `pyproject.toml`이 가리키는 `/home/kwh1019/.herdr/worktrees/rea-hwp/feat-docengine-anchors`가 2026-11-11 23:53에 지워져, 측정은 그 전에 `.venv`에 설치한 사본(편집 가능 설치가 아님)으로 했다. 사본의 `rea_hwp` 폴더는 `/home/kwh1019/proj/rea-hwp`(cb266bb)의 `src/rea_hwp`와 내용이 같다 |
+| rea-hwp | 0.2.21, 커밋 cb266bb. `pyproject.toml`이 가리키는 `/home/woo/.herdr/worktrees/rea-hwp/feat-docengine-anchors`가 2026-11-11 23:53에 지워져, 측정은 그 전에 `.venv`에 설치한 사본(편집 가능 설치가 아님)으로 했다. 사본의 `rea_hwp` 폴더는 `/home/woo/proj/rea-hwp`(cb266bb)의 `src/rea_hwp`와 내용이 같다 |
 | LibreOffice | Docker 이미지 `docengine-lo:26.2.6`(sha256:9a352964fff1) |
-| 정답·말뭉치 | `REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus`(H1). 오피스·ODL 자료는 `/home/kwh1019/.herdr/worktrees/docengine/night-2026-11-07/data`의 하위 폴더를 이 worktree의 `data/`에 연결해 읽었다 |
+| 정답·말뭉치 | `REA_HWP_CORPUS=/home/woo/tools/hwp-corpus`(H1). 오피스·ODL 자료는 `/home/woo/.herdr/worktrees/docengine/night-2026-11-07/data`의 하위 폴더를 이 worktree의 `data/`에 연결해 읽었다 |
 | 뷰어 | `viewer/dist`를 `npm ci && npm run build`로 먼저 빌드했다 |
 | 기계 부하 | 측정 시작 전에 다른 worktree의 pytest·bench가 없고 1분 부하가 1.5 아래로 2분 동안 머무는지 확인했다. 23:57부터 00:55까지 30초마다 117번 기록한 결과, 다른 worktree의 pytest·bench는 한 번도 잡히지 않았다. ODL과 md 측정 중에는 이 노드의 확인 작업(numfmt.pptx 한 건 채점, `check_xlsx.py`)을 함께 돌렸고, 1분 부하는 최대 6.08이었다. ODL·md 값은 시간 상한에 걸리지 않는 측정이다 |
 
-그 경로가 지워진 뒤로는 `uv run`이 환경을 다시 맞추려다 `Distribution not found` 오류로 멈췄다. 그래서 아래 명령의 `uv run --no-sync`는 다시 맞추지 않고 설치된 환경을 그대로 쓰게 하려고 붙였다. 측정 뒤 커밋 86624a0에서 rea-hwp 출처를 공개 저장소 커밋(`https://github.com/honeyuheony/rea-hwp`, rev cb266bb02cbb, 같은 0.2.21)으로 바꿨으므로, 지금은 `--no-sync` 없이 `uv sync --all-extras`와 `uv run`을 쓰면 된다.
+그 경로가 지워진 뒤로는 `uv run`이 환경을 다시 맞추려다 `Distribution not found` 오류로 멈췄다. 그래서 아래 명령의 `uv run --no-sync`는 다시 맞추지 않고 설치된 환경을 그대로 쓰게 하려고 붙였다. 측정 뒤 커밋 86624a0에서 rea-hwp 출처를 공개 저장소 커밋(`<rea-hwp 저장소>`, rev cb266bb02cbb, 같은 0.2.21)으로 바꿨으므로, 지금은 `--no-sync` 없이 `uv sync --all-extras`와 `uv run`을 쓰면 된다.
 
 ## 시험
 
 | 검사 | 결과 | 명령 |
 |---|---|---|
-| 전체 pytest | 1,831 통과, 실패 0, 건너뜀 0(7분 7초) | `REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus DOCENGINE_TEST_LO_IMAGE=docengine-lo:26.2.6 DOCENGINE_TEST_LO_COMMAND='docker run --rm --network none --user {uid}:{gid} -e HOME={workdir} -v {workdir}:{workdir} docengine-lo:26.2.6 timeout -k 5 {timeout} soffice' uv run pytest -q` |
-| 노드 검사 명령 | 1,827 통과, 건너뜀 4, ruff 통과 | `REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus uv run pytest -q && uv run ruff check src`. 건너뛴 4건은 위 두 환경 변수가 있을 때만 실제 LibreOffice로 도는 시험이다 |
+| 전체 pytest | 1,831 통과, 실패 0, 건너뜀 0(7분 7초) | `REA_HWP_CORPUS=/home/woo/tools/hwp-corpus DOCENGINE_TEST_LO_IMAGE=docengine-lo:26.2.6 DOCENGINE_TEST_LO_COMMAND='docker run --rm --network none --user {uid}:{gid} -e HOME={workdir} -v {workdir}:{workdir} docengine-lo:26.2.6 timeout -k 5 {timeout} soffice' uv run pytest -q` |
+| 노드 검사 명령 | 1,827 통과, 건너뜀 4, ruff 통과 | `REA_HWP_CORPUS=/home/woo/tools/hwp-corpus uv run pytest -q && uv run ruff check src`. 건너뛴 4건은 위 두 환경 변수가 있을 때만 실제 LibreOffice로 도는 시험이다 |
 | ruff | 통과, `ruff format --check src tests` 239개 파일 그대로 | `uv run ruff check src` |
 | mypy | 113개 파일 문제 없음 | `uv run mypy src` |
 | 뷰어 인수 시험 | 16건 통과 | `cd viewer && npm run test:acceptance` |
 
 ## H1 548건(hwp5·hwpx)
 
-명령: `REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus uv run --no-sync docengine bench --corpus h1 --engine docengine --jobs 1 --baseline /home/kwh1019/proj/docengine/data/bench/h1-rea-hwp-0.2.13/report.json --out data/bench/h1-mission-b69d795`
+명령: `REA_HWP_CORPUS=/home/woo/tools/hwp-corpus uv run --no-sync docengine bench --corpus h1 --engine docengine --jobs 1 --baseline /home/woo/proj/docengine/data/bench/h1-rea-hwp-0.2.13/report.json --out data/bench/h1-mission-b69d795`
 
-보고서: `/home/kwh1019/proj/docengine-mission/integrate/data/bench/h1-mission-b69d795/report.json`(23:57~00:24, 1,585초). 비교 대상은 `/home/kwh1019/proj/docengine/data/bench/h1-night7-d749e80/report.json`이다.
+보고서: `/home/woo/proj/docengine-mission/integrate/data/bench/h1-mission-b69d795/report.json`(23:57~00:24, 1,585초). 비교 대상은 `/home/woo/proj/docengine/data/bench/h1-night7-d749e80/report.json`이다.
 
 | 척도 | d749e80 | b69d795 | 분자/분모(b69d795) |
 |---|---|---|---|
@@ -49,9 +49,9 @@
 
 ## 오피스 정답 112건(TH-05·06·07·12)
 
-명령: `REA_HWP_CORPUS=/home/kwh1019/proj/docengine-mission/integrate/data uv run --no-sync docengine bench --corpus o-office --engine docengine --jobs 3 --out data/bench/office-mission-b69d795`
+명령: `REA_HWP_CORPUS=/home/woo/proj/docengine-mission/integrate/data uv run --no-sync docengine bench --corpus o-office --engine docengine --jobs 3 --out data/bench/office-mission-b69d795`
 
-보고서: `/home/kwh1019/proj/docengine-mission/integrate/data/bench/office-mission-b69d795/report.json`(00:24~00:44, 1,189초). d749e80에서는 오피스 정답이 점수판에 없어 이 값을 재지 않았다. 그래서 비교 대상은 office-truth-scoring 명세의 최종 보고서 `/home/kwh1019/.herdr/worktrees/docengine/night-2026-11-07/data/bench/office-truth-final/report.json`(2026-11-10 03:01)이다.
+보고서: `/home/woo/proj/docengine-mission/integrate/data/bench/office-mission-b69d795/report.json`(00:24~00:44, 1,189초). d749e80에서는 오피스 정답이 점수판에 없어 이 값을 재지 않았다. 그래서 비교 대상은 office-truth-scoring 명세의 최종 보고서 `/home/woo/.herdr/worktrees/docengine/night-2026-11-07/data/bench/office-truth-final/report.json`(2026-11-10 03:01)이다.
 
 | 척도 | 몫 | office-truth-final | b69d795 | 기준 |
 |---|---|---|---|---|
@@ -84,9 +84,9 @@ TH-12 pptx 글자 원점 일치가 11글자 낮은 것은 이번 병합의 회�
 
 ## ODL 200건(PDF)
 
-명령: `DOCENGINE_OCR_MODEL_DIR=/home/kwh1019/proj/docengine/data/models/ocr uv run --no-sync python tools/measure_m2.py odl --out data/bench/odl-mission-b69d795`
+명령: `DOCENGINE_OCR_MODEL_DIR=/home/woo/proj/docengine/data/models/ocr uv run --no-sync python tools/measure_m2.py odl --out data/bench/odl-mission-b69d795`
 
-결과: `/home/kwh1019/proj/docengine-mission/integrate/data/bench/odl-mission-b69d795/odl.json`(변환 58.4초). 비교 대상은 m2 lane의 최종 측정(df4bbe7, 같은 명령)이다. 평가기는 `/home/kwh1019/proj/docengine/data/odl-bench`(opendataloader-bench 7af1d8f)이다.
+결과: `/home/woo/proj/docengine-mission/integrate/data/bench/odl-mission-b69d795/odl.json`(변환 58.4초). 비교 대상은 m2 lane의 최종 측정(df4bbe7, 같은 명령)이다. 평가기는 `/home/woo/proj/docengine/data/odl-bench`(opendataloader-bench 7af1d8f)이다.
 
 | 척도 | df4bbe7 | b69d795 | 기준 |
 |---|---|---|---|
@@ -101,7 +101,7 @@ TH-12 pptx 글자 원점 일치가 11글자 낮은 것은 이번 병합의 회�
 
 ## md 본문 보존(REQ-PAR-033)
 
-명령: `cd /home/kwh1019/proj/docengine-mission/integrate && uv run --no-sync python understand_all.py`. `understand_all.py`는 m1 lane이 79359be를 측정할 때 쓴 스크립트다(원본은 `/tmp/claude-1000/-home-kwh1019--herdr-worktrees-docengine-night7-m1/7f938436-b5e3-449f-a50a-e661747b64c5/scratchpad/understand_all.py`이며, 고치지 않고 복사해 실행했다). H1 문서 가운데 16,384쪽 문서를 뺀 547건을 각각 `api.chunk`로 청크로 나누고, 청크 글을 markdown-it으로 다시 읽어 세운 글자 수를 문서 모델의 본문 글자 수와 비교한다. 자동 번호와 반복되는 표 머리글은 허용 글자로 뺀다. 판정 도우미 함수는 `tests/acceptance/test_req_par_030_chunks.py`의 것을 그대로 쓴다.
+명령: `cd /home/woo/proj/docengine-mission/integrate && uv run --no-sync python understand_all.py`. `understand_all.py`는 m1 lane이 79359be를 측정할 때 쓴 스크립트다(원본은 `/tmp/claude-1000/-home-woo--herdr-worktrees-docengine-night7-m1/7f938436-b5e3-449f-a50a-e661747b64c5/scratchpad/understand_all.py`이며, 고치지 않고 복사해 실행했다). H1 문서 가운데 16,384쪽 문서를 뺀 547건을 각각 `api.chunk`로 청크로 나누고, 청크 글을 markdown-it으로 다시 읽어 세운 글자 수를 문서 모델의 본문 글자 수와 비교한다. 자동 번호와 반복되는 표 머리글은 허용 글자로 뺀다. 판정 도우미 함수는 `tests/acceptance/test_req_par_030_chunks.py`의 것을 그대로 쓴다.
 
 00:44~00:55(649초)에 측정했다. 비교 대상은 m1 lane의 79359be 측정이다.
 

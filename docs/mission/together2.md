@@ -31,7 +31,7 @@
 |---|---|
 | 기계 | 개발 기계(AMD Ryzen 5 8600G, CPU 6개, WSL2, 메모리 16GB). 기준 장비가 아니다 |
 | 환경 | `uv sync --all-extras`, `viewer`는 `npm ci && npm run build` |
-| 자료 | `/home/kwh1019/.herdr/worktrees/docengine/night-2026-11-07/data`의 하위 항목(`requirements-rev135.txt` 포함)을 이 worktree의 `data/`에 기호 링크로 연결했다. 결과는 이 worktree의 실제 폴더 `data/bench`에만 썼다 |
+| 자료 | `/home/woo/.herdr/worktrees/docengine/night-2026-11-07/data`의 하위 항목(`requirements-rev135.txt` 포함)을 이 worktree의 `data/`에 기호 링크로 연결했다. 결과는 이 worktree의 실제 폴더 `data/bench`에만 썼다 |
 | LibreOffice | Docker 이미지 `docengine-lo:26.2.6`(sha256:9a352964fff1) |
 | 기계 부하 | 다른 작업자는 돌지 않았다. H1은 측정 스크립트가 1분 부하가 1.5 아래로 2분(10초 간격 12번 연속) 머문 뒤 시작했다(10:13:58 시작 때 1.18, 측정 중 30초마다 기록한 최대 2.92). 전체 pytest 전에는 사용 가능한 메모리 10GB를 확인했다 |
 
@@ -41,10 +41,10 @@
 
 | 검사 | 결과 | 명령 |
 |---|---|---|
-| 전체 pytest(말뭉치·LibreOffice 있음) | 2,221 통과, 실패 0, 건너뜀 4(모두 계약 JSON 전용 시험), xfail 6(14분 0초). 표지 전에는 2,221 통과·건너뜀 3·xfail 6이었고, 늘어난 건너뜀 1건은 e4e8d0a에서 더한 계약 JSON 전용 시험이다 | `REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus DOCENGINE_TEST_LO_IMAGE=docengine-lo:26.2.6 DOCENGINE_TEST_LO_COMMAND='docker run --rm --network none --user {uid}:{gid} -e HOME={workdir} -v {workdir}:{workdir} docengine-lo:26.2.6 timeout -k 5 {timeout} soffice' uv run pytest -q -rs` |
-| 전체 pytest(말뭉치 없음) | 1,818 통과, 실패 0, 오류 0, 건너뜀 411(말뭉치 403, LibreOffice 6, 계약 JSON 2), xfail 2(3분 39초) | `REA_HWP_CORPUS=/home/kwh1019/nonexistent-corpus uv run pytest -q -rs` |
-| 계약 기준 시험 | 45 통과, xfail 6(`test_req_cmp_002_contract_signatures.py`와 `test_req_cmp_005_agentw_call_shapes.py`) | `DOCPARSE_CONTRACT_JSON=<회사에서 받은 추출 JSON, 저장소 밖> REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus uv run pytest -q <두 파일>` |
-| 호출 모양 시험 | 17 통과, xfail 6 | `uv run pytest -q tests/acceptance/test_req_cmp_005_agentw_call_shapes.py` |
+| 전체 pytest(말뭉치·LibreOffice 있음) | 2,221 통과, 실패 0, 건너뜀 4(모두 계약 JSON 전용 시험), xfail 6(14분 0초). 표지 전에는 2,221 통과·건너뜀 3·xfail 6이었고, 늘어난 건너뜀 1건은 e4e8d0a에서 더한 계약 JSON 전용 시험이다 | `REA_HWP_CORPUS=/home/woo/tools/hwp-corpus DOCENGINE_TEST_LO_IMAGE=docengine-lo:26.2.6 DOCENGINE_TEST_LO_COMMAND='docker run --rm --network none --user {uid}:{gid} -e HOME={workdir} -v {workdir}:{workdir} docengine-lo:26.2.6 timeout -k 5 {timeout} soffice' uv run pytest -q -rs` |
+| 전체 pytest(말뭉치 없음) | 1,818 통과, 실패 0, 오류 0, 건너뜀 411(말뭉치 403, LibreOffice 6, 계약 JSON 2), xfail 2(3분 39초) | `REA_HWP_CORPUS=/home/woo/nonexistent-corpus uv run pytest -q -rs` |
+| 계약 기준 시험 | 45 통과, xfail 6(`test_req_cmp_002_contract_signatures.py`와 `test_req_cmp_005_caller_call_shapes.py`) | `DOCPARSE_CONTRACT_JSON=<회사에서 받은 추출 JSON, 저장소 밖> REA_HWP_CORPUS=/home/woo/tools/hwp-corpus uv run pytest -q <두 파일>` |
+| 호출 모양 시험 | 17 통과, xfail 6 | `uv run pytest -q tests/acceptance/test_req_cmp_005_caller_call_shapes.py` |
 | 계약 signatures | 통과 30, 결함 0, 검사불가 0 | `uv run python tools/check_compat.py signatures --reference-json <같은 JSON>` |
 | 뷰어 인수 시험 | 16 통과, 실패 0 | `npm --prefix viewer run test:acceptance` |
 | ruff | `ruff check src tests` 통과, `ruff format --check src tests` 285개 파일 그대로 | `uv run ruff check src tests` |
@@ -56,7 +56,7 @@
 
 ### H1 548건(hwp5·hwpx)
 
-명령: `REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus uv run docengine bench --corpus h1 --engine docengine --jobs 1 --baseline /home/kwh1019/proj/docengine/data/bench/h1-rea-hwp-0.2.13/report.json --out data/bench/h1-together2-d378758`(10:13~10:40). d378758의 `src`는 bd9197d·49dcaeb와 같다.
+명령: `REA_HWP_CORPUS=/home/woo/tools/hwp-corpus uv run docengine bench --corpus h1 --engine docengine --jobs 1 --baseline /home/woo/proj/docengine/data/bench/h1-rea-hwp-0.2.13/report.json --out data/bench/h1-together2-d378758`(10:13~10:40). d378758의 `src`는 bd9197d·49dcaeb와 같다.
 
 | 척도 | 6c0abcc(r2) | 이 노드 | 분자/분모 |
 |---|---|---|---|
@@ -72,7 +72,7 @@
 
 ### 오피스 정답 112건(TH-05·06·07·12)
 
-명령: `REA_HWP_CORPUS=/home/kwh1019/proj/docengine-mission/together2/data uv run docengine bench --corpus o-office --engine docengine --jobs 3 --out data/bench/office-together2-d378758`(1,168초)
+명령: `REA_HWP_CORPUS=/home/woo/proj/docengine-mission/together2/data uv run docengine bench --corpus o-office --engine docengine --jobs 3 --out data/bench/office-together2-d378758`(1,168초)
 
 | 척도 | 몫 | 6c0abcc | 이 노드 | 기준 |
 |---|---|---|---|---|
@@ -103,7 +103,7 @@
 
 ### ODL 200건(PDF)
 
-명령: `DOCENGINE_OCR_MODEL_DIR=/home/kwh1019/proj/docengine/data/models/ocr uv run python tools/measure_m2.py odl --out data/bench/odl-together2-49dcaeb`(변환 61.0초)
+명령: `DOCENGINE_OCR_MODEL_DIR=/home/woo/proj/docengine/data/models/ocr uv run python tools/measure_m2.py odl --out data/bench/odl-together2-49dcaeb`(변환 61.0초)
 
 | 척도 | 6c0abcc | 이 노드 |
 |---|---|---|
@@ -118,7 +118,7 @@
 
 ### md 본문 보존(REQ-PAR-033)
 
-명령: `cd /home/kwh1019/proj/docengine-mission/together2 && PYTHONPATH=tests REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus uv run python <scratchpad>/md/understand_all.py`(629초). `understand_all.py`는 기준선부터 써 온 측정 스크립트를 고치지 않고 복사한 사본이다(sha256 앞 16자리 a4394de0bd9ff38e). review-fixes 뒤로 판정 도우미가 든 시험 파일이 `tests/external_inputs.py`를 import하므로 `PYTHONPATH=tests`를 더했다.
+명령: `cd /home/woo/proj/docengine-mission/together2 && PYTHONPATH=tests REA_HWP_CORPUS=/home/woo/tools/hwp-corpus uv run python <scratchpad>/md/understand_all.py`(629초). `understand_all.py`는 기준선부터 써 온 측정 스크립트를 고치지 않고 복사한 사본이다(sha256 앞 16자리 a4394de0bd9ff38e). review-fixes 뒤로 판정 도우미가 든 시험 파일이 `tests/external_inputs.py`를 import하므로 `PYTHONPATH=tests`를 더했다.
 
 | 척도 | 6c0abcc | 이 노드 |
 |---|---|---|
@@ -132,7 +132,7 @@
 
 ### 성능 TH-51·53
 
-명령: `REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus uv run docengine perf --corpus h1 --samples 30 --repeats 5 --seed 0 --only TH-51,TH-53 --out data/bench/perf-together2-49dcaeb`(같은 명령으로 `-r2`, `-r3`도 측정)
+명령: `REA_HWP_CORPUS=/home/woo/tools/hwp-corpus uv run docengine perf --corpus h1 --samples 30 --repeats 5 --seed 0 --only TH-51,TH-53 --out data/bench/perf-together2-49dcaeb`(같은 명령으로 `-r2`, `-r3`도 측정)
 
 | 척도 | 기준 | 6c0abcc | 이 노드 1·2·3회 |
 |---|---|---|---|
@@ -204,11 +204,11 @@ md·flatten·chunk는 `api.parse`를 거치므로 엔진 검사에서 멈춘다.
 
 ### hwpx
 
-`api.parse("/home/kwh1019/tools/hwp-corpus/_clones/hwpjs/legacy/rust/documents/docs/public/demo/noori.hwpx")` → `MISSING_COMPONENT: hwpx 형식의 주 엔진이 설치되지 않았다`.
+`api.parse("/home/woo/tools/hwp-corpus/_clones/hwpjs/legacy/rust/documents/docs/public/demo/noori.hwpx")` → `MISSING_COMPONENT: hwpx 형식의 주 엔진이 설치되지 않았다`.
 
 ## together.md 대비 요약
 
-| 묶음 | 비교 대상 | 낮아진 값 | 보고서(`/home/kwh1019/proj/docengine-mission/together2/data/bench` 아래) |
+| 묶음 | 비교 대상 | 낮아진 값 | 보고서(`/home/woo/proj/docengine-mission/together2/data/bench` 아래) |
 |---|---|---|---|
 | 시험 | 6c0abcc | 없음(2,221 통과, 실패 0). 말뭉치 없는 경로도 실패 0 | - |
 | H1 548건 | 6c0abcc r2 | 없음(문서 548건 값이 모두 같음) | `h1-together2-d378758/report.json` |

@@ -16,7 +16,7 @@ docengine은 문서를 읽어 쪽 보기와 LLM·검색용 파싱 출력을 내�
 | 서비스 코드 | 그대로 | 그대로 |
 | 대상 환경 | | CPython 3.12, 리눅스 x86_64, glibc 2.28 이상 |
 
-근거는 다음과 같다. docengine wheel의 메타데이터에는 필수 의존 줄(`Requires-Dist`에 조건이 없는 줄)이 없고, olefile·cryptography는 선택 설치 묶음 `hwp`에 걸려 있다(cryptography는 `server`에도 걸려 있다). wheel 안의 최상위 패키지는 `docengine`과 `docparse` 둘이다(`pyproject.toml`의 `[tool.uv.build-backend] module-name`). rea-hwp 두 버전의 의존 패키지는 공개 저장소 github.com/honeyuheony/rea-hwp의 `pyproject.toml`(0.2.13은 커밋 ac6afc7, 0.2.22는 b81523f)에서 비교했다.
+근거는 다음과 같다. docengine wheel의 메타데이터에는 필수 의존 줄(`Requires-Dist`에 조건이 없는 줄)이 없고, olefile·cryptography는 선택 설치 묶음 `hwp`에 걸려 있다(cryptography는 `server`에도 걸려 있다). wheel 안의 최상위 패키지는 `docengine`과 `docparse` 둘이다(`pyproject.toml`의 `[tool.uv.build-backend] module-name`). rea-hwp 두 버전의 의존 패키지는 공개 저장소 <rea-hwp 저장소>의 `pyproject.toml`(0.2.13은 커밋 ac6afc7, 0.2.22는 b81523f)에서 비교했다.
 
 ## 2. 들여오기
 
@@ -25,7 +25,7 @@ docengine은 문서를 읽어 쪽 보기와 LLM·검색용 파싱 출력을 내�
 인터넷이 되는 기계에 docengine 저장소를 내려받은 뒤 그 작업 폴더(checkout)에서 묶음 폴더를 만든다. 이 명령을 실행하려면 Python 3.12와 [uv](https://docs.astral.sh/uv/)가 설치되어 있어야 한다.
 
 ```bash
-git clone https://github.com/honeyuheony/docengine
+git clone <docengine 저장소>
 cd docengine
 uv sync --all-extras --python 3.12
 uv run python tools/build_offline_bundle.py --out docengine-bundle

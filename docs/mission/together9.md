@@ -1,9 +1,9 @@
 # mission-14 together9 노드: 아홉 번째 묶음을 합친 커밋의 시험·재측정
 
-`mission/together9`는 51650cc(여덟 번째 묶음까지 합친 커밋에 기록과 README 시험 절 한 줄을 더한 커밋)에서 갈라진 브랜치다. 여기에 아홉 번째 묶음의 노드 두 브랜치를 `git merge --no-ff`로 합쳤다. 두 노드는 모두 docparse 0.4.0 호환 계층(`src/docparse`, 사내 모듈 agent-w가 쓰는 docparse 0.4.0을 코드 수정 없이 갈아 끼우려고 만든 계층)만 바꿨고, docengine 엔진은 바꾸지 않았다.
+`mission/together9`는 51650cc(여덟 번째 묶음까지 합친 커밋에 기록과 README 시험 절 한 줄을 더한 커밋)에서 갈라진 브랜치다. 여기에 아홉 번째 묶음의 노드 두 브랜치를 `git merge --no-ff`로 합쳤다. 두 노드는 모두 docparse 0.4.0 호환 계층(`src/docparse`, 사내 모듈 호출 서비스가 쓰는 docparse 0.4.0을 코드 수정 없이 갈아 끼우려고 만든 계층)만 바꿨고, docengine 엔진은 바꾸지 않았다.
 
-- viewpath9: agent-w가 저장해 둔 rea 서식(`build_rea_layout`이 만든 형식 2 dict)을 쪽 HTML로 내는 `render_rea_page_html`을 고쳤다. 쪽 div가 `<div data-page="N"`으로 시작하고, 저장된 서식의 `format` 키가 2가 아니면 `VersionMismatchError`를 낸다. `docparse_version`은 비교하지 않는다.
-- compatfix9: `importlib.metadata.version("docparse")`와 rea 서식의 `docparse_version`이 docparse와 같은 `0.4.0`을 내고, docengine 판은 새 함수 `docparse.engine_version()`으로 얻는다. 읽지 못한 `.pdf`·`.pptx`·`.xlsx` 파일은 `FormatNotInstalledError`를 낸다(agent-w는 이를 부품 없음 사유로 옮긴다). 표 칸 줄마다 빈칸·U+00A0·U+3000 묶음을 빈칸 하나로 접고 앞뒤 빈칸을 걷는다(공백 글자뿐인 문단은 빈 줄로 둔다).
+- viewpath9: 호출 서비스가 저장해 둔 rea 서식(`build_rea_layout`이 만든 형식 2 dict)을 쪽 HTML로 내는 `render_rea_page_html`을 고쳤다. 쪽 div가 `<div data-page="N"`으로 시작하고, 저장된 서식의 `format` 키가 2가 아니면 `VersionMismatchError`를 낸다. `docparse_version`은 비교하지 않는다.
+- compatfix9: `importlib.metadata.version("docparse")`와 rea 서식의 `docparse_version`이 docparse와 같은 `0.4.0`을 내고, docengine 판은 새 함수 `docparse.engine_version()`으로 얻는다. 읽지 못한 `.pdf`·`.pptx`·`.xlsx` 파일은 `FormatNotInstalledError`를 낸다(호출 서비스는 이를 부품 없음 사유로 옮긴다). 표 칸 줄마다 빈칸·U+00A0·U+3000 묶음을 빈칸 하나로 접고 앞뒤 빈칸을 걷는다(공백 글자뿐인 문단은 빈 줄로 둔다).
 
 합칠 때 글 충돌은 compatfix9를 합칠 때 `docs/compat/mapping.md`의 「5차 대조 뒤」 확인 목록 자리에서 났다. 두 노드가 같은 자리에 각자 절을 더했고, 두 절을 모두 살렸다. 코드가 맞닿는 곳은 rea 서식의 판 문자열과 format 검사 한 곳이고, 합친 코드에서 기대대로 맞물렸다. 합친 커밋 뒤에는 이 기록과 README를 더했고, 공개 저장소 점검에서 찾은 회사 쪽 내부 이름을 시험 함수 이름·독스트링·문서에서 뺐다(아래 「공개 저장소 점검」). 측정 값은 합친 커밋 0bbf869에서 쟀고, 이름을 뺀 뒤의 코드는 전체 pytest로 다시 확인했다.
 
@@ -26,13 +26,13 @@ viewpath9는 「5차 대조 뒤 서식 보기 경로」(비교 방식, 오류 �
 
 ### 2. rea 서식 판 문자열과 format 검사(viewpath9의 `render_rea.py`, compatfix9의 `_distribution.py`)
 
-viewpath9는 예전 docparse가 만든 서식도 agent-w가 그대로 내야 한다는 회사 대조 기록을 근거로 `docparse_version`을 비교하지 않고 `format` 키만 본다. compatfix9로 `build_rea_layout`이 적는 `docparse_version`이 `1.0.0.dev0+docengine.<판>`에서 `0.4.0`으로 바뀌었다. 두 변경이 만나는 경우를 합친 측정 사본에서 말뭉치 d01(`143E433F503322BD33.hwp`)로 만든 서식으로 확인했다(`data/bench/together9/interplay.py`, 출력 `interplay-0bbf869.out`).
+viewpath9는 예전 docparse가 만든 서식도 호출 서비스가 그대로 내야 한다는 회사 대조 기록을 근거로 `docparse_version`을 비교하지 않고 `format` 키만 본다. compatfix9로 `build_rea_layout`이 적는 `docparse_version`이 `1.0.0.dev0+docengine.<판>`에서 `0.4.0`으로 바뀌었다. 두 변경이 만나는 경우를 합친 측정 사본에서 말뭉치 d01(`143E433F503322BD33.hwp`)로 만든 서식으로 확인했다(`data/bench/together9/interplay.py`, 출력 `interplay-0bbf869.out`).
 
 | 경우 | 결과 |
 |---|---|
 | 새로 만든 서식 | `format` 2, `docparse_version` `0.4.0`. 쪽 HTML 표지 `<div data-page="1"`이 쪽 수(1)만큼 있다 |
 | 같은 판(`0.4.0`)이고 `format`이 1·3 | `VersionMismatchError(found=1 또는 3, minimum="2")` |
-| 같은 판이고 `format`이 문자열 `"2"` | `VersionMismatchError(found="2")`. 비교가 `!=`라 형까지 본다. JSON으로 저장했다 읽은 서식은 정수 2이므로 agent-w 경로에는 걸리지 않는다(추론) |
+| 같은 판이고 `format`이 문자열 `"2"` | `VersionMismatchError(found="2")`. 비교가 `!=`라 형까지 본다. JSON으로 저장했다 읽은 서식은 정수 2이므로 호출 서비스 경로에는 걸리지 않는다(추론) |
 | `docparse_version`이 compatfix9 전 값(`1.0.0.dev0+docengine.0.1.0`)이나 `0.3.0`이고 `format` 2 | 쪽 HTML을 내고, 지금 서식으로 낸 HTML과 같다 |
 | `format` 키가 없음 | 쪽 HTML을 낸다(viewpath9가 기존 시험 때문에 남긴 동작) |
 
@@ -255,10 +255,10 @@ together8과의 문서 단위 대조(`data/bench/together9/pq-compare.out`, toge
 
 | 찾은 것 | 있던 곳 | 고친 커밋 |
 |---|---|---|
-| agent-w 내부 시험 이름과 앞부분 45자 안팎이 같은 시험 함수 이름 둘 | viewpath9 시험 파일, viewpath9.md, 이 문서 | 616fd8b(시험 이름을 우리 동작으로 바꿈, 단언 그대로), 7a28e8b |
-| agent-w 시험 이름 둘(표 칸 시험, 표 격자 입력 시험)과 agent-w 사유 값 둘(부품 없음, 깨진 문서) | mapping.md, compatfix9.md, 이 문서 | 7a28e8b(서술로 바꿈. 우리 예외 이름과 `code` 값은 그대로) |
+| 호출 서비스 내부 시험 이름과 앞부분 45자 안팎이 같은 시험 함수 이름 둘 | viewpath9 시험 파일, viewpath9.md, 이 문서 | 616fd8b(시험 이름을 우리 동작으로 바꿈, 단언 그대로), 7a28e8b |
+| 호출 서비스 시험 이름 둘(표 칸 시험, 표 격자 입력 시험)과 호출 서비스 사유 값 둘(부품 없음, 깨진 문서) | mapping.md, compatfix9.md, 이 문서 | 7a28e8b(서술로 바꿈. 우리 예외 이름과 `code` 값은 그대로) |
 | docparse 비공개 함수 이름(칸 줄 다듬기) | 호환 계층 독스트링, 시험 함수 이름, mapping.md, compatfix9.md | 09dc2a4(독스트링·시험 이름), 7a28e8b(문서) |
-| agent-w 쪽 표 칸 열린 변 값 이름 | mapping.md, compatfix9.md, 이 문서 | 7a28e8b |
+| 호출 서비스 쪽 표 칸 열린 변 값 이름 | mapping.md, compatfix9.md, 이 문서 | 7a28e8b |
 
 고친 뒤 HEAD(7a28e8b) 기준으로 다시 돌린 결과다(`data/bench/together9/public-check-head2.json`, `internal-names-head2.out`).
 
@@ -283,7 +283,7 @@ together8과의 문서 단위 대조(`data/bench/together9/pq-compare.out`, toge
 
 ## 남은 것
 
-- 회사 31건과 agent-w 시험은 이 저장소에서 돌릴 수 없다. 서식 보기 경로 7건과 compatfix9의 6건이 회사 시험에서 풀렸는지, 칸 공백 다듬기가 31건 칸 글 완전 일치를 나쁘게 하지 않았는지는 확인하지 못했다. 확인할 항목은 `docs/compat/mapping.md` 「5차 대조 뒤 서식 보기 경로」와 「5차 대조 뒤 남은 항목」에 있다.
+- 회사 31건과 호출 서비스 시험은 이 저장소에서 돌릴 수 없다. 서식 보기 경로 7건과 compatfix9의 6건이 회사 시험에서 풀렸는지, 칸 공백 다듬기가 31건 칸 글 완전 일치를 나쁘게 하지 않았는지는 확인하지 못했다. 확인할 항목은 `docs/compat/mapping.md` 「5차 대조 뒤 서식 보기 경로」와 「5차 대조 뒤 남은 항목」에 있다.
 - 성능(TH-51·53), big_file 단독 실행, 검토 화면 캡처, Python 3.13 전체 pytest는 이번 범위가 아니어서 다시 재지 않았다. 이번 묶음은 엔진·뷰어·검토 화면 코드를 바꾸지 않았다.
 - xlsx 격자 보기 표시 문자열(`docs/specs/night-d04/check_xlsx.py`)은 다시 재지 않았다.
 - 측정 스크립트(`compare_bench.py`, `odl_run.py`, `md_fidelity.py`, `measure8.py`, `summary8.py`, `inversions.py`, `office_table.py`, `pq_compare.py`, `public_check.py`, compatfix9의 `measure_c2.py`·`hash_compare.py`·`chunk_diff.py`·`h1_cell_dump.py`·`h1_cell_compare.py`, 이 노드가 새로 쓴 `interplay.py`·`onoff_sets.py`·`rea_dump.py`·`rea_compare.py`)는 저장소에 넣지 않았다.
