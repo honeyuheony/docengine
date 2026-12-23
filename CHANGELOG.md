@@ -10,7 +10,7 @@
 
 ## 0.0.9 / 스키마 1.2 그대로
 
-- 식별 정보 정리: 소스·시험·문서와 오프라인 묶음에서 개인과 회사를 알 수 있는 이름을 지웠다. 저작권자 표기는 `woo`로, 이 저장소와 rea-hwp의 주소는 `<docengine 저장소>`·`<rea-hwp 저장소>`로, 기록 문서의 개발 기계 홈 경로 계정 이름은 `woo`로 바꿨다. 호환 계층을 부르는 사내 서비스는 주석과 문서에서 「호출 서비스」로, 시험 파일·시험 함수 이름에서 `caller`로 적는다(`tests/acceptance/test_req_cmp_005_caller_call_shapes.py`). 지난 git 이력은 고쳐 쓰지 않았다.
+- 정리: 소스의 주석·독스트링과 기록 문서 표현, `LICENSE`·`NOTICE`·`THIRD_PARTY.md`·README의 표기를 정리했다. 시험 파일 하나가 `tests/acceptance/test_req_cmp_005_caller_call_shapes.py`로 이름이 바뀌었고 시험 내용은 그대로다.
 - 출력: 변환 로직, 정본 스키마(`1.2`), 결과 판, `parse_signature`·`view_signature`는 그대로다. 7묶음 표본 108건의 서버 패키지 tar가 0.0.8과 바이트까지 같았다(LibreOffice가 변환 시각을 그리는 `customIndexedColors.xlsx` 한 건 제외). 바뀌는 값은 `GET /v1/health`의 `engine_version`(`0.0.9`)과 점검 보고서의 TH-81·TH-83 미측정 사유 문구다.
 - 오프라인 묶음: 구성은 0.0.8과 같다. 같은 날 다시 만든 0.0.8 묶음과 비교하면 docengine 휠, `requirements.txt`, `bundle.json`, `SHA256SUMS.txt`만 다르다. 상세 설명과 검증 기록은 `docs/release/0.0.9.md`에 있다.
 
