@@ -72,28 +72,28 @@ perl을 지운 기반에서도 빌드되는 이유와 방법은 다음과 같다
 docker build --network none \
   --build-arg INCLUDE_LIBREOFFICE=1 \
   --build-arg INCLUDE_OCR_MODELS=1 \
-  -t docengine-server:0.0.2-full \
+  -t docengine-server:0.1.0-full \
   docengine-server-bundle
 
 # 2) OCR 모델 제외(이미지 OCR 미사용 시)
 docker build --network none \
   --build-arg INCLUDE_LIBREOFFICE=1 \
   --build-arg INCLUDE_OCR_MODELS=0 \
-  -t docengine-server:0.0.2-no-ocr \
+  -t docengine-server:0.1.0-no-ocr \
   docengine-server-bundle
 
 # 3) LibreOffice 제외(오피스 쪽 보기 미사용 시, 흐름 보기 RENDER_DEGRADED로 동작)
 docker build --network none \
   --build-arg INCLUDE_LIBREOFFICE=0 \
   --build-arg INCLUDE_OCR_MODELS=1 \
-  -t docengine-server:0.0.2-no-lo \
+  -t docengine-server:0.1.0-no-lo \
   docengine-server-bundle
 
 # 4) 최소 구성(LibreOffice·OCR 모델 모두 제외)
 docker build --network none \
   --build-arg INCLUDE_LIBREOFFICE=0 \
   --build-arg INCLUDE_OCR_MODELS=0 \
-  -t docengine-server:0.0.2-minimal \
+  -t docengine-server:0.1.0-minimal \
   docengine-server-bundle
 
 # 5) perl을 지운 사내 기반 이미지로 전체 구성(1.2절)
@@ -101,7 +101,7 @@ docker build --network none \
   --build-arg BASE_IMAGE=<perl 없는 기반 이미지> \
   --build-arg INCLUDE_LIBREOFFICE=1 \
   --build-arg INCLUDE_OCR_MODELS=1 \
-  -t docengine-server:0.0.2-full \
+  -t docengine-server:0.1.0-full \
   docengine-server-bundle
 ```
 
@@ -186,7 +186,7 @@ docker run -d --name docengine-server \
   -e DOCENGINE_SERVER_JOB_STORE_MAX_BYTES=1073741824 \
   -e DOCENGINE_MEMORY_LIMIT_MIB=3584 \
   -e DOCENGINE_LOG_FORMAT=json \
-  docengine-server:0.0.2-full
+  docengine-server:0.1.0-full
 
 # 정상 종료(유예 시간은 drain_seconds 300초보다 긴 330초로 지정)
 docker stop -t 330 docengine-server
@@ -401,7 +401,7 @@ print(f"zombies={zombies} soffice={soffice}")
 
 ### 7.1 이미지 태그 규칙
 
-- `:latest` 태그를 쓰지 않는다. `docengine-server:<패키지 판>-<커밋 단축 SHA>-<구성>`(예: `docengine-server:0.0.2-bc83c1c-full`, `docengine-server:0.0.2-bc83c1c-no-lo`)처럼 불변 태그를 붙인다.
+- `:latest` 태그를 쓰지 않는다. `docengine-server:<패키지 판>-<커밋 단축 SHA>-<구성>`(예: `docengine-server:0.1.0-29aae3f-full`, `docengine-server:0.1.0-29aae3f-no-lo`)처럼 불변 태그를 붙인다.
 - 이전 운영 버전의 이미지는 되돌리기를 위해 사내 레지스트리와 호스트에 최소 직전 1~2판을 남겨 둔다.
 
 ### 7.2 정본 스키마 버전 변경과 재처리 판단(`api.needs_reprocess`)
