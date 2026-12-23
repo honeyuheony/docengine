@@ -1,5 +1,5 @@
 """docparse.chunk.merge. OKF 요소 목록을 docengine 요소로 되돌려 docengine 청크 규칙(docs/spec/chunk.md)으로 나눈다.
-그래서 agent-w가 dataclasses.replace로 고친 요소와 손으로 만든 문서도 그대로 나뉜다. 차이: docs/compat/mapping.md"""
+그래서 호출 서비스가 dataclasses.replace로 고친 요소와 손으로 만든 문서도 그대로 나뉜다. 차이: docs/compat/mapping.md"""
 
 import re
 from collections.abc import Callable, Iterable, Iterator

@@ -240,7 +240,7 @@ together4가 쓴 `understand_all.py`는 예전 기계의 임시 폴더에 있어
 |---|---|
 | 회사 자료와 31자 넘게 겹치는 문자열 | 겹친 줄은 있으나 회사 문장은 0곳이다. 겹친 조각은 이 저장소의 파일 경로(`src/docengine/engines/hwp/document.py`, `src/docengine/engines/worker.py`, `src/docengine/engines/__init__.py`, `tests/acceptance/test_req_eng_00…`, 계약 시험 파일 이름 둘), 공개 말뭉치 파일 이름 하나(`156636617_240617 2024년 5월 월간 수출입 현황(확정치).hwp`), 설치 명령 `uv sync --all-extras --python 3.12`다 |
 | 회사 대조 자료 폴더 경로 | 0줄 |
-| agent-w 내부 경로(`backend/`로 시작) | 0줄 |
+| 호출 서비스 내부 경로(`backend/`로 시작) | 0줄 |
 | 사내 저장소 커밋 값 | 0줄. 회사 자료에 나오는 16진 값과 같은 값은 cb266bb뿐이고, 이것은 공개 rea-hwp 저장소의 커밋이다(docengine이 고정했던 버전) |
 | docparse 소스 경로·줄 번호 | 0줄 |
 | 이 기계 절대 경로(`/home/`) | 새로 더한 파일·코드 줄 0줄. 커밋 메시지 4줄에 「/home/ 0줄」처럼 검사 결과를 적은 문구가 있고 경로는 아니다. 이미 있던 줄을 옮긴 것은 0줄 |
@@ -253,4 +253,4 @@ together4가 쓴 `understand_all.py`는 예전 기계의 임시 폴더에 있어
 - `numfmt.pptx`와 `customIndexedColors.xlsx`를 같은 시간대에 18f2f1f와 번갈아 다시 채점하지는 않았다. numfmt는 같은 PDF로 두 코드를 맞대어 코드 차이가 없음을 확인했다.
 - 성능의 쪽 이동 증가를 뷰어와 src 몫으로 정확히 나누지 못했다(위 「성능 TH-51·53」).
 - reahwp5 검토가 남긴 사소한 기록 문제(reahwp5.md 4절의 rea-hwp 가상환경 시험 수 756/757 표기)는 rea-hwp 가상환경이 이 노드에 없어 다시 세지 못했다.
-- 회사 31건과 agent-w 시험은 이 저장소에서 돌릴 수 없다. 이번 묶음은 `src/docparse`를 바꾸지 않았고, 계약 JSON 시험은 (가)에서 통과했다.
+- 회사 31건과 호출 서비스 시험은 이 저장소에서 돌릴 수 없다. 이번 묶음은 `src/docparse`를 바꾸지 않았고, 계약 JSON 시험은 (가)에서 통과했다.

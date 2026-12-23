@@ -328,4 +328,4 @@ taxii는 처음에 LibreOffice 명령 변수(`DOCENGINE_SOFFICE_COMMAND`)를 주
 - 흔들리는 문서 셋(`numfmt.pptx`, `customIndexedColors.xlsx`, `56644.xlsx`의 머리글 날짜)은 같은 시간대에 노드 코드와 번갈아 다시 채점하지 않았다. 값의 차이가 지난 기록의 흔들림 범위와 같은 문서에서만 났으므로 코드 차이로 보지 않았다.
 - hwpxhead7 기록 3.1절의 두 문단 제목 한계(첫 줄 「리포트의 제목」은 제목이 되지 않음)는 합친 코드에서도 그대로다. 엔진 제목 선택지를 켜도 `basicsReport`에는 둘째 줄만 제목으로 들어온다.
 - 측정 스크립트(`compare_bench.py`, `okf_tab.py`, `basics_heads.py`, `odl_run.py`, `md_fidelity.py`, `measure7.py`, `summary7.py`, `anchors.py`, `form_probe.py`, `capture.py`, `office_table.py`, `pq_compare.py`, `public_check.py`)는 저장소에 넣지 않았다. 지난 노드들의 스크립트는 노드 worktree와 검토 자료 폴더에서 찾아 경로만 바꿔 썼다.
-- 회사 31건과 agent-w 시험은 이 저장소에서 돌릴 수 없다. headopt7의 선택지는 기본값이 꺼짐이고 끈 출력이 3eac41b와 같으므로 회사 쪽 확인 항목은 headopt7.md와 `docs/compat/mapping.md`에 적힌 대로 남아 있다.
+- 회사 31건과 호출 서비스 시험은 이 저장소에서 돌릴 수 없다. headopt7의 선택지는 기본값이 꺼짐이고 끈 출력이 3eac41b와 같으므로 회사 쪽 확인 항목은 headopt7.md와 `docs/compat/mapping.md`에 적힌 대로 남아 있다.

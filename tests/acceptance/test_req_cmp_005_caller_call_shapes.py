@@ -1,7 +1,7 @@
-"""REQ-CMP-005: agent-w가 docparse 0.4.0을 부르는 모양 23개가 호환 계층에서도 docparse처럼 동작한다.
+"""REQ-CMP-005: 호출 서비스가 docparse 0.4.0을 부르는 모양 23개가 호환 계층에서도 docparse처럼 동작한다.
 
-호출 모양은 회사 대조 보고서(심층 리뷰 2.4절 표)의 「agent-w가 부르는 모양」 칸에서 표의 줄 차례대로 옮겼다.
-agent-w 코드와 파일은 옮기지 않았다. 회사가 쓴 호출 스크립트 자체는 받지 못했으므로 23개의 묶음은 표에서 다시 짰다.
+호출 모양은 회사 대조 보고서(심층 리뷰 2.4절 표)의 「호출 서비스가 부르는 모양」 칸에서 표의 줄 차례대로 옮겼다.
+호출 서비스 코드와 파일은 옮기지 않았다. 회사가 쓴 호출 스크립트 자체는 받지 못했으므로 23개의 묶음은 표에서 다시 짰다.
 기대값은 docparse 0.4.0의 실행 결과(같은 표의 「두 환경의 실행 결과」 칸)다. 아직 맞추지 못한 모양은 strict xfail로
 이유와 예상 오류를 적었다. 맞춰지면 strict라서 실패로 드러난다. 같은 이유가 docs/compat/mapping.md에 있다.
 """
@@ -48,7 +48,7 @@ def test_01_output_version_text_is_the_stored_parser_version() -> None:
 
 
 def test_02_installed_docparse_version_is_readable() -> None:
-    # agent-w는 이 판을 「docparse {판}」으로 기록만 하고 비교하지 않으므로 docparse와 같은 판을 낸다
+    # 호출 서비스는 이 판을 「docparse {판}」으로 기록만 하고 비교하지 않으므로 docparse와 같은 판을 낸다
     # (5차 회사 대조와 2026-12-03 운영자 결정).
     version = importlib.metadata.version("docparse")
 

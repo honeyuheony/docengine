@@ -1,6 +1,6 @@
-"""REQ-CMP-005: agent-w가 저장해 둔 rea 서식을 쪽 HTML로 낼 때의 쪽 표지와 서식 형식 확인.
+"""REQ-CMP-005: 호출 서비스가 저장해 둔 rea 서식을 쪽 HTML로 낼 때의 쪽 표지와 서식 형식 확인.
 
-agent-w는 쪽 HTML에서 `<div data-page="`를 세고, render_rea_page_html이 낸 VersionMismatchError를 다른 형식 서식의 거절로 받는다.
+호출 서비스는 쪽 HTML에서 `<div data-page="`를 세고, render_rea_page_html이 낸 VersionMismatchError를 다른 형식 서식의 거절로 받는다.
 근거와 추론한 부분: docs/mission/viewpath9.md
 """
 

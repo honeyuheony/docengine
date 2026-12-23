@@ -1,4 +1,4 @@
-"""REQ-CMP-005: agent-w가 부르는 서식 보기·추출기·평가·OKF 쓰기 호출이 계약 표본 출력의 구조(키 이름과 형)대로 값을 낸다.
+"""REQ-CMP-005: 호출 서비스가 부르는 서식 보기·추출기·평가·OKF 쓰기 호출이 계약 표본 출력의 구조(키 이름과 형)대로 값을 낸다.
 
 키 이름은 2차 계약 JSON의 sample.shapes에서 옮겼다. 뜻을 몰라 빈 값으로 둔 칸은 docs/compat/mapping.md에 있다.
 """
@@ -58,8 +58,8 @@ def test_rea_layout_has_the_contract_keys_and_one_page_per_document_page(layout:
 
 
 @pytest.mark.corpus
-def test_rea_layout_carries_the_docparse_version_agent_w_records(layout: dict) -> None:  # type: ignore[type-arg]
-    # 5차 회사 대조: agent-w가 기록하는 판은 docparse 0.4.0의 「0.4.0」이다.
+def test_rea_layout_carries_the_docparse_version_caller_records(layout: dict) -> None:  # type: ignore[type-arg]
+    # 5차 회사 대조: 호출 서비스가 기록하는 판은 docparse 0.4.0의 「0.4.0」이다.
     assert layout["docparse_version"] == "0.4.0"
 
 
@@ -166,7 +166,7 @@ def test_read_table_grid_tables_are_keyed_only_by_table_elements() -> None:
     assert set(grid.tables) == keys
 
 
-#: 빈 값 칸이 든 결과를 내는 호출 → WARNING에 들어갈 칸 이름. agent-w는 이 로거의 경고 수를 저장한다.
+#: 빈 값 칸이 든 결과를 내는 호출 → WARNING에 들어갈 칸 이름. 호출 서비스는 이 로거의 경고 수를 저장한다.
 EMPTY_FIELD_CALLS = {
     "docparse.extractor_for": (lambda folder: docparse.extractor_for(Path("보고서.hwp")), "strict"),
     "docparse.write_okf": (lambda folder: docparse.write_okf([CHUNK], folder), "tags"),
@@ -215,7 +215,7 @@ def test_table_grid_leaves_no_warning_and_table_shapes_leaves_one(caplog: pytest
     assert [message for message in gap_warnings(caplog) if "readable" in message] != []
 
 
-#: 파일 격자 추출기를 바꿔 끼운 결과. agent-w 경고 집계 시험은 없는 파일 이름으로 read_table_grid를 부르고, 이 메서드를 바꿔 끼우는 것으로 추론했다.
+#: 파일 격자 추출기를 바꿔 끼운 결과. 호출 서비스 경고 집계 시험은 없는 파일 이름으로 read_table_grid를 부르고, 이 메서드를 바꿔 끼우는 것으로 추론했다.
 SWAPPED_TABLE = Element(ElementKind.TABLE, 1, table=Table(1, 1, [Cell("바꿔 끼운 칸", 0, 0)]), source_paragraph="0:7")
 SWAPPED_LOOK = TableLook({(0, 0): CellLook("바꿔 끼운 칸", None, None, None, None, None, 40.0, 10.0, "CENTER")})
 

@@ -138,7 +138,7 @@
 Python 3.12 이상과 [uv](https://docs.astral.sh/uv/)가 필요하다.
 
 ```bash
-git clone https://github.com/honeyuheony/docengine
+git clone <docengine 저장소>
 cd docengine
 uv sync --all-extras
 ```

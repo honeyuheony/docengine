@@ -11,7 +11,7 @@ from typing import Any
 NAME = "docparse"
 
 
-#: docparse 0.4.0 계약 JSON의 docparse_version. agent-w는 이 판을 「docparse {판}」으로 기록만 하고 판 비교는 하지 않는다(5차 대조).
+#: docparse 0.4.0 계약 JSON의 docparse_version. 호출 서비스는 이 판을 「docparse {판}」으로 기록만 하고 판 비교는 하지 않는다(5차 대조).
 DOCPARSE_VERSION = "0.4.0"
 
 

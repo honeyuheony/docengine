@@ -125,7 +125,7 @@ docparse는 기본 출력에도 머리말·꼬리말 안 표를 머리말 제어
 |---|---|
 | 기계 | 개발 기계(AMD Ryzen 5 8600G, CPU 6개, WSL2, 메모리 16GB). 기준 장비가 아니다 |
 | 환경 | `uv sync --all-extras`, `viewer`는 `npm ci && npm run build` |
-| 자료 | `/home/kwh1019/.herdr/worktrees/docengine/night-2026-11-07/data`의 하위 항목을 이 worktree의 `data/`에 기호 링크로 연결했다. 결과는 이 worktree의 실제 폴더 `data/bench`에만 썼다 |
+| 자료 | `/home/woo/.herdr/worktrees/docengine/night-2026-11-07/data`의 하위 항목을 이 worktree의 `data/`에 기호 링크로 연결했다. 결과는 이 worktree의 실제 폴더 `data/bench`에만 썼다 |
 | LibreOffice | Docker 이미지 `docengine-lo:26.2.6`(sha256:9a352964fff1) |
 | 기계 부하 | 다른 프로젝트 작업이 같은 기계에서 돌았다. 측정 내내 1분 부하가 대체로 1.5~3이었다. 무거운 실행은 한 번에 하나만 돌렸다 |
 
@@ -133,8 +133,8 @@ docparse는 기본 출력에도 머리말·꼬리말 안 표를 머리말 제어
 
 | 검사 | 결과 | 명령 |
 |---|---|---|
-| 전체 pytest(말뭉치·LibreOffice·계약 JSON 있음, 9fd0efd) | 2,457 통과, 실패 0, 건너뜀 0, xfail 0(21분 2초) | `DOCPARSE_CONTRACT_JSON=<회사에서 받은 3차 추출 JSON, 저장소 밖> REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus DOCENGINE_TEST_LO_IMAGE=docengine-lo:26.2.6 DOCENGINE_TEST_LO_COMMAND='docker run --rm --network none --user {uid}:{gid} -e HOME={workdir} -v {workdir}:{workdir} docengine-lo:26.2.6 timeout -k 5 {timeout} soffice' uv run pytest -q -rs` |
-| 전체 pytest(말뭉치 없음, 9fd0efd) | 1,946 통과, 실패 0, 건너뜀 511(말뭉치 503, LibreOffice 6, 계약 JSON 2)(3분 44초) | `REA_HWP_CORPUS=/home/kwh1019/nonexistent-corpus uv run pytest -q -rs` |
+| 전체 pytest(말뭉치·LibreOffice·계약 JSON 있음, 9fd0efd) | 2,457 통과, 실패 0, 건너뜀 0, xfail 0(21분 2초) | `DOCPARSE_CONTRACT_JSON=<회사에서 받은 3차 추출 JSON, 저장소 밖> REA_HWP_CORPUS=/home/woo/tools/hwp-corpus DOCENGINE_TEST_LO_IMAGE=docengine-lo:26.2.6 DOCENGINE_TEST_LO_COMMAND='docker run --rm --network none --user {uid}:{gid} -e HOME={workdir} -v {workdir}:{workdir} docengine-lo:26.2.6 timeout -k 5 {timeout} soffice' uv run pytest -q -rs` |
+| 전체 pytest(말뭉치 없음, 9fd0efd) | 1,946 통과, 실패 0, 건너뜀 511(말뭉치 503, LibreOffice 6, 계약 JSON 2)(3분 44초) | `REA_HWP_CORPUS=/home/woo/nonexistent-corpus uv run pytest -q -rs` |
 | 뷰어 인수 시험 | 16 통과, 실패 0 | `npm --prefix viewer run test:acceptance` |
 | ruff | `ruff check src tests` 통과, `ruff format --check src tests` 300개 파일 그대로 | `uv run ruff check src tests` |
 | mypy | 143개 파일 문제 없음 | `uv run mypy src` |
@@ -147,7 +147,7 @@ docparse는 기본 출력에도 머리말·꼬리말 안 표를 머리말 제어
 
 ### H1 548건(hwp5·hwpx)
 
-명령: `REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus uv run docengine bench --corpus h1 --engine docengine --jobs 1 --baseline /home/kwh1019/proj/docengine/data/bench/h1-rea-hwp-0.2.13/report.json --out data/bench/h1-together4-27f075d`(22:59~23:26, 27분 9초)
+명령: `REA_HWP_CORPUS=/home/woo/tools/hwp-corpus uv run docengine bench --corpus h1 --engine docengine --jobs 1 --baseline /home/woo/proj/docengine/data/bench/h1-rea-hwp-0.2.13/report.json --out data/bench/h1-together4-27f075d`(22:59~23:26, 27분 9초)
 
 | 척도 | together3(a90e5e7) | 이 노드 | 분자/분모 |
 |---|---|---|---|
@@ -165,7 +165,7 @@ docparse는 기본 출력에도 머리말·꼬리말 안 표를 머리말 제어
 
 ### 오피스 정답 112건(TH-05·06·07·12)
 
-명령: `REA_HWP_CORPUS=/home/kwh1019/proj/docengine-mission/together4/data uv run docengine bench --corpus o-office --engine docengine --jobs 3 --out data/bench/office-together4-27f075d`(23:39~23:59, 20분 9초)
+명령: `REA_HWP_CORPUS=/home/woo/proj/docengine-mission/together4/data uv run docengine bench --corpus o-office --engine docengine --jobs 3 --out data/bench/office-together4-27f075d`(23:39~23:59, 20분 9초)
 
 이번에는 `govuk__UKGT_1.27.docx`(1,867쪽)도 LibreOffice 시간 상한에 걸리지 않았다(그리기 234.6초). 그래서 together3의 단독 채점 기록을 반영한 값(`report-ukgt-solo.json`)과 바로 비교했다.
 
@@ -198,7 +198,7 @@ docparse는 기본 출력에도 머리말·꼬리말 안 표를 머리말 제어
 
 ### ODL 200건(PDF)
 
-명령: `DOCENGINE_OCR_MODEL_DIR=/home/kwh1019/proj/docengine/data/models/ocr uv run python tools/measure_m2.py odl --out data/bench/odl-together4-27f075d`(변환 61.2초)
+명령: `DOCENGINE_OCR_MODEL_DIR=/home/woo/proj/docengine/data/models/ocr uv run python tools/measure_m2.py odl --out data/bench/odl-together4-27f075d`(변환 61.2초)
 
 | 척도 | together3 | 이 노드 |
 |---|---|---|
@@ -212,7 +212,7 @@ docparse는 기본 출력에도 머리말·꼬리말 안 표를 머리말 제어
 
 ### md 본문 보존(REQ-PAR-033)
 
-명령: `PYTHONPATH=tests REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus uv run python <scratchpad>/md/understand_all.py`(10분 43초). `understand_all.py`는 together2·together3과 같은 사본이다(sha256 앞 16자리 a4394de0bd9ff38e).
+명령: `PYTHONPATH=tests REA_HWP_CORPUS=/home/woo/tools/hwp-corpus uv run python <scratchpad>/md/understand_all.py`(10분 43초). `understand_all.py`는 together2·together3과 같은 사본이다(sha256 앞 16자리 a4394de0bd9ff38e).
 
 | 척도 | together3 | 이 노드 |
 |---|---|---|
@@ -226,7 +226,7 @@ docparse는 기본 출력에도 머리말·꼬리말 안 표를 머리말 제어
 
 ### 성능 TH-51·53
 
-명령: `REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus uv run docengine perf --corpus h1 --samples 30 --repeats 5 --seed 0 --only TH-51,TH-53 --out data/bench/perf-together4-27f075d`(같은 명령으로 `-r2`, `-r3`도 측정)
+명령: `REA_HWP_CORPUS=/home/woo/tools/hwp-corpus uv run docengine perf --corpus h1 --samples 30 --repeats 5 --seed 0 --only TH-51,TH-53 --out data/bench/perf-together4-27f075d`(같은 명령으로 `-r2`, `-r3`도 측정)
 
 | 척도 | 기준 | together3 1·2·3회 | 이 노드 1·2·3회 |
 |---|---|---|---|
@@ -248,7 +248,7 @@ docparse는 기본 출력에도 머리말·꼬리말 안 표를 머리말 제어
 | calls4: 칸 안 각주 50의 글 | 모두 칸 글 | 칸 글 24 + 풀리거나 펴진 문단의 줄 26, 각주마다 한 번(위 3번) |
 | calls4: d01 「구분」 칸 `height_pt` | 2.82 | 2.82 |
 | calls4: d04 선 종류 `DASH` · `DOT` | 1,237 · 0 | 1,237 · 0 |
-| calls4: agent-w 호출 모양 시험 | 23 통과 | 23 통과 |
+| calls4: 호출 서비스의 호출 모양 시험 | 23 통과 | 23 통과 |
 | tables4: d11 흔적 없음 · 조각 | 189 · 101 | 189 · 101 |
 | tables4: `read_table_grid` 출력 | 13건 모두 바뀌지 않음 | 13건 모두 calls4(bc6cf6f) 코드와 표 요소(번호·쪽·칸)·`tables`·그림 칸 자리가 같다. 다른 것은 제목 판정이 바뀐 6건(d02·d04·d07·d08·d10·d11)의 표 `section_path`와 d10의 `reading_order`뿐이다 |
 | headings4·tables4: 13건 값 | 아래 표 | 아래 표 |
@@ -310,17 +310,17 @@ docparse는 기본 출력에도 머리말·꼬리말 안 표를 머리말 제어
 
 ### 3차 보고서의 실패 원인 64건
 
-3차 대조에서 agent-w 시험 가운데 호환 계층에서만 실패한 64건을 보고서의 원인 분류대로 적는다. 「이번에 고침」은 이번 묶음(세 노드와 이 노드)이 규칙을 넣었다는 뜻이고, 회사 31건과 agent-w 시험으로는 아직 다시 재지 못했다.
+3차 대조에서 호출 서비스 시험 가운데 호환 계층에서만 실패한 64건을 보고서의 원인 분류대로 적는다. 「이번에 고침」은 이번 묶음(세 노드와 이 노드)이 규칙을 넣었다는 뜻이고, 회사 31건과 호출 서비스 시험으로는 아직 다시 재지 못했다.
 
 | 원인(건수) | 처리 | 지금 상태와 확인할 것 |
 |---|---|---|
 | `release_orphan_cell_pictures` 미완성 호출(33) | 이번에 고침 | 3차 규칙대로 동작하고 `build_document`가 정리 단계 끝에서 부른다. 33건이 이 호출을 지나 통과하는지, 다음 호출에서 멈추는지 본다 |
 | `docparse.layout.Layout()` 미완성 호출(4) | 이번에 고침 | 빈 dict 두 칸 `(tables, images)` dataclass다. 열쇠의 뜻은 확인하지 못했다 |
-| 문서 유형 양식 읽기 결과(5) | 그대로, 회사에서 확인할 것 | agent-w가 쓰는 비공개 이름 `outline._LIST_BREAK`가 호환 계층에 없다. 각주 줄 묶음과 `split_note_line` 새 규칙으로 결과가 달라지는지 다시 돌려 본다 |
+| 문서 유형 양식 읽기 결과(5) | 그대로, 회사에서 확인할 것 | 호출 서비스가 쓰는 비공개 이름 `outline._LIST_BREAK`가 호환 계층에 없다. 각주 줄 묶음과 `split_note_line` 새 규칙으로 결과가 달라지는지 다시 돌려 본다 |
 | 표 포착 결과(4) | 일부 | 표 서식을 원본 칸·글자 모양 기록에서 읽는다(`height_pt` 2.82, 선 종류 이름). 칸 문단 모양(`ParagraphStyle`)은 여전히 `None`이다 |
 | 절 경로·청크 수(4) | 일부, 회사에서 확인할 것 | 제목 판정을 스타일 이름과 개조식 묶음 규칙으로 바꾸고 선 없는 표를 풀었다. 기대한 제목이 경로에 드는지, 청크 수(9 대 4)가 맞는지 본다 |
 | 서식 보기 경로(7) | 일부 | 쪽 HTML이 `image_url`로 그림 `href`를 바꾸고 그림 파일 이름을 docparse 규칙으로 쓴다. 「쪽 수 0 대 9」, 409 거절, 옛 판 서식, `KeyError: 'items'` 2건, 색인 오류 1건은 근원 예외를 몰라 그대로다 |
-| `parser_version` 값(1) | 그대로, 회사에서 확인할 것 | 호환 계층은 `1.0.0.dev0+docengine.<판>`을 낸다(요구사항 정의서 13절). agent-w가 이 값을 어떻게 비교하는지 본다 |
+| `parser_version` 값(1) | 그대로, 회사에서 확인할 것 | 호환 계층은 `1.0.0.dev0+docengine.<판>`을 낸다(요구사항 정의서 13절). 호출 서비스가 이 값을 어떻게 비교하는지 본다 |
 | 표 격자 시험(3) | 일부 | 칸 안 각주를 표지 없는 칸 글로 넣고(칸 글의 줄바꿈 위치), 기본 출력에서 선 없는 행을 푼다(풀리는 틀 수 5 대 1). 문맥 수(15 대 14)는 원인을 모른다 |
 | 그 밖(3) | 그대로, 회사에서 확인할 것 | 추출기 메서드를 갈아 끼우는 시험 2건은 호환 계층 `read_table_grid`가 `HwpExtractor.extract_with_layout`을 거치지 않아서로 보인다(추정). 읽지 못하는 형식의 분류 1건은 원인을 모른다 |
 
@@ -351,14 +351,14 @@ docparse는 기본 출력에도 머리말·꼬리말 안 표를 머리말 제어
 |---|---|
 | 회사 자료 폴더 아래 파일을 저장소에 복사 | 없음(추가 줄에 회사 대조 자료 폴더 경로 0줄, 커밋한 파일에 회사 JSON·보고서 없음) |
 | 3차 보고서와 31자 넘게 겹치는 문자열 | 산문 5곳을 찾아 27f075d에서 고쳐 썼다. 남은 5줄은 계약에 있는 함수 이름과 시그니처(`docparse.outline.release_orphan_cell_pictures`, `Layout`·`Gradient`·`runs_for`의 시그니처)이고, 코드와 대응표가 그 이름을 그대로 써야 한다 |
-| agent-w 내부 파일 경로 | 0줄 |
+| 호출 서비스 내부 파일 경로 | 0줄 |
 | docparse 소스 경로·줄 번호 | 0줄 |
 | 사내 저장소 커밋 값 | 0줄 |
 | 깊은 상대 경로 | 깊은 상대 경로 없음 |
 
 ## 측정하지 못한 것
 
-- 회사 31건과 agent-w 시험은 이 저장소에서 돌릴 수 없다. 「이번에 고침」·「일부」 항목이 회사 결과에서도 맞는지는 4차 대조에서 확인해야 한다. 공개 말뭉치에 없는 18건(d13~d26, d28~d31)의 제목·표 수도 비교하지 못했다.
+- 회사 31건과 호출 서비스 시험은 이 저장소에서 돌릴 수 없다. 「이번에 고침」·「일부」 항목이 회사 결과에서도 맞는지는 4차 대조에서 확인해야 한다. 공개 말뭉치에 없는 18건(d13~d26, d28~d31)의 제목·표 수도 비교하지 못했다.
 - docengine 정본 제목·md 제목 블록·청크 수를 문서별로 적던 기록(together3의 `titles-*.jsonl`)은 다시 만들지 않았다. 이번 묶음은 `src/docengine`을 고치지 않았고(0줄), md 본문 보존 출력과 H1 채점 값이 문서별로 같아서 뺐다.
 - 오피스의 흔들리는 두 문서(`numfmt.pptx`, `customIndexedColors.xlsx`)를 같은 시간대에 병합 전 코드와 번갈아 다시 재지는 않았다. 두 문서의 값은 지난 묶음들이 같은 코드에서 본 범위 안이다.
 - 2번의 「1칸 행 그림의 `None`」은 docparse 출력 값이 없어 추론으로 남겼다. 3번의 「풀린 칸 제목이 거느린 각주」는 13건에 사례가 없어 출력으로 확인하지 못했다.

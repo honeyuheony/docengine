@@ -1,6 +1,6 @@
 # mission-9 hwpviews15 노드: hwp_views 한 번 조립, rea 글 층의 그림 OCR 글, 표 칸 안 그림 OCR 처리
 
-agent-w는 같은 hwp 문서에 `docparse.build_document`와 `docparse.read_hwp_view`(rea 서식과 표 격자)를 따로 부른다. 호출마다 문서를 다시 변환하고, 원본 기록에서 docparse 값(문단 기록 위치, 문단 스타일 이름, 각주 표지)을 다시 읽는 `hwp_source`도 호출마다 돈다. `hwp_source`는 엔진 요소 트리를 한 번 더 만드는 단계라 가볍지 않다. 또 rea 서식의 투명 글 층에는 그림 OCR 글이 들어가지 않아, 쪽 보기에서 그림 속 글을 찾을 수 없었다. 표 칸 안의 그림을 OCR로 읽으면 OCR 요소가 칸 안 1×1 상자 판정을 깨고, `picture_layout`으로 만든 OCR 표가 따로 표 요소로 나와 표 분류가 OCR 유무에 따라 달라졌다.
+호출 서비스는 같은 hwp 문서에 `docparse.build_document`와 `docparse.read_hwp_view`(rea 서식과 표 격자)를 따로 부른다. 호출마다 문서를 다시 변환하고, 원본 기록에서 docparse 값(문단 기록 위치, 문단 스타일 이름, 각주 표지)을 다시 읽는 `hwp_source`도 호출마다 돈다. `hwp_source`는 엔진 요소 트리를 한 번 더 만드는 단계라 가볍지 않다. 또 rea 서식의 투명 글 층에는 그림 OCR 글이 들어가지 않아, 쪽 보기에서 그림 속 글을 찾을 수 없었다. 표 칸 안의 그림을 OCR로 읽으면 OCR 요소가 칸 안 1×1 상자 판정을 깨고, `picture_layout`으로 만든 OCR 표가 따로 표 요소로 나와 표 분류가 OCR 유무에 따라 달라졌다.
 
 이 노드는 회사 요청 D3에 따라 세 가지를 더했다.
 
@@ -40,7 +40,7 @@ hwp_views(data, canonical, images, *, image_dir, document=True, rea=True, grid=T
 
 - `hwp_source(data)`를 한 번 부르고, OKF 문서 조립·rea 서식·표 격자가 그 결과를 나눠 쓴다. 기존 방식(`build_document` + `read_hwp_view`)은 `hwp_source`를 세 번 부르고 문서 변환도 두 번 한다.
 - rea 서식과 표 격자는 따로 `try`로 감싼다. 한쪽이 실패하면 그 결과는 `None`이고 `rea_error`·`grid_error`에 예외 클래스 이름만 남으며, 다른 쪽과 OKF 문서는 그대로 나온다. 원본 기록 읽기와 OKF 문서 조립의 오류는 그대로 올라간다.
-- `grid_warnings`는 표 격자를 만드는 동안 로거 `docparse.extractors.hwp.extract`(agent-w가 추출 경고 수를 세는 로거)에 남은 WARNING 수다. 그 동안만 세는 처리기를 붙였다 뗀다.
+- `grid_warnings`는 표 격자를 만드는 동안 로거 `docparse.extractors.hwp.extract`(호출 서비스가 추출 경고 수를 세는 로거)에 남은 WARNING 수다. 그 동안만 세는 처리기를 붙였다 뗀다.
 - `include_ocr_tables=False`(기본)면 그림 OCR 표(`method=ocr`)를 표 격자에서 따로 나오는 표 요소로 내지 않는다. OKF 문서에는 그대로 둔다. 칸 안 그림의 OCR 표는 칸 글 끝의 줄이 되므로(아래 「표 칸 안 그림 OCR」) 칸 글에 남는다.
 - `ocr_block_prefix`는 `document`에만 쓰고 표 격자에는 쓰지 않는다. 그림 하나의 OCR 글 가운데 처음 내는 글 요소(제목·문단) 앞에만 붙인다. OCR 표가 먼저 오면 그 뒤 첫 글 요소에 붙는다. 칸 글 끝 OCR 줄에서는 그림마다 첫 줄에 한 번 붙인다. 본문에 따로 나오는 OCR 표의 칸 글에는 붙이지 않는다.
 - 아래 「표 칸 안 그림 OCR」 규칙을 `document`와 `grid`에 켠다. 그래서 모델이 있고 표 칸 안 그림을 OCR로 읽은 문서는 `document`·`grid`의 그 칸 글이 `build_document`·`read_table_grid`와 다르다.
@@ -232,6 +232,6 @@ hwp_views(data, canonical, images, *, image_dir, document=True, rea=True, grid=T
 - hwp 파일을 처음부터 만드는 시험 자료는 만들지 못했다. 손으로 만든 정본과 공개 말뭉치 hwp, 모의 `PageOcr`로 같은 성질을 확인했다.
 - hwp_views 시험의 출발 커밋 RED는 import 오류다. 변이 19가지로 대신했다.
 - 37f4e63·dfa8c7d 뒤의 전체 pytest는 돌리지 않았다(지휘자 결정, 바뀐 곳의 시험 파일만).
-- 회사 표본으로 하는 실제 대조와 agent-w 시험은 회사가 0.0.2 휠로 한다.
+- 회사 표본으로 하는 실제 대조와 호출 서비스 시험은 회사가 0.0.2 휠로 한다.
 - (나)·(다) 검사와 macOS·Windows 실행은 하지 않았다. 새 코드는 표준 라이브러리(`logging`)와 기존 모듈만 쓰고 운영체제별 분기가 없다.
 - `picture_layout=True`로 만든 정본에서 hwp_views와 칸 OCR 표 줄을 H1 문서로 세지 않았다. OCR 표 처리는 손으로 만든 정본으로만 확인했다.

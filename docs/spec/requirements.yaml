@@ -1170,42 +1170,42 @@ requirements:
   acceptance: [AT]
   th: []
   milestone: m1
-  deferred: 호환 계층 구현은 docparse 0.4.0·agent-w 소스를 확보한 뒤 별도 계획으로 한다
+  deferred: 호환 계층 구현은 docparse 0.4.0·호출 서비스 소스를 확보한 뒤 별도 계획으로 한다
 - id: REQ-CMP-004
   section: '13'
-  summary: hwp의 source_paragraph 값과 쪽 HTML의 data-source-paragraph 속성은 docparse 0.4.0과 같은 형식·값을 갖는다. agent-w에 이미 저장된 청크·표 격자와 새 쪽 보기가 이 값으로 이어지기 때문이다.
+  summary: hwp의 source_paragraph 값과 쪽 HTML의 data-source-paragraph 속성은 docparse 0.4.0과 같은 형식·값을 갖는다. 호출 서비스에 이미 저장된 청크·표 격자와 새 쪽 보기가 이 값으로 이어지기 때문이다.
   acceptance: [AT]
   th: []
   milestone: m1
-  deferred: 호환 계층 구현은 docparse 0.4.0·agent-w 소스를 확보한 뒤 별도 계획으로 한다
+  deferred: 호환 계층 구현은 docparse 0.4.0·호출 서비스 소스를 확보한 뒤 별도 계획으로 한다
 - id: REQ-CMP-005
   section: '13'
-  summary: agent-w develop(bb014da4) backend 시험을 docparse 대신 호환 계층을 설치해 돌리면 실패가 0건이다. 품질이 나아져 기대값이 바뀐 시험은 목록으로 남기고 agent-w 쪽 기대값 갱신으로 해소한다.
+  summary: 호출 서비스 develop(bb014da4) backend 시험을 docparse 대신 호환 계층을 설치해 돌리면 실패가 0건이다. 품질이 나아져 기대값이 바뀐 시험은 목록으로 남기고 호출 서비스 쪽 기대값 갱신으로 해소한다.
   acceptance: [AT]
   th: []
   milestone: m1
-  deferred: 호환 계층 구현은 docparse 0.4.0·agent-w 소스를 확보한 뒤 별도 계획으로 한다
+  deferred: 호환 계층 구현은 docparse 0.4.0·호출 서비스 소스를 확보한 뒤 별도 계획으로 한다
 - id: REQ-CMP-006
   section: '13'
   summary: docparse 0.4.0이 지원하는 형식에서 품질이 낮아지지 않는다.
   acceptance: [TH]
   th: [TH-81, TH-82, TH-83]
   milestone: m1
-  deferred: 호환 계층 구현은 docparse 0.4.0·agent-w 소스를 확보한 뒤 별도 계획으로 한다
+  deferred: 호환 계층 구현은 docparse 0.4.0·호출 서비스 소스를 확보한 뒤 별도 계획으로 한다
 - id: REQ-CMP-007
   section: '13'
   summary: hwp만 읽는 설치 묶음 [hwp]을 둔다. 이 묶음은 네이티브 확장 없이 설치된다. 대조 엔진(rhwp)은 별도 묶음 [hwp-fallback]에 둔다.
   acceptance: [AT]
   th: []
   milestone: m1
-  deferred: 호환 계층 구현은 docparse 0.4.0·agent-w 소스를 확보한 뒤 별도 계획으로 한다
+  deferred: 호환 계층 구현은 docparse 0.4.0·호출 서비스 소스를 확보한 뒤 별도 계획으로 한다
 - id: REQ-CMP-008
   section: '13'
   summary: 호환 계층에는 엔진 기능을 새로 넣지 않는다. 새 기능은 docengine API로만 제공한다.
   acceptance: [AT]
   th: []
   milestone: m1
-  deferred: 호환 계층 구현은 docparse 0.4.0·agent-w 소스를 확보한 뒤 별도 계획으로 한다
+  deferred: 호환 계층 구현은 docparse 0.4.0·호출 서비스 소스를 확보한 뒤 별도 계획으로 한다
 - id: REQ-VER-001
   section: '14'
   summary: 정본과 뷰 패키지는 schema_version(주.부)과 출력별 결과 판(document_model, page_model)을 가지고, 뷰 패키지는 뷰 출력 판(view_output)을 더 가진다.
@@ -1736,7 +1736,7 @@ thresholds:
 - id: TH-54
   metric: 코어 하나의 처리량(이해+패키지)
   target: hwp5 ≥ 360건/시간, 디지털 pdf ≥ 120건/시간, 오피스 ≥ 120건/시간
-  basis: '정책. agent-w 수집량 하루 400~500건(시간당 약 21건)에 여유를 둔 값. 공개: PrizmDoc 4코어 분당 5~10건'
+  basis: '정책. 호출 서비스 수집량 하루 400~500건(시간당 약 21건)에 여유를 둔 값. 공개: PrizmDoc 4코어 분당 5~10건'
 - id: TH-55
   metric: 동시 작업 수를 min(논리 코어 수 × 2, (메모리 − 4GiB) ÷ TH-61의 상한)으로 정한 상태(기준 장비에서 6개)로 30분 부하를 줄 때 오류율(문서 자체 문제로 난 오류 제외)
   target: ≤ 0.1%
@@ -1778,6 +1778,6 @@ thresholds:
   target: docparse 0.4.0(rea-hwp 0.2.13)에서 무결이던 문서가 모두 무결
   basis: 실측 대조. 부록 A의 옛 기준으로는 482/513
 - id: TH-83
-  metric: agent-w 물자 표 goldset 점수(tests/tools/test_goods_tables_goldset.py)
+  metric: 호출 서비스 물자 표 goldset 점수(tests/tools/test_goods_tables_goldset.py)
   target: ≥ docparse 0.4.0 값
   basis: 실측 대조

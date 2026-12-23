@@ -25,7 +25,7 @@
 
 | 시험 | 전 | 후 |
 |---|---|---|
-| `test_req_cmp_005_agentw_call_shapes::test_13_recompute_section_paths_follows_heading_levels` | `[("가",), ("가",), ("가", "나"), ("가", "나"), ("다",), ("다",)]` | `[(), ("가",), ("가",), ("가", "나"), (), ("다",)]`(제목 요소 세 개의 경로에서 자신이 빠짐) |
+| `test_req_cmp_005_caller_call_shapes::test_13_recompute_section_paths_follows_heading_levels` | `[("가",), ("가",), ("가", "나"), ("가", "나"), ("다",), ("다",)]` | `[(), ("가",), ("가",), ("가", "나"), (), ("다",)]`(제목 요소 세 개의 경로에서 자신이 빠짐) |
 
 허용 목록 변경:
 
@@ -44,7 +44,7 @@ law_17649223은 회사 표본과 같은 종류(그림·제목 없는 법령 서�
 |---|---|
 | 기계 | 개발 기계(AMD Ryzen 5 8600G, CPU 6개, WSL2, 메모리 16GB). 기준 장비가 아니다 |
 | 환경 | `uv sync --all-extras`, `viewer`는 `npm ci && npm run build` |
-| 자료 | `/home/kwh1019/.herdr/worktrees/docengine/night-2026-11-07/data`의 하위 항목을 이 worktree의 `data/`에 기호 링크로 연결했다. 결과는 이 worktree의 실제 폴더 `data/bench`에만 썼다 |
+| 자료 | `/home/woo/.herdr/worktrees/docengine/night-2026-11-07/data`의 하위 항목을 이 worktree의 `data/`에 기호 링크로 연결했다. 결과는 이 worktree의 실제 폴더 `data/bench`에만 썼다 |
 | LibreOffice | Docker 이미지 `docengine-lo:26.2.6`(sha256:9a352964fff1) |
 | 기계 부하 | 다른 프로젝트의 작업(시험 실행과 에이전트)이 같은 기계에서 돌았다. 측정 내내 1분 부하가 대체로 3~5였다. H1은 1분 부하가 1.5 아래로 2분 머문 뒤 시작했지만(00:13:24, 1.23), 측정 중 최대 6.73까지 올랐다. 무거운 실행은 한 번에 하나만 돌렸다 |
 
@@ -54,10 +54,10 @@ law_17649223은 회사 표본과 같은 종류(그림·제목 없는 법령 서�
 
 | 검사 | 결과 | 명령 |
 |---|---|---|
-| 전체 pytest(말뭉치·LibreOffice 있음) | 2,351 통과, 실패 0, 건너뜀 6(모두 계약 JSON 전용 시험), xfail 1(19분 17초) | `REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus DOCENGINE_TEST_LO_IMAGE=docengine-lo:26.2.6 DOCENGINE_TEST_LO_COMMAND='docker run --rm --network none --user {uid}:{gid} -e HOME={workdir} -v {workdir}:{workdir} docengine-lo:26.2.6 timeout -k 5 {timeout} soffice' uv run pytest -q` |
-| 전체 pytest(말뭉치 없음) | 1,886 통과, 실패 0, 오류 0, 건너뜀 472(말뭉치 464, LibreOffice 6, 계약 JSON 2)(3분 49초) | `REA_HWP_CORPUS=/home/kwh1019/nonexistent-corpus uv run pytest -q -rs` |
-| 계약 JSON을 준 호환 시험 | 276 통과, 실패 0, xfail 1(8분 1초) | `DOCPARSE_CONTRACT_JSON=<회사에서 받은 추출 JSON, 저장소 밖> REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus uv run pytest -q tests/acceptance -k req_cmp` |
-| 호출 모양 시험 | 22 통과, xfail 1(`test_12`, `release_orphan_cell_pictures`의 규칙을 모름) | `uv run pytest -q tests/acceptance/test_req_cmp_005_agentw_call_shapes.py` |
+| 전체 pytest(말뭉치·LibreOffice 있음) | 2,351 통과, 실패 0, 건너뜀 6(모두 계약 JSON 전용 시험), xfail 1(19분 17초) | `REA_HWP_CORPUS=/home/woo/tools/hwp-corpus DOCENGINE_TEST_LO_IMAGE=docengine-lo:26.2.6 DOCENGINE_TEST_LO_COMMAND='docker run --rm --network none --user {uid}:{gid} -e HOME={workdir} -v {workdir}:{workdir} docengine-lo:26.2.6 timeout -k 5 {timeout} soffice' uv run pytest -q` |
+| 전체 pytest(말뭉치 없음) | 1,886 통과, 실패 0, 오류 0, 건너뜀 472(말뭉치 464, LibreOffice 6, 계약 JSON 2)(3분 49초) | `REA_HWP_CORPUS=/home/woo/nonexistent-corpus uv run pytest -q -rs` |
+| 계약 JSON을 준 호환 시험 | 276 통과, 실패 0, xfail 1(8분 1초) | `DOCPARSE_CONTRACT_JSON=<회사에서 받은 추출 JSON, 저장소 밖> REA_HWP_CORPUS=/home/woo/tools/hwp-corpus uv run pytest -q tests/acceptance -k req_cmp` |
+| 호출 모양 시험 | 22 통과, xfail 1(`test_12`, `release_orphan_cell_pictures`의 규칙을 모름) | `uv run pytest -q tests/acceptance/test_req_cmp_005_caller_call_shapes.py` |
 | 뷰어 인수 시험 | 16 통과, 실패 0 | `npm --prefix viewer run test:acceptance` |
 | ruff | `ruff check src tests` 통과, `ruff format --check src tests` 295개 파일 그대로 | `uv run ruff check src tests` |
 | mypy | 142개 파일 문제 없음 | `uv run mypy src` |
@@ -70,7 +70,7 @@ law_17649223은 회사 표본과 같은 종류(그림·제목 없는 법령 서�
 
 ### H1 548건(hwp5·hwpx)
 
-명령: `REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus uv run docengine bench --corpus h1 --engine docengine --jobs 1 --baseline /home/kwh1019/proj/docengine/data/bench/h1-rea-hwp-0.2.13/report.json --out data/bench/h1-together3-a90e5e7`(00:13~00:41, 1,668초)
+명령: `REA_HWP_CORPUS=/home/woo/tools/hwp-corpus uv run docengine bench --corpus h1 --engine docengine --jobs 1 --baseline /home/woo/proj/docengine/data/bench/h1-rea-hwp-0.2.13/report.json --out data/bench/h1-together3-a90e5e7`(00:13~00:41, 1,668초)
 
 | 척도 | together2(49dcaeb) | 이 노드 | 분자/분모 |
 |---|---|---|---|
@@ -86,7 +86,7 @@ law_17649223은 회사 표본과 같은 종류(그림·제목 없는 법령 서�
 
 ### 오피스 정답 112건(TH-05·06·07·12)
 
-명령: `REA_HWP_CORPUS=/home/kwh1019/proj/docengine-mission/together3/data uv run docengine bench --corpus o-office --engine docengine --jobs 3 --out data/bench/office-together3-a90e5e7`(11분 37초)
+명령: `REA_HWP_CORPUS=/home/woo/proj/docengine-mission/together3/data uv run docengine bench --corpus o-office --engine docengine --jobs 3 --out data/bench/office-together3-a90e5e7`(11분 37초)
 
 이 실행에서 `govuk__UKGT_1.27.docx`(1,800여 쪽)의 LibreOffice 변환이 컨테이너 시간 상한에 걸려(종료 코드 124) 쪽 모델 없이 채점됐다. 이 문서만 한 건 채점 스크립트(`pipeline.run_bench`에 한 줄짜리 목록을 넘기는 측정용 스크립트, 저장소에 넣지 않음)로 다시 채점하니(그리기 222.5초) together2와 값이 모두 같았다(`data/bench/office-ukgt-a90e5e7`). 아래 「이 노드」 열은 이 문서의 기록만 단독 채점 기록으로 바꿔 `report.build_report`로 다시 계산한 값이다(`report-ukgt-solo.json`. 잉크 채점 선별 10건은 두 실행이 같다). 원래 실행의 값도 함께 적는다.
 
@@ -118,7 +118,7 @@ law_17649223은 회사 표본과 같은 종류(그림·제목 없는 법령 서�
 
 ### ODL 200건(PDF)
 
-명령: `DOCENGINE_OCR_MODEL_DIR=/home/kwh1019/proj/docengine/data/models/ocr uv run python tools/measure_m2.py odl --out data/bench/odl-together3-a90e5e7`(변환 61.8초)
+명령: `DOCENGINE_OCR_MODEL_DIR=/home/woo/proj/docengine/data/models/ocr uv run python tools/measure_m2.py odl --out data/bench/odl-together3-a90e5e7`(변환 61.8초)
 
 | 척도 | together2 | 이 노드 |
 |---|---|---|
@@ -133,7 +133,7 @@ law_17649223은 회사 표본과 같은 종류(그림·제목 없는 법령 서�
 
 ### md 본문 보존(REQ-PAR-033)
 
-명령: `cd /home/kwh1019/proj/docengine-mission/together3 && PYTHONPATH=tests REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus uv run python <scratchpad>/md/understand_all.py`(659초). `understand_all.py`는 together2와 같은 사본이다(sha256 앞 16자리 a4394de0bd9ff38e).
+명령: `cd /home/woo/proj/docengine-mission/together3 && PYTHONPATH=tests REA_HWP_CORPUS=/home/woo/tools/hwp-corpus uv run python <scratchpad>/md/understand_all.py`(659초). `understand_all.py`는 together2와 같은 사본이다(sha256 앞 16자리 a4394de0bd9ff38e).
 
 | 척도 | together2 | 이 노드 |
 |---|---|---|
@@ -149,7 +149,7 @@ law_17649223은 회사 표본과 같은 종류(그림·제목 없는 법령 서�
 
 ### 성능 TH-51·53
 
-명령: `REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus uv run docengine perf --corpus h1 --samples 30 --repeats 5 --seed 0 --only TH-51,TH-53 --out data/bench/perf-together3-a90e5e7`(같은 명령으로 `-r2`, `-r3`도 측정)
+명령: `REA_HWP_CORPUS=/home/woo/tools/hwp-corpus uv run docengine perf --corpus h1 --samples 30 --repeats 5 --seed 0 --only TH-51,TH-53 --out data/bench/perf-together3-a90e5e7`(같은 명령으로 `-r2`, `-r3`도 측정)
 
 | 척도 | 기준 | together2 1·2·3회 | 이 노드 1·2·3회 |
 |---|---|---|---|
@@ -201,7 +201,7 @@ law_17649223은 회사 표본과 같은 종류(그림·제목 없는 법령 서�
 | 비교하지 못한 8개 항목 | 맞춤 | `build_rea_layout`, `read_hwp_view`, `render_rea_page_html`, `extractor_for`, `read_grade_signals`, `read_table_shapes`, `write_okf`(파일·반환)가 hwp에서 결과를 낸다. 비교하지 못한 항목 0. 값의 뜻은 일부 추론이다(회사에서 확인할 것) |
 | 쪽 HTML의 태그·속성 | 그대로 | docengine 쪽 SVG를 그대로 넣어 `style`(글꼴)과 `transform`(장평)이 더 있고, 뜻을 모르는 `data-band`·`data-end`는 내지 않는다. 회사에서 확인할 것 |
 
-### 3절 agent-w backend 시험
+### 3절 호출 서비스 backend 시험
 
 | 원인(2차 건수) | 처리 | 지금 상태 |
 |---|---|---|
@@ -283,4 +283,4 @@ compat-headings 기록이 가리키던 옛 절 이름(「회사에서 더 뽑아
 
 - big_file(16,384쪽)은 H1 측정 안에서 다른 프로젝트 작업과 겹친 채 돌았다. 처리 시간 상한에는 걸리지 않았지만(그리기 235.6초) 한가한 기계에서 단독으로 다시 재지는 못했다. 그 시간대 내내 다른 작업이 돌았기 때문이다.
 - 오피스는 기계가 한가할 때 다시 돌리지 못했다. `numfmt.pptx`는 단독 실행에서도 together2 값(재현율 0.868)에 이르지 않아, 다시 돌려도 TH-10이 together2 이상으로 나온다는 보장이 없다.
-- 회사 31건과 agent-w 시험은 이 저장소에서 돌릴 수 없어, 「맞춤」 항목이 회사 결과에서도 맞는지는 3차 대조에서 확인해야 한다.
+- 회사 31건과 호출 서비스 시험은 이 저장소에서 돌릴 수 없어, 「맞춤」 항목이 회사 결과에서도 맞는지는 3차 대조에서 확인해야 한다.

@@ -1,6 +1,6 @@
 # mission-1 together10 노드: 열 번째 묶음을 합친 커밋의 시험·재측정
 
-`mission/together10`은 b38a675(아홉 번째 묶음까지 합치고 공개 저장소 점검까지 마친 커밋)에서 갈라진 브랜치다. 여기에 열 번째 묶음의 노드 세 브랜치를 `git merge --no-ff`로 합쳤다. 세 노드는 모두 docparse 0.4.0 호환 계층(`src/docparse`, 사내 모듈 agent-w가 쓰는 docparse 0.4.0을 코드 수정 없이 갈아 끼우려고 만든 계층)만 바꿨고, docengine 엔진(`src/docengine`)은 바꾸지 않았다.
+`mission/together10`은 b38a675(아홉 번째 묶음까지 합치고 공개 저장소 점검까지 마친 커밋)에서 갈라진 브랜치다. 여기에 열 번째 묶음의 노드 세 브랜치를 `git merge --no-ff`로 합쳤다. 세 노드는 모두 docparse 0.4.0 호환 계층(`src/docparse`, 사내 모듈 호출 서비스가 쓰는 docparse 0.4.0을 코드 수정 없이 갈아 끼우려고 만든 계층)만 바꿨고, docengine 엔진(`src/docengine`)은 바꾸지 않았다.
 
 - chunk10(`docs/mission/chunk10.md`): 호환 청크(`chunk_document`)를 제목으로 나눈 절마다 끊고, 요청한 글 모양으로 80자가 안 되는 절만 이웃 절에 붙인다. 양식 머리말로 표시한 요소(`in_metadata`)는 청크에 넣지 않고, 청크의 쪽 범위와 절 경로는 그 청크에 든 요소에서 센다. markdown `#` 수를 정하는 제목 단계에서 머리말 제목을 뺀다.
 - table10(`docs/mission/table10.md`): `read_table_grid`·`read_hwp_view`가 표 서식의 빈 `style` 경고를 남기지 않는다(기존 시험 2건은 승인을 받아 바꿈). `cell_look_for`는 서식의 칸 글이 넘겨받은 글과 다르면 `None`을 돌려준다. `read_table_grid`는 파일을 직접 읽지 않고 `HwpExtractor(visible_tables=False).extract_with_layout`을 거친다.
@@ -27,7 +27,7 @@
 
 ### 1. 문맥 수 15 대 14(table10이 원인을 찾고 text10에 넘긴 것)
 
-table10은 agent-w의 문맥 시험 1건이 표 뒤 본문 문단의 공백 묶음(호환 15자, docparse 14자)에서 실패한다고 밝혔고, text10 규칙이 `read_table_grid`의 본문 문단에도 쓰이면 풀릴 것으로 보았다. 합친 코드에서 `read_table_grid`는 `extract_with_layout` → 파일 격자 → OKF 요소 변환을 거치고, 이 변환이 hwp 5.0이면 `build_document`와 같은 문단 다듬기를 쓴다. 두 가지로 확인했다.
+table10은 호출 서비스의 문맥 시험 1건이 표 뒤 본문 문단의 공백 묶음(호환 15자, docparse 14자)에서 실패한다고 밝혔고, text10 규칙이 `read_table_grid`의 본문 문단에도 쓰이면 풀릴 것으로 보았다. 합친 코드에서 `read_table_grid`는 `extract_with_layout` → 파일 격자 → OKF 요소 변환을 거치고, 이 변환이 hwp 5.0이면 `build_document`와 같은 문단 다듬기를 쓴다. 두 가지로 확인했다.
 
 | 확인 | 결과 | 근거 |
 |---|---|---|
@@ -35,7 +35,7 @@ table10은 agent-w의 문맥 시험 1건이 표 뒤 본문 문단의 공백 묶�
 | 회사 표본 13건 같은 값 | 1,364개 → 73개. text10 기록의 「수식·각주 줄을 남긴 다듬기」 73개와 같은 수다 | `c13-compare.out` |
 | 회사 양식 JSON에서 호환 글 15자·docparse 글 14자이고 공백을 걷으면 같은 문단 | 입찰 공고 양식에 한 개 있고, 합친 커밋의 다듬기 규칙(`_tidy_paragraph_piece`와 앞뒤 빈칸 걷기)을 쓰면 14자가 된다 | `context15.py`, 글은 찍지 않음 |
 
-그래서 이 차이는 합친 커밋에서 풀릴 것으로 본다. agent-w 시험을 이 기계에서 돌릴 수 없어 그 1건이 통과하는지는 확인하지 못했다. 이 결과를 `docs/compat/mapping.md` 「5차 대조 뒤 남은 항목」 3번에 적었다.
+그래서 이 차이는 합친 커밋에서 풀릴 것으로 본다. 호출 서비스 시험을 이 기계에서 돌릴 수 없어 그 1건이 통과하는지는 확인하지 못했다. 이 결과를 `docs/compat/mapping.md` 「5차 대조 뒤 남은 항목」 3번에 적었다.
 
 ### 2. head10 제목 변화와 chunk10 절 경계 청크
 
@@ -174,7 +174,7 @@ together9와의 문서 단위 대조(`data/bench/together10/pq-compare.out`, tog
 
 ### 호환 계층 끔·켬 H1 545건과 회사 표본 13건(`DOCPARSE_ENGINE_HEADINGS`)
 
-명령: 트리마다 `PYTHONPATH=<사본>/src:<사본>/tests/acceptance:<사본>/tests REA_HWP_CORPUS=<말뭉치> uv run python data/bench/together10/measure_t10.py h1 off,on data/bench/together10/h1-<트리>.jsonl 3`과 같은 스크립트의 `c13`(작업자 2개). 트리 하나에 H1은 17분, 13건은 3분 걸렸다(10:48~12:47). `measure_t10.py`는 chunk10의 `measure10.py` 사본(together9 `measure8.py`에 agent-w 호출 모양 청크를 더한 것)에 두 값을 더했다. 하나는 `read_table_grid`가 docparse 로거에 남긴 WARNING이고, 다른 하나는 표 격자의 표 밖 글 가운데 빈칸 두 개가 이어진 요소 수다. 합계와 트리 쌍별로 바뀐 문서는 이 노드의 `compare_t10.py`(`c13-compare.out`, `h1-compare-trees.out`), 경로 청크가 바뀐 문서는 `path_docs.py`, 뒤집힘은 together9의 `inversions.py` 사본(`inversions-h1-0f77587.txt`, `inversions-c13-0f77587.txt`)으로 냈다. 출발 커밋 b38a675의 값(제목 5,775·6,561, 청크 7,282·7,358, 경로 청크 5,031·5,961, 13건 제목 889·959, 청크 1,041, 경로 청크 969)은 together9 기록과 같다.
+명령: 트리마다 `PYTHONPATH=<사본>/src:<사본>/tests/acceptance:<사본>/tests REA_HWP_CORPUS=<말뭉치> uv run python data/bench/together10/measure_t10.py h1 off,on data/bench/together10/h1-<트리>.jsonl 3`과 같은 스크립트의 `c13`(작업자 2개). 트리 하나에 H1은 17분, 13건은 3분 걸렸다(10:48~12:47). `measure_t10.py`는 chunk10의 `measure10.py` 사본(together9 `measure8.py`에 호출 서비스의 호출 모양 청크를 더한 것)에 두 값을 더했다. 하나는 `read_table_grid`가 docparse 로거에 남긴 WARNING이고, 다른 하나는 표 격자의 표 밖 글 가운데 빈칸 두 개가 이어진 요소 수다. 합계와 트리 쌍별로 바뀐 문서는 이 노드의 `compare_t10.py`(`c13-compare.out`, `h1-compare-trees.out`), 경로 청크가 바뀐 문서는 `path_docs.py`, 뒤집힘은 together9의 `inversions.py` 사본(`inversions-h1-0f77587.txt`, `inversions-c13-0f77587.txt`)으로 냈다. 출발 커밋 b38a675의 값(제목 5,775·6,561, 청크 7,282·7,358, 경로 청크 5,031·5,961, 13건 제목 889·959, 청크 1,041, 경로 청크 969)은 together9 기록과 같다.
 
 | 값(H1 545건) | 출발(b38a675) 끔 / 켬 | 합친 커밋(0f77587) 끔 / 켬 |
 |---|---|---|
@@ -183,7 +183,7 @@ together9와의 문서 단위 대조(`data/bench/together10/pq-compare.out`, tog
 | 제목이 없는 문서 | 435 / 374 | 424 / 368 |
 | 요소 / 절 경로가 있는 요소 | 49,573 / 32,003, 49,574 / 37,983 | 49,569 / 32,384, 49,570 / 37,599 |
 | markdown 청크(상한 1,200): 경로 청크 / 청크 | 5,031 / 7,282(69.09%), 5,961 / 7,358(81.01%) | 7,526 / 9,539(78.90%), 8,523 / 9,906(86.04%) |
-| agent-w 모양 청크(plain, 상한 1,177): 경로 청크 / 청크 | 5,129 / 7,434(68.99%), 6,091 / 7,513(81.07%) | 7,507 / 9,577(78.39%), 8,492 / 9,903(85.75%) |
+| 호출 서비스 모양 청크(plain, 상한 1,177): 경로 청크 / 청크 | 5,129 / 7,434(68.99%), 6,091 / 7,513(81.07%) | 7,507 / 9,577(78.39%), 8,492 / 9,903(85.75%) |
 | `read_table_grid`가 WARNING을 남긴 문서 | 264 / 264 | 0 / 0 |
 | 표 격자 표 밖 글 가운데 빈칸 두 개가 이어진 요소 | 9,598 / 9,598 | 963 / 963 |
 | 글자 보존 문서 | 543 / 543 | 540 / 540 |
@@ -195,7 +195,7 @@ together9와의 문서 단위 대조(`data/bench/together10/pq-compare.out`, tog
 |---|---|---|
 | 제목 | 889 / 959 | 884 / 959 |
 | markdown 경로 청크 / 청크 | 969 / 1,041(93.08%), 986 / 1,050(93.90%) | 1,324 / 1,396(94.84%), 1,359 / 1,423(95.50%) |
-| agent-w 모양 경로 청크 / 청크 | 993 / 1,068(92.98%), 1,010 / 1,077(93.78%) | 1,335 / 1,410(94.68%), 1,371 / 1,438(95.34%) |
+| 호출 서비스 모양 경로 청크 / 청크 | 993 / 1,068(92.98%), 1,010 / 1,077(93.78%) | 1,335 / 1,410(94.68%), 1,371 / 1,438(95.34%) |
 | `read_table_grid` WARNING 문서 | 13 / 13 | 0 / 0 |
 | 글자 보존 문서, 뒤집힘 | 13, - / 0 | 13, - / 0 |
 
@@ -205,7 +205,7 @@ together9와의 문서 단위 대조(`data/bench/together10/pq-compare.out`, tog
 
 트리를 하나씩 더하며 이웃 트리 사이에서 출력 repr 해시가 바뀐 문서를 셌다(H1 545건, 끔 / 켬).
 
-| 단계 | 문서 출력 | 요소 절 경로 | 표 격자 | 청크(markdown / plain 800 / agent-w 모양) | 청크 수가 바뀐 문서 | 다른 필드 |
+| 단계 | 문서 출력 | 요소 절 경로 | 표 격자 | 청크(markdown / plain 800 / 호출 서비스 모양) | 청크 수가 바뀐 문서 | 다른 필드 |
 |---|---|---|---|---|---|---|
 | chunk10 더함(b38a675 → 356330f) | 0 / 0 | 0 / 0 | 0 / 0 | 102·104·102 / 135·142·138 | 89 / 112 | 없음 |
 | table10 더함(→ c8ea198) | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | `read_table_grid` WARNING 264문서에서 1건씩 → 0건 |
@@ -218,18 +218,18 @@ together9와의 문서 단위 대조(`data/bench/together10/pq-compare.out`, tog
 노드마다 자기 기록에서 잰 값과 맞댔다.
 
 - 문서·표 격자·요소 절 경로: text10을 더한 트리의 출력은 text10 끝(3ed99ba)의 출력과, 합친 커밋의 출력은 head10 끝(a7e5eca)의 출력과 545건·13건, 끔·켬 모두 해시가 같다(head10 worktree의 `h1-3ed99ba.jsonl`·`h1-a7e5eca.jsonl`과 맞댐). 그래서 text10이 보인 「공백·장식 줄 밖 차이 0」과 head10이 센 제목 변화(늘어난 188개, 빠진 213개, d02 단계 일치 0 → 48)는 합친 커밋에서도 그대로다. chunk10과 table10은 이 세 출력을 바꾸지 않는다.
-- 청크: head10 끝과 합친 커밋 사이의 청크 차이(끔 markdown 103문서, 청크 수 93문서)는 chunk10의 규칙에서만 온다. 이 차이가 청크 경계와 수만 옮기고 글은 그대로인지 보려고 문서마다 청크를 이은 글에서 공백을 걷고 비교했다(`chunk_join.py`, `join-compare.out`). 끔·켬, markdown·agent-w 모양 모두 545건에서 이은 글이 같고 오류는 0건이다. 그래서 head10 위에 얹은 chunk10은 청크 경계와 수, 청크마다의 경로·쪽만 바꾸고 글은 잃거나 더하지 않는다.
+- 청크: head10 끝과 합친 커밋 사이의 청크 차이(끔 markdown 103문서, 청크 수 93문서)는 chunk10의 규칙에서만 온다. 이 차이가 청크 경계와 수만 옮기고 글은 그대로인지 보려고 문서마다 청크를 이은 글에서 공백을 걷고 비교했다(`chunk_join.py`, `join-compare.out`). 끔·켬, markdown·호출 서비스 모양 모두 545건에서 이은 글이 같고 오류는 0건이다. 그래서 head10 위에 얹은 chunk10은 청크 경계와 수, 청크마다의 경로·쪽만 바꾸고 글은 잃거나 더하지 않는다.
 - WARNING: table10이 없앤 빈 `style` 경고는 H1 264문서·13건 13문서에서 한 건씩이었고, 합친 커밋에서 어느 문서도 `read_table_grid` WARNING을 남기지 않는다. 원본 기록을 찾지 못한 칸 경고는 출발 커밋에서도 0건이었다(table10 기록과 같음).
 
 #### hwpx 175건과 오피스 88건의 호환 출력
 
-head10의 `formats_dump.py` 사본에 청크(markdown 1,200, plain 800, agent-w 모양)와 `read_table_grid` 출력 해시를 더해, hwpx 175건(공개 말뭉치 46, parse-gold 입력 129)과 o-office의 docx·pptx·xlsx 88건을 끔·켬으로 읽었다(`formats-<트리>.jsonl`, `formats_compare.py`, `formats-compare.out`).
+head10의 `formats_dump.py` 사본에 청크(markdown 1,200, plain 800, 호출 서비스 모양)와 `read_table_grid` 출력 해시를 더해, hwpx 175건(공개 말뭉치 46, parse-gold 입력 129)과 o-office의 docx·pptx·xlsx 88건을 끔·켬으로 읽었다(`formats-<트리>.jsonl`, `formats_compare.py`, `formats-compare.out`).
 
 | 값 | 출발(b38a675) → chunk10(356330f) | chunk10 → 합친 커밋 |
 |---|---|---|
 | 요소 전체가 다른 문서 | 0 | 0 |
 | 표 격자 출력이 다른 문서 | 0 | 0 |
-| 청크가 다른 문서(오피스 / hwpx) | markdown 18 / 17, plain 19 / 17, agent-w 모양 18 / 17(끔·켬 같음) | 0 / 0 |
+| 청크가 다른 문서(오피스 / hwpx) | markdown 18 / 17, plain 19 / 17, 호출 서비스 모양 18 / 17(끔·켬 같음) | 0 / 0 |
 | 읽기 오류 | 암호 걸린 `password-12345.hwpx` 1건(세 트리 같음) | 같음 |
 
 text10·head10 규칙은 hwp 5.0에만 쓰이고 table10은 출력을 바꾸지 않으므로, 이 형식들에서는 chunk10의 절 경계만 청크를 바꾼다. 끔 markdown 경로 청크는 오피스 7,467 / 8,287(90.10%) → 8,259 / 9,079(90.97%), hwpx 112 / 343(32.65%) → 188 / 419(44.87%)다. chunk10 기록은 hwp 5.0만 쟀으므로 이 값은 이 노드에서 처음 잰 것이다.
@@ -248,7 +248,7 @@ text10·head10 규칙은 hwp 5.0에만 쓰이고 table10은 출력을 바꾸지 
 
 | 노드 | 노드가 보고한 값 | 합친 커밋에서 잰 값 | 근거 |
 |---|---|---|---|
-| chunk10 | H1 끔 markdown 청크 7,282 → 9,531, 경로 청크 7,280(76.38%), agent-w 모양 9,583 / 7,278, 13건 1,041 → 1,398 / 1,326, 켬 8,467 / 9,864 | chunk10 트리(356330f)에서 같은 값. 합친 커밋에서는 text10·head10이 더해져 위 표의 값이 된다 | `h1-compare-trees.out`, `c13-compare.out` |
+| chunk10 | H1 끔 markdown 청크 7,282 → 9,531, 경로 청크 7,280(76.38%), 호출 서비스 모양 9,583 / 7,278, 13건 1,041 → 1,398 / 1,326, 켬 8,467 / 9,864 | chunk10 트리(356330f)에서 같은 값. 합친 커밋에서는 text10·head10이 더해져 위 표의 값이 된다 | `h1-compare-trees.out`, `c13-compare.out` |
 | chunk10 | 청크 밖 출력(문서·표 격자·요소 절 경로) 545·13건 그대로 | 같음 | 위 「바뀐 필드」 |
 | table10 | 출력 해시 그대로, `read_table_grid` WARNING 문서 264 → 0, 13 → 0 | 같음 | 위 「바뀐 필드」 |
 | text10 | 13건·H1 공백·장식 줄 밖 차이 0, 빠진 장식 줄 H1 4개, 글자 보존 540 | 문서 출력이 text10 끝과 같음, 요소 4개 빠짐, 글자 보존 540 | 위 「바뀐 필드」 |
@@ -299,7 +299,7 @@ text10·head10 규칙은 hwp 5.0에만 쓰이고 table10은 출력을 바꾸지 
 
 ## 남은 것
 
-- 회사 31건과 agent-w 시험은 이 저장소에서 돌릴 수 없다. 이번 묶음이 겨냥한 실패(청크 7건, 표 기록·열린 변·경고 집계 7건, 문맥 수 1건, 양식 읽기·표시용 본문 11건, 제목 단계)가 회사 시험에서 풀렸는지는 확인하지 못했다. 확인할 항목은 `docs/compat/mapping.md` 「5차 대조 뒤 청크」, 「5차 대조 뒤 남은 항목」, 「문단 글 다듬기에서 확인할 것」, 「제목 단계와 번호 머리에서 확인할 것」에 있다.
+- 회사 31건과 호출 서비스 시험은 이 저장소에서 돌릴 수 없다. 이번 묶음이 겨냥한 실패(청크 7건, 표 기록·열린 변·경고 집계 7건, 문맥 수 1건, 양식 읽기·표시용 본문 11건, 제목 단계)가 회사 시험에서 풀렸는지는 확인하지 못했다. 확인할 항목은 `docs/compat/mapping.md` 「5차 대조 뒤 청크」, 「5차 대조 뒤 남은 항목」, 「문단 글 다듬기에서 확인할 것」, 「제목 단계와 번호 머리에서 확인할 것」에 있다.
 - 성능(TH-51·53), big_file 단독 실행, 검토 화면 캡처, Python 3.13 전체 pytest는 이번 범위가 아니어서 다시 재지 않았다. 이번 묶음은 엔진·뷰어·검토 화면 코드를 바꾸지 않았다. 검토 화면의 청크 탭은 `docparse.chunk_document`를 부르므로 청크 경계가 chunk10 규칙으로 바뀐다(chunk10 기록).
 - xlsx 격자 보기 표시 문자열(`docs/specs/night-d04/check_xlsx.py`)은 다시 재지 않았다.
 - 측정 스크립트(together9의 `compare_bench.py`, `odl_run.py`, `md_fidelity.py`, `office_table.py`, `pq_compare.py`, `summary8.py`, `inversions.py`, `public_check.py`, `internal_names.py` 사본, chunk10의 `measure10.py`를 고친 `measure_t10.py`, head10의 `formats_dump.py`를 고친 사본, 이 노드가 새로 쓴 `compare_t10.py`·`path_docs.py`·`formats_compare.py`·`chunk_join.py`·`context_len.py`·`context15.py`·`public_check12.py`·`where12.py`)는 저장소에 넣지 않았다.

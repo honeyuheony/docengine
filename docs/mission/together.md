@@ -20,7 +20,7 @@
 |---|---|
 | 기계 | 개발 기계(AMD Ryzen 5 8600G, CPU 6개, WSL2, 메모리 16GB). 기준 장비가 아니다 |
 | 환경 | `uv sync --all-extras`, `viewer`는 `npm ci && npm run build` |
-| 자료 | `/home/kwh1019/.herdr/worktrees/docengine/night-2026-11-07/data`의 하위 항목(`requirements-rev135.txt` 포함)을 이 worktree의 `data/`에 기호 링크로 연결했다. 결과는 이 worktree의 실제 폴더 `data/bench`에만 썼다 |
+| 자료 | `/home/woo/.herdr/worktrees/docengine/night-2026-11-07/data`의 하위 항목(`requirements-rev135.txt` 포함)을 이 worktree의 `data/`에 기호 링크로 연결했다. 결과는 이 worktree의 실제 폴더 `data/bench`에만 썼다 |
 | LibreOffice | Docker 이미지 `docengine-lo:26.2.6`(sha256:9a352964fff1) |
 | 기계 부하 | 측정 스크립트가 시작 전에 1분 부하가 1.5 아래로 2분 머무는지 10초 간격으로 확인했다(07:44 시작 때 0.55). 측정 중 30초마다 121번 기록한 결과 다른 worktree의 pytest·bench는 한 번도 잡히지 않았다. 1분 부하 최대는 H1 4.10, 오피스 5.39(`--jobs 3`), md 2.40, perf 2.39였다 |
 
@@ -28,7 +28,7 @@
 
 | 검사 | 결과 | 명령 |
 |---|---|---|
-| 전체 pytest | 1,930 통과, 실패 0, 건너뜀 0(7분 0초), 경고 1건(starlette의 httpx 사용 안내) | `REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus DOCENGINE_TEST_LO_IMAGE=docengine-lo:26.2.6 DOCENGINE_TEST_LO_COMMAND='docker run --rm --network none --user {uid}:{gid} -e HOME={workdir} -v {workdir}:{workdir} docengine-lo:26.2.6 timeout -k 5 {timeout} soffice' uv run pytest -q` |
+| 전체 pytest | 1,930 통과, 실패 0, 건너뜀 0(7분 0초), 경고 1건(starlette의 httpx 사용 안내) | `REA_HWP_CORPUS=/home/woo/tools/hwp-corpus DOCENGINE_TEST_LO_IMAGE=docengine-lo:26.2.6 DOCENGINE_TEST_LO_COMMAND='docker run --rm --network none --user {uid}:{gid} -e HOME={workdir} -v {workdir}:{workdir} docengine-lo:26.2.6 timeout -k 5 {timeout} soffice' uv run pytest -q` |
 | 뷰어 인수 시험 | 16건 통과, 실패 0 | `npm --prefix viewer run test:acceptance` |
 | ruff | 통과, `ruff format --check src tests` 259개 파일 그대로 | `uv run ruff check src` |
 | mypy | 128개 파일 문제 없음 | `uv run mypy src` |
@@ -39,7 +39,7 @@
 
 ### H1 548건(hwp5·hwpx)
 
-명령: `REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus uv run docengine bench --corpus h1 --engine docengine --jobs 1 --baseline /home/kwh1019/proj/docengine/data/bench/h1-rea-hwp-0.2.13/report.json --out data/bench/h1-together-6c0abcc`
+명령: `REA_HWP_CORPUS=/home/woo/tools/hwp-corpus uv run docengine bench --corpus h1 --engine docengine --jobs 1 --baseline /home/woo/proj/docengine/data/bench/h1-rea-hwp-0.2.13/report.json --out data/bench/h1-together-6c0abcc`
 
 | 척도 | d749e80·b69d795 | 6c0abcc 1회째 | 6c0abcc 2회째(r2) | 분자/분모(6c0abcc) |
 |---|---|---|---|---|
@@ -63,9 +63,9 @@
 
 ### 오피스 정답 112건(TH-05·06·07·12)
 
-명령: `REA_HWP_CORPUS=/home/kwh1019/proj/docengine-mission/together/data uv run docengine bench --corpus o-office --engine docengine --jobs 3 --out data/bench/office-together-6c0abcc`(08:10~08:29, 1,158초)
+명령: `REA_HWP_CORPUS=/home/woo/proj/docengine-mission/together/data uv run docengine bench --corpus o-office --engine docengine --jobs 3 --out data/bench/office-together-6c0abcc`(08:10~08:29, 1,158초)
 
-기대값은 `mission/office`의 `/home/kwh1019/proj/docengine-mission/office/data/bench/office-mission-f40588e/report.json`이다.
+기대값은 `mission/office`의 `/home/woo/proj/docengine-mission/office/data/bench/office-mission-f40588e/report.json`이다.
 
 | 척도 | 몫 | f40588e(기대값) | 6c0abcc | 기준 |
 |---|---|---|---|---|
@@ -98,7 +98,7 @@
 
 ### ODL 200건(PDF)
 
-명령: `DOCENGINE_OCR_MODEL_DIR=/home/kwh1019/proj/docengine/data/models/ocr uv run python tools/measure_m2.py odl --out data/bench/odl-together-6c0abcc`(변환 57.9초)
+명령: `DOCENGINE_OCR_MODEL_DIR=/home/woo/proj/docengine/data/models/ocr uv run python tools/measure_m2.py odl --out data/bench/odl-together-6c0abcc`(변환 57.9초)
 
 | 척도 | b69d795(기준선) | 기대값(pdf-structure) | 6c0abcc |
 |---|---|---|---|
@@ -113,7 +113,7 @@
 
 ### md 본문 보존(REQ-PAR-033)
 
-명령: `cd /home/kwh1019/proj/docengine-mission/together && uv run python <scratchpad>/md/understand_all.py`. `understand_all.py`는 기준선과 md-fidelity 노드가 쓴 m1 lane의 측정 스크립트를 고치지 않고 복사한 사본이다(sha256 앞 16자리 a4394de0bd9ff38e로 원본과 같음). H1 547건(16,384쪽 문서 제외)을 청크로 나누고, 청크 글을 markdown-it으로 다시 읽어 센 글자 수를 문서 모델 본문 글자 수와 비교한다(08:30~08:40, 625초).
+명령: `cd /home/woo/proj/docengine-mission/together && uv run python <scratchpad>/md/understand_all.py`. `understand_all.py`는 기준선과 md-fidelity 노드가 쓴 m1 lane의 측정 스크립트를 고치지 않고 복사한 사본이다(sha256 앞 16자리 a4394de0bd9ff38e로 원본과 같음). H1 547건(16,384쪽 문서 제외)을 청크로 나누고, 청크 글을 markdown-it으로 다시 읽어 센 글자 수를 문서 모델 본문 글자 수와 비교한다(08:30~08:40, 625초).
 
 | 척도 | b69d795(기준선) | 기대값(md-fidelity 9e7e3b8) | 6c0abcc |
 |---|---|---|---|
@@ -127,7 +127,7 @@
 
 ### 성능 TH-51·53
 
-명령: `REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus uv run docengine perf --corpus h1 --samples 30 --repeats 5 --seed 0 --only TH-51,TH-53 --out data/bench/perf-together-6c0abcc`(100초). 표본 30건·반복 5회·seed 0은 d749e80 측정(`/home/kwh1019/proj/docengine/data/bench/perf-d749e80-full/perf.json`)과 같다. 기준 장비가 아니므로 기준 안인지와 d749e80 대비를 함께 적는다.
+명령: `REA_HWP_CORPUS=/home/woo/tools/hwp-corpus uv run docengine perf --corpus h1 --samples 30 --repeats 5 --seed 0 --only TH-51,TH-53 --out data/bench/perf-together-6c0abcc`(100초). 표본 30건·반복 5회·seed 0은 d749e80 측정(`/home/woo/proj/docengine/data/bench/perf-d749e80-full/perf.json`)과 같다. 기준 장비가 아니므로 기준 안인지와 d749e80 대비를 함께 적는다.
 
 | 척도 | 기준 | d749e80 | 6c0abcc | 표본 |
 |---|---|---|---|---|
@@ -165,4 +165,4 @@
 | md 본문 보존 | md-fidelity 기대값 | 없음 | `data/bench/together-6c0abcc/md-understand_all.out` |
 | 성능 TH-51·53 | d749e80 | 없음(세 값 모두 빨라졌고 기준 안) | `data/bench/perf-together-6c0abcc/perf.json` |
 
-모든 경로는 `/home/kwh1019/proj/docengine-mission/together` 기준이다.
+모든 경로는 `/home/woo/proj/docengine-mission/together` 기준이다.

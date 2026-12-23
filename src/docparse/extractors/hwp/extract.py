@@ -1,4 +1,4 @@
-"""docparse.extractors.hwp.extract. agent-w가 이 로거로 hwp 추출 경고 수를 센다. 호환 계층은 미완성 호출을 여기에 남긴다.
+"""docparse.extractors.hwp.extract. 호출 서비스가 이 로거로 hwp 추출 경고 수를 센다. 호환 계층은 미완성 호출을 여기에 남긴다.
 HwpExtractor 필드는 표본 출력의 이름만 알아 기본값 없는 키워드 전용이고, 메서드는 파일 격자 extract_with_layout 말고는 오류를 낸다."""
 
 import logging

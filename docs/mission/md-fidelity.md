@@ -63,7 +63,7 @@ c6f98a5는 ③·④를 고치기 전에 표 조각 닫기(`_closed_rows`)와 줄
 
 ad1d8bb에서 2026-11-12 01:52~02:06(803초)에 같은 스크립트로 547건을 다시 쟀다. 측정 중 다른 worktree의 pytest가 함께 돌았고 1분 부하는 6 안팎이었다. 이 측정에는 시간 상한이 없어 부하가 값을 바꾸지 않는다. ⑤의 범위를 좁히고(6694ff1) 머리글 행 조각의 `element_ids`를 고친(9e7e3b8) 뒤, 9e7e3b8에서 2026-11-12 03:30~03:42(751초)에 같은 명령으로 다시 쟀다. 이때 함께 돈 작업은 이 worktree의 입력 기록 스크립트 하나였고, 측정 중 한 번 본 1분 부하는 7.8이었다.
 
-명령: `cd /home/kwh1019/proj/docengine-mission/md-fidelity && uv run python <scratchpad>/full/understand_all.py`(원본 `understand_all.py`와 바이트 단위로 같은 사본)
+명령: `cd /home/woo/proj/docengine-mission/md-fidelity && uv run python <scratchpad>/full/understand_all.py`(원본 `understand_all.py`와 바이트 단위로 같은 사본)
 
 | 척도 | b69d795(기준선) | ad1d8bb | 9e7e3b8 | 인수 조건 |
 |---|---|---|---|---|

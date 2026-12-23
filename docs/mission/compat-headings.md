@@ -1,6 +1,6 @@
 # 호환 계층의 한글 제목 판정(compat-headings·headings4 노드)
 
-사내 서비스 agent-w는 docparse 0.4.0으로 hwp를 읽는다. agent-w가 의존 판만 바꿔 docengine으로 넘어가도록 만든 것이 `src/docparse` 호환 계층이다. 이 문서는 호환 계층이 hwp 요소의 종류(제목·문단)와 제목 단계를 정하는 규칙과 그 측정을 적는다.
+호출 서비스는 docparse 0.4.0으로 hwp를 읽는다. 호출 서비스가 의존 판만 바꿔 docengine으로 넘어가도록 만든 것이 `src/docparse` 호환 계층이다. 이 문서는 호환 계층이 hwp 요소의 종류(제목·문단)와 제목 단계를 정하는 규칙과 그 측정을 적는다.
 
 docengine 자체 출력(정본·markdown·청크의 제목)은 바꾸지 않는다. docengine 엔진은 「틀린 경로보다 빈 경로가 낫다」는 원칙으로 확신이 낮은 제목을 기본값에서 올리지 않는다(근거는 docs/mission/hwp-headings.md). 호환 계층만 docparse의 규칙을 따른다.
 
@@ -243,7 +243,7 @@ H1(공개 hwp 548건) 가운데 16,384쪽 문서와 암호 문서 2건을 뺀 54
 | H1 채점: 문서별 값(처리 시간·결과 파일 이름 제외) | 548건 | 547건 같음 | 16,384쪽 문서를 뺀 목록(`h1-nobig.csv`)으로 `pipeline.run_bench`를 불렀다. 문서 547건의 값이 처리 시간 필드와 결과 파일 이름을 빼고 모두 같고(다른 문서 0건), 잉크 선별 10건과 TH-13(97.2495)·TH-14(0.095)·TH-15(65 대 65) 값도 같다. 통과 535·실패 12(together3는 big_file 통과를 더해 536·12) |
 | 16,384쪽 문서(big_file) | 정본 제목 0, 청크 2,850, 채점 통과 | 측정하지 못함 | 지시로 돌리지 않았다(메모리가 빠듯한 공용 기계). `src/docengine`이 바뀌지 않아 값이 바뀔 길은 없지만 측정값이 아니므로 「같음」으로 적지 않는다 |
 
-- 채점 명령: `REA_HWP_CORPUS=/home/kwh1019/tools/hwp-corpus uv run python bench_nobig.py data/bench/headings4/h1-nobig.csv data/bench/h1-headings4-422b92d`(기준 보고서는 rea-hwp 0.2.13 채점, 1,290초). 비교는 `cmpbench.py`로 together3의 `h1-together3-a90e5e7/report.json`과 했다.
+- 채점 명령: `REA_HWP_CORPUS=/home/woo/tools/hwp-corpus uv run python bench_nobig.py data/bench/headings4/h1-nobig.csv data/bench/h1-headings4-422b92d`(기준 보고서는 rea-hwp 0.2.13 채점, 1,290초). 비교는 `cmpbench.py`로 together3의 `h1-together3-a90e5e7/report.json`과 했다.
 - 기록 스크립트는 문서마다 `api.parse`로 정본 제목 수를 세고, `api.to_markdown`을 CommonMark로 읽어 제목 블록 수를 세며, `api.chunk`의 청크 수와 절 경로가 채워진 청크 수를 센다. md 제목 블록은 문서 머리 정보(`---` 사이)의 닫는 줄이 setext 제목으로 읽히는 것까지 세는 together3 기록과 같은 정의다(정규식으로 `#` 줄만 세면 문서마다 1 적다).
 
 ## 시험

@@ -1,7 +1,7 @@
 """REQ-CMP-005: rea 서식의 그림 파일 이름과 쪽 HTML의 image_url이 3차 회사 대조의 docparse 규칙을 따른다.
 
 그림 파일은 바이트의 SHA-256 16진 값 첫 16글자에 확장자를 붙여 이름 짓는다. render_rea_page_html은 쪽 SVG 그림 href의 파일 이름을 풀어
-image_url에 넘기고 돌려받은 값으로 바꾼다. agent-w는 그림 폴더의 파일 이름 → data: URI 사전의 __getitem__을 넘긴다.
+image_url에 넘기고 돌려받은 값으로 바꾼다. 호출 서비스는 그림 폴더의 파일 이름 → data: URI 사전의 __getitem__을 넘긴다.
 """
 
 import base64

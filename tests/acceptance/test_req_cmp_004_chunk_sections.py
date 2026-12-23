@@ -11,7 +11,7 @@ from external_inputs import corpus_root
 import docparse
 from docparse.document import Element, ElementKind, OkfDocument
 
-#: agent-w가 기본 설정으로 쓰는 청크 상한(3차 대조에서 받은 값).
+#: 호출 서비스가 기본 설정으로 쓰는 청크 상한(3차 대조에서 받은 값).
 CEILING = 1177
 BIZ_PLAN = corpus_root() / "oss" / "rhwp" / "biz_plan.hwp"
 

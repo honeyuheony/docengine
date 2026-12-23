@@ -6,10 +6,10 @@
 
 | 파일 | 묶음 | 건수 | `--root`로 지정할 폴더 |
 |---|---|---|---|
-| `h1.csv` | H1 한글 말뭉치(hwp5) | 548 | rea-hwp 말뭉치 폴더(예: `/home/kwh1019/tools/hwp-corpus`, 환경 변수 `REA_HWP_CORPUS`) |
+| `h1.csv` | H1 한글 말뭉치(hwp5) | 548 | rea-hwp 말뭉치 폴더(예: `/home/woo/tools/hwp-corpus`, 환경 변수 `REA_HWP_CORPUS`) |
 | `p.csv` | P 공개 벤치마크(opendataloader-bench 200건, OmniDocBench 1651쪽) | 1851 | `fetch_corpus.py --bundle p --out <폴더>`로 내려받은 폴더 |
 | `p-pdf.csv` | P의 opendataloader-bench PDF 200건을 입력 PDF 자체로 채점하는 묶음(TH-04 대리 측정) | 200 | `p.csv`와 같은 폴더 |
-| `o-docx-seed.csv` | O 오피스 화질 묶음의 docx 시작 표본 | 37 | M0 조판 시간 측정에 쓴 docx 폴더(예: `/home/kwh1019/proj/docengine/data/docx-sample/lo-timing-20261101`) |
+| `o-docx-seed.csv` | O 오피스 화질 묶음의 docx 시작 표본 | 37 | M0 조판 시간 측정에 쓴 docx 폴더(예: `/home/woo/proj/docengine/data/docx-sample/lo-timing-20261101`) |
 | `parse-gold.csv` | 파싱 품질 정답 묶음(docx 73, pptx 73, xlsx 24, hwpx 143, 이미지 56: 영어 30, 한국어 26). 채점 척도는 `docs/spec/parse-quality.md` | 369 | 아래 「parse-gold 폴더 구성」의 폴더 |
 | `benchmarks.yaml` | P 묶음 벤치마크 세 개의 고정 revision·규모·라이선스·확인 방법 | 3 | — |
 
@@ -67,7 +67,7 @@ o-office에서 가져온 docx·pptx·xlsx는 그 목록의 행을 모두 쓴다(
 
 ```sh
 # 저장소 밖 폴더의 파일 해시를 목록과 대조한다. 불일치나 없음이 있으면 종료 코드 1이다.
-uv run python tools/fetch_corpus.py --verify --bundle h1 --root /home/kwh1019/tools/hwp-corpus
+uv run python tools/fetch_corpus.py --verify --bundle h1 --root /home/woo/tools/hwp-corpus
 
 # benchmarks.yaml의 고정 revision으로 공개 벤치마크를 내려받는다. --dry-run은 명령만 출력한다.
 uv run python tools/fetch_corpus.py --bundle p --out /path/to/bench --dry-run
