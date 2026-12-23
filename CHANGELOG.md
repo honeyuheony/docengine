@@ -2,6 +2,12 @@
 
 판마다 바뀐 판 종류, 영향받는 형식·요소 종류, 점수판 차이를 적는다(REQ-VER-005).
 
+## 0.1.0 / 스키마 1.2 그대로
+
+- 판: 패키지 판을 0.1.0으로 올렸다. 변환 로직, 정본 스키마(`1.2`), 결과 판, `parse_signature`·`view_signature`는 0.0.9와 같고, 휠 안의 파이썬 파일과 자원 파일도 0.0.9와 바이트까지 같다. 바뀌는 값은 `GET /v1/health`의 `engine_version`(`0.1.0`)이다.
+- 배포 예시: `deploy/compose.yaml`의 기본 이미지와 `deploy/k8s-deployment.yaml`의 컨테이너 이미지 태그가 0.0.2에 머물러 있던 것을 `0.1.0`으로 맞췄다.
+- 오프라인 묶음: 구성은 0.0.9와 같고, docengine 휠, `requirements.txt`, `bundle.json`, `SHA256SUMS.txt`만 다르다. 상세 설명과 검증 기록은 `docs/release/0.1.0.md`에 있다.
+
 ## 0.0.9 / 스키마 1.2 그대로
 
 - 식별 정보 정리: 소스·시험·문서와 오프라인 묶음에서 개인과 회사를 알 수 있는 이름을 지웠다. 저작권자 표기는 `woo`로, 이 저장소와 rea-hwp의 주소는 `<docengine 저장소>`·`<rea-hwp 저장소>`로, 기록 문서의 개발 기계 홈 경로 계정 이름은 `woo`로 바꿨다. 호환 계층을 부르는 사내 서비스는 주석과 문서에서 「호출 서비스」로, 시험 파일·시험 함수 이름에서 `caller`로 적는다(`tests/acceptance/test_req_cmp_005_caller_call_shapes.py`). 지난 git 이력은 고쳐 쓰지 않았다.
